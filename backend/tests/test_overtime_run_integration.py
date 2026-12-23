@@ -51,13 +51,18 @@ RATE = {"INR": "250"}                                                           
 def test_disabled_pays_nothing(db, organization):
     e = _employee(db, organization); _attend(db, organization, e, DAYS)
     _policy(db, organization, enabled=False, overtimeHourlyRates=RATE)
-    assert _ot(_preview(db, organization, e)) == 0
+    row = _preview(db, organization, e)
+    assert _ot(row) == 0
+    # Bug 48: the run review says why the 3 h beyond the standard day are not paid, and where to switch overtime on.
+    assert row["overtimeNote"].startswith("3 h worked beyond the standard day is not paid: overtime is switched off")
 
 
 def test_enabled_without_rate_pays_nothing_and_never_assumes(db, organization):
     e = _employee(db, organization); _attend(db, organization, e, DAYS)
     _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0)
-    assert _ot(_preview(db, organization, e)) == 0
+    row = _preview(db, organization, e)
+    assert _ot(row) == 0
+    assert row["overtimeNote"].startswith("3 h of overtime is not paid: no overtime rate per hour is set in INR")
 
 
 def test_enabled_no_approval_pays_with_policy_rate(db, organization):
@@ -66,19 +71,26 @@ def test_enabled_no_approval_pays_with_policy_rate(db, organization):
     row = _preview(db, organization, e)
     assert _ot(row) == D("750.00")                                                  # 3 h x 250; salary, Basic and DA play no part
     assert row["overtimeLabel"] == "Overtime — 3 h × 250.00 (income tax only)"
+    assert row["overtimeNote"] is None
 
 
 def test_approval_required_pays_only_approved(db, organization):
     from app.modules.payroll.policy.models import PayrollOvertimeApproval
     e = _employee(db, organization); _attend(db, organization, e, DAYS)
     _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
-    assert _ot(_preview(db, organization, e)) == 0                                   # pending
+    row = _preview(db, organization, e)
+    assert _ot(row) == 0                                                              # pending
+    assert row["overtimeNote"].startswith("3 h of overtime is waiting for approval and is not paid yet")
+    assert "Attendance → Summary → Review overtime" in row["overtimeNote"]                # the real screen that approves it
     db.add(PayrollOvertimeApproval(organization_id=organization.id, employee_id=e.id, unit="day", unit_key=date(2026, 1, 5), status="approved", approved_minutes=120))
     db.commit()
-    assert _ot(_preview(db, organization, e)) == D("500.00")                         # 2 approved h x 250; the 7 Jan hour stays pending
+    row = _preview(db, organization, e)
+    assert _ot(row) == D("500.00")                                                    # 2 approved h x 250; the 7 Jan hour stays pending
+    assert row["overtimeNote"].startswith("1 h more overtime is waiting for approval")
     db.add(PayrollOvertimeApproval(organization_id=organization.id, employee_id=e.id, unit="day", unit_key=date(2026, 1, 7), status="rejected", approved_minutes=0))
     db.commit()
-    assert _ot(_preview(db, organization, e)) == D("500.00")                         # rejected: never paid
+    row = _preview(db, organization, e)
+    assert _ot(row) == D("500.00") and row["overtimeNote"] is None                   # rejected: never paid, not "waiting"
 
 
 def test_below_minimum_not_paid(db, organization):

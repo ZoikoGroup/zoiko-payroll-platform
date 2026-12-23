@@ -2097,6 +2097,24 @@ export const generateCaT4Summary = async (payload) => {
   });
 };
 
+// Canada specimen pack (2026-12-22): Revenu Québec return per month; RL-1 Summary, CPP / EI reconciliation, T4A and
+// T4A Summary per calendar year.
+const caYearReport = (path) => async (payload) => await api.post(`/api/payroll/canada/reports/${path}`, {
+  report_template_id: payload.reportTemplateId,
+  year: payload.year,
+});
+export const generateCaRqReturn = async (payload) => {
+  return await api.post("/api/payroll/canada/reports/rq-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+export const generateCaRl1Summary = caYearReport("rl1-summary");
+export const generateCaCppEiReconciliation = caYearReport("cpp-ei-reconciliation");
+export const generateCaT4a = caYearReport("t4a");
+export const generateCaT4aSummary = caYearReport("t4a-summary");
+
 // France (Bugs 24/25): the PAS statement per month, the certificat de travail per employee who has left.
 export const generateFrPasStatement = async (payload) => {
   return await api.post("/api/payroll/france/reports/pas-statement", {

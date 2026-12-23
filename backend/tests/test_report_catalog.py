@@ -217,7 +217,9 @@ def test_uk_p11d_and_canada_due_dates_are_seeded_as_draft_with_their_source(db):
     from scripts.seed_statutory_report_templates import seed_uk_ca_calendars, uk_ca_extra_calendar_rows
 
     rows = {(r["country"], r["reportType"], r["periodKey"]): r for r in uk_ca_extra_calendar_rows()}
-    assert len(rows) == 1 + 12 + 3
+    assert len(rows) == 1 + 12 + 3 + 3 + 12        # + RL-1 Summary / T4A / T4A Summary and 12 Revenu Québec months
+    assert rows[("CA", "CA_RQ_RETURN", "2026-02")]["dueDate"] == date(2026, 3, 16)  # Sun 15 Mar -> Mon 16
+    assert rows[("CA", "CA_T4A", "ANNUAL")]["dueDate"] == date(2027, 3, 1)
     p11d = rows[("UK", "UK_P11D", "ANNUAL")]
     assert (p11d["dueDate"], p11d["paymentDueDate"]) == (date(2027, 7, 6), date(2027, 7, 22))
     assert rows[("CA", "PD7A", "2026-01")]["dueDate"] == date(2026, 2, 16)          # Sun 15 Feb -> Mon 16
@@ -231,10 +233,38 @@ def test_uk_p11d_and_canada_due_dates_are_seeded_as_draft_with_their_source(db):
     seed_uk_ca_calendars(db)
     seed_uk_ca_calendars(db)
     seeded = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country.in_(("UK", "CA"))).all()
-    assert len(seeded) == 16 and {r.status for r in seeded} == {"Draft"}
+    assert len(seeded) == 31 and {r.status for r in seeded} == {"Draft"}
     assert all(r.source_document_id for r in seeded)
     urls = {db.get(SourceArtifact, r.source_document_id).source_url for r in seeded}
     assert "https://www.gov.uk/employer-reporting-expenses-benefits/deadlines" in urls
+
+
+def test_every_seeded_value_fits_its_postgres_column(db, monkeypatch):
+    """Production "Seed report templates" run (2026-12-22): PostgreSQL refused the UK P11D date because its note
+    (65 characters) did not fit filing_calendar.variation VARCHAR(50); SQLite ignores VARCHAR lengths, so no test
+    saw it. Runs the WHOLE seed (every country) and checks each written text against its column's length."""
+    from sqlalchemy import String
+    from sqlalchemy.orm import sessionmaker
+    from app.modules.payroll.models import (
+        ReportTemplateComponent, ReportTemplateComponentField, SourceArtifact,
+    )
+    from scripts import seed_statutory_report_templates as seed
+
+    monkeypatch.setattr(seed, "SessionLocal", sessionmaker(bind=db.get_bind()))   # never the configured database
+    seed.run()
+    db.expire_all()
+    too_long = []
+    for model in (ReportTemplate, ReportTemplateComponent, ReportTemplateComponentField, StatutoryFilingCalendar,
+                  SourceArtifact):
+        limits = {c.key: c.type.length for c in model.__table__.columns
+                  if isinstance(c.type, String) and c.type.length}
+        for row in db.query(model).all():
+            for column, limit in limits.items():
+                value = getattr(row, column, None)
+                if isinstance(value, str) and len(value) > limit:
+                    too_long.append(f"{model.__tablename__}.{column} ({len(value)} > {limit}): {value[:60]!r}")
+    assert db.query(StatutoryFilingCalendar).filter_by(jurisdiction_country="UK", report_type="UK_P11D").count() == 1
+    assert not too_long, "seeded values longer than their column:" + "".join(f"\n  {t}" for t in too_long)
 
 
 def test_united_kingdom_forms_use_their_own_generators(db, organization, monkeypatch):

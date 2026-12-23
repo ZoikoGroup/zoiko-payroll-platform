@@ -12059,6 +12059,13 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "UK_P32": [("employer_info", "Employer Information"), ("totals", "Payments Due for the Tax Year")],
     "UK_P11D": [("employer_info", "Employer Information"), ("totals", "P11D(b) Totals")],
     "CA_T4_SUMMARY": [("employer_info", "Employer Information"), ("totals", "T4 Summary Totals")],
+    # Canada specimen pack (2026-12-22): Revenu Québec return per month, RL-1 Summary / T4A Summary per year, the
+    # CPP / EI reconciliation per year, T4A slips per year.
+    "CA_RQ_RETURN": [("employer_info", "Employer Information"), ("totals", "Amounts Due to Revenu Québec")],
+    "CA_RL1_SUMMARY": [("employer_info", "Employer Information"), ("totals", "RL-1 Summary Totals")],
+    "CA_CPP_EI_RECON": [("employer_info", "Employer Information"), ("totals", "Reconciliation Totals")],
+    "CA_T4A": [("employer_info", "Payer Information"), ("totals", "T4A Totals")],
+    "CA_T4A_SUMMARY": [("employer_info", "Payer Information"), ("totals", "T4A Summary Totals")],
     "UK_PENSION_AE": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
         ("contributions", "Pension Contributions"), ("totals", "Run Totals"),
@@ -12108,6 +12115,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
                  ("election", "CPP/QPP Election")],
     "CA_ADDITIONAL_TAX": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
                           ("additional_tax", "Additional Tax Requested")],
+    # Canada specimen pack P5 (2026-12-22): federal TD1 + provincial TD1 (TP-1015.3-V for Québec) as one form.
+    "CA_TD1_COMBINED": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+                        ("claim", "Claims on File")],
     # US W-2 — per EMPLOYEE, annual (calendar-year), no PayrollRun. Actual
     # box values are computed by the bespoke generate_us_w2 (wage-base cap,
     # per-state/per-locality repeating groups) rather than this generic
@@ -13849,6 +13859,7 @@ def list_available_reports_for_org(db: Session, organization_id: int, reporting_
 # event-driven statements of what is on file — see generate_ca_employee_form.
 CA_EMPLOYEE_FORM_REPORT_TYPES = (
     "CA_TD1", "CA_TD1_PROVINCIAL", "CA_TD1X", "QC_TP1015_3", "CA_CPT30", "CA_ADDITIONAL_TAX",
+    "CA_TD1_COMBINED",
 )
 
 
@@ -13890,7 +13901,8 @@ _CATALOG_GENERATORS = {
     ("UK", "UK_PAYE_PAYMENT"): "uk_tax_month",
     ("UK", "UK_STATUTORY_PAY_RECORDS"): "uk_tax_year",
     **{("UK", t): "uk_tax_year" for t in ("UK_P32", "UK_P11D")},
-    ("CA", "CA_T4_SUMMARY"): "ca_year",
+    **{("CA", t): "ca_year" for t in ("CA_T4_SUMMARY", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A", "CA_T4A_SUMMARY")},
+    ("CA", "CA_RQ_RETURN"): "ca_month",
     # France (Bugs 24/25, 2026-12-16): the PAS statement per month, the certificat de travail per employee.
     ("FR", "FR_PAS_MONTHLY"): "fr_month",
     ("FR", "FR_CERTIFICAT_TRAVAIL"): "fr_employee",
@@ -14937,6 +14949,8 @@ def _generate_uk_ca_certificate(db: Session, organization_id: int, template, emp
         extra = {"ni_bands": _uk_p60_ni_bands(db, organization_id, employee, rows),
                  "statutory_pay": _uk_statutory_pay_in_year(db, organization_id, employee.id, ctx["periodStart"], ctx["periodEnd"])}
     rendered_data.update(builder.form_sections(template.report_type, employee, rows, ctx, employer, ids, records, **extra))
+    # Warnings the form itself raises (Canada: Québec EI not deducted) join the report's own.
+    rendered_data["validation"] = list(rendered_data.get("validation") or []) + list(rendered_data.pop("formWarnings", None) or [])
     return _save_employee_form(db, organization_id, template, employee, ctx["yearLabel"], rendered_data, actor_id)
 
 
@@ -16804,8 +16818,74 @@ def _ca_money(value) -> Optional[float]:
     return float(value) if value is not None else None
 
 
+def _ca_td1_combined_sections(db: Session, organization_id: int, employee, poe: Optional[str],
+                              reporting_year: Optional[str]) -> dict:
+    """Specimen TD1 / TD1ON page: the federal claim and the provincial claim (TP-1015.3-V for Québec) from the totals
+    on the employee record. Line 1 is the basic personal amount in force (same key / fallback as the calculation);
+    the rest of the claim prints as one line because the employee record keeps totals only, not lines 2 to 12."""
+    from app.modules.payroll import ca_reports
+    from app.modules.payroll.engine.countries import canada as _ca
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter as _param
+
+    year = int(reporting_year) if str(reporting_year or "").isdigit() else date.today().year
+    on = date(year, 12, 31)
+    rate_map, _slabs, _canonical, _pack = _resolve_effective_rate_inputs(
+        db, organization_id, "CA", on, _org_uses_canonical_tax_pack(db, organization_id))
+    nr = ca_reports.NOT_RECORDED
+    federal_bpa = float(_param(rate_map, "basic_personal_amt", _ca._CA_BASIC_PERSONAL_AMOUNT, country="CA"))
+
+    def claim_rows(total, basic, basic_label):
+        if total is None:
+            return [{"line": "1", "description": basic_label, "amount": basic if basic is not None else nr},
+                    {"line": "Total", "description": "Total claim amount (no form on file: the basic amount applies)",
+                     "amount": basic if basic is not None else nr}]
+        total = float(total)
+        other = round(total - basic, 2) if basic is not None else None
+        return [{"line": "1", "description": basic_label, "amount": min(basic, total) if basic is not None else nr},
+                {"line": "2–12", "description": "Other claimed amounts (not itemised in Zoiko)",
+                 "amount": max(other, 0.0) if other is not None else nr},
+                {"line": "Total", "description": "Total claim amount", "amount": total}]
+
+    columns = [["line", "Line", "text"], ["description", "Description", "text"], ["amount", "Amount", "currency"]]
+    sections = [{"key": "federal", "title": f"TD1 {year} – Federal personal tax credits return", "kind": "table",
+                 "columns": columns,
+                 "rows": claim_rows(employee.td1_claim_amount, federal_bpa, "Basic personal amount")}]
+    if poe == "QC":
+        amount = employee.qc_tp1015_claim_amount
+        sections.append({"key": "provincial", "title": f"TP-1015.3-V {year} – Québec source deductions return",
+                         "kind": "rows", "rows": [
+                             {"key": "qcClaim", "label": "Total claim amount (Québec)",
+                              "value": float(amount) if amount is not None else nr, "type": "currency"}]})
+    else:
+        state_map, _state_slabs = get_state_scoped_config(db, "CA", poe, as_of=on) if poe else ({}, [])
+        row = state_map.get("provincial_bpa")
+        provincial_bpa = float(row.flat_amount) if row is not None and row.flat_amount else None
+        sections.append({"key": "provincial",
+                         "title": f"TD1{poe or ''} {year} – {poe or 'Provincial'} personal tax credits return",
+                         "kind": "table", "columns": columns,
+                         "rows": claim_rows(employee.provincial_td1_claim_amount, provincial_bpa,
+                                            f"Basic personal amount ({poe or 'province'})")})
+    extra = employee.td1_additional_tax
+    sections.append({"key": "certification", "title": "Additional information and certification", "kind": "rows", "rows": [
+        {"key": "additionalTax", "label": "Additional tax to deduct each pay",
+         "value": float(extra) if extra is not None else nr, "type": "currency"},
+        {"key": "signed", "label": "Date signed", "value": nr},
+        {"key": "itemised", "label": "Itemised lines 2 to 12",
+         "value": "Not stored: Zoiko keeps the claim totals only. Keep the employee's signed form on file."},
+    ]})
+    details = [{"key": "employee", "label": "Employee", "value": employee.name},
+               {"key": "province", "label": "Province of employment", "value": poe or nr},
+               {"key": "year", "label": "Year", "value": str(year)}]
+    warnings = []
+    if employee.td1_claim_amount is None:
+        warnings.append({"level": "INFO", "code": "TD1_NOT_ON_FILE",
+                         "message": f"No federal TD1 is on file for {employee.name}: the basic personal amount is "
+                                    "used. Add the claim under Employees → edit employee → TD1 claim amount."})
+    return {"formDetails": details, "formSections": sections, "validation": warnings}
+
+
 def _ca_employee_form_body(report_type: str, employee, poe: Optional[str]) -> dict:
-    if report_type == "CA_TD1":
+    if report_type in ("CA_TD1", "CA_TD1_COMBINED"):
         amount = employee.td1_claim_amount
         return {"onFile": amount is not None, "claimAmount": _ca_money(amount),
                 "note": None if amount is not None else "No TD1 on file — T4127 default BPAF applies."}
@@ -16860,6 +16940,8 @@ def generate_ca_employee_form(
             f"TP-1015.3-V applies to Quebec only; {employee.name}'s province of employment is {poe or 'not resolved'}."
         )
     body = _ca_employee_form_body(report_type, employee, poe)
+    combined = (_ca_td1_combined_sections(db, organization_id, employee, poe, template.reporting_year)
+                if report_type == "CA_TD1_COMBINED" else {})
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
         "employer": values,
@@ -16871,6 +16953,7 @@ def generate_ca_employee_form(
         }],
         "reportingYear": template.reporting_year,
         "asOf": date.today().isoformat(),
+        **combined,
     }
     return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered_data, actor_id)
 
@@ -18346,11 +18429,10 @@ def generate_ca_pd7a(
     period_end], exactly like generate_india_form_138's cross-run
     summation. Sums both employee and employer sides of CPP/CPP2 (or
     QPP/QPP2 for Quebec employees, same columns per canada.py's own
-    "QPP replaces CPP" convention) and EI (or QPIP), plus combined
-    income tax withheld (`tds`, federal+provincial/QC combined — same
-    canonical field every country's report uses for "tax withheld"),
-    since that combined total is what an employer actually remits to
-    CRA, not a per-program breakdown."""
+    "QPP replaces CPP" convention) and EI (or QPIP), plus income tax
+    withheld. 2026-12-22: Québec QPP / QPIP and Québec income tax go to
+    Revenu Québec, so for a Québec employee only the federal income tax
+    (federal_income_tax) is counted (ca_reports.cra_total)."""
     if period_end < period_start:
         raise BadRequestException(f"period_end ({period_end}) cannot be before period_start ({period_start}).")
     template = get_report_template(db, report_template_id)
@@ -18406,6 +18488,7 @@ def generate_ca_pd7a(
     payments = [p for p in statutory_records.active_records(db, organization_id, "CA_REMITTANCE_PAYMENT")
                 if p.period_key in month_keys]
     monthly = ca_reports.monthly_remittance_rows(rows, provinces, payments, months)
+    pd7a_layout = ca_reports.pd7a_sections(rows, provinces, payments, months)
     validation = []
     if not employer_reference_value("ca_payroll_account_number", employer_registration_ids(db, organization_id, company)):
         validation.append({"level": "WARNING", "code": "PAYROLL_ACCOUNT_MISSING",
@@ -18423,9 +18506,13 @@ def generate_ca_pd7a(
         "period": {"periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeCount": len({i.employee_id for i in period_items}),
         "totalRemittance": float(total_remittance),
-        "formSections": [{"key": "months", "title": "Remittance by month (pay date)", "kind": "table",
+        # Specimen page 5 (2026-12-22): header, components per pay date and the per-pay-date summary, then by month.
+        "formDetails": pd7a_layout["formDetails"],
+        "formSections": [*pd7a_layout["formSections"],
+                         {"key": "months", "title": "Remittance by month (pay date)", "kind": "table",
                           "columns": ca_reports.MONTHLY_COLUMNS, "rows": monthly,
-                          "note": "Québec employees' QPP and QPIP are paid to Revenu Québec and are not included."}],
+                          "note": "Québec employees' QPP, QPIP and Québec income tax are paid to Revenu Québec and "
+                                  "are not included; their federal income tax is."}],
         "validation": validation,
     }
 
@@ -20496,6 +20583,220 @@ def generate_ca_t4_summary(db: Session, organization_id: int, report_template_id
         "validation": built["warnings"],
     }
     return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+# ── Canada P2 (2026-12-22): Revenu Québec source deductions return + RL-1 Summary ───────────────────────────────
+def _ca_rows_and_provinces(db: Session, organization_id: int, start: date, end: date):
+    """Finalized Canadian payslips paid in [start, end] and each employee's province."""
+    from app.modules.payroll import ca_reports
+
+    rows = report_finalized_payslips(db, organization_id, start, end, country_codes=ca_reports.CA_PAYSLIP_COUNTRY_CODES)
+    provinces = _ca_provinces(db, organization_id, rows) if rows else {}
+    return rows, provinces
+
+
+def generate_ca_rq_return(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                          actor_id: Optional[int] = None) -> GeneratedReport:
+    """Revenu Québec source deductions and employer contributions for a month (by pay date): QPP, QPIP and Québec
+    income tax of Québec employees plus the employer's QPP, QPIP, Health Services Fund and labour standards, with the
+    payments recorded under Statutory records. A month with no Québec pay is a nil return, not a refusal."""
+    from app.modules.payroll import ca_reports, statutory_records
+
+    template = _do_month_template(db, report_template_id, "CA_RQ_RETURN", "generate_ca_rq_return")
+    rq_id = ca_reports.require_rq_id("The Revenu Québec return", employer_registration_ids(db, organization_id))
+    start, end = _gy_month_date_range(year, month)
+    rows, provinces = _ca_rows_and_provinces(db, organization_id, start, end)
+    payments = statutory_records.active_records(db, organization_id, "CA_RQ_REMITTANCE_PAYMENT", f"{year}-{month:02d}")
+    built = ca_reports.rq_return_sections(rows, provinces, payments, year, month)
+    amounts = {r["key"]: r["total"] for r in built["formSections"][0]["rows"] if r.get("key")}
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "rq_id": rq_id,
+                  "qpp_employee": amounts["qppEmployee"], "qpp_employer": amounts["qppEmployer"],
+                  "qpip_employee": amounts["qpipEmployee"], "qpip_employer": amounts["qpipEmployer"],
+                  "qc_income_tax": amounts["qcTax"], "hsf": amounts["hsf"], "cnt": amounts["cnt"],
+                  "total_due": built["totalDue"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "employeeCount": built["employeeCount"],
+        "dueDate": ca_reports.remittance_due_date(year, month).isoformat(),
+        "formDetails": [{"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "rqId", "label": "Revenu Québec identification number", "value": rq_id},
+                        *built["formDetails"]],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), f"{year}-{month:02d}",
+                               rendered, actor_id)
+
+
+def generate_ca_rl1_summary(db: Session, organization_id: int, report_template_id: int, year: int,
+                            actor_id: Optional[int] = None) -> GeneratedReport:
+    """RL-1 Summary for a calendar year: totals of the RL-1 slips, the employer's contributions and the balance against
+    the Revenu Québec payments recorded. Refuses only this report when the RQ number or Québec payroll is missing."""
+    from app.modules.payroll import ca_reports, statutory_records
+
+    template = _do_month_template(db, report_template_id, "CA_RL1_SUMMARY", "generate_ca_rl1_summary")
+    rq_id = ca_reports.require_rq_id("The RL-1 Summary", employer_registration_ids(db, organization_id))
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    rows, provinces = _ca_rows_and_provinces(db, organization_id, start, end)
+    if not any((provinces.get(item.employee_id) or "").upper() == "QC" for item, _r, _w in rows):
+        raise BadRequestException(
+            f"RL-1 Summary can't be produced: no Québec employee has finalized payroll paid in {year}. It is only "
+            "needed when you pay employees who report for work in Québec (province QC on the employee). Payroll is "
+            "not affected."
+        )
+    payments = statutory_records.active_records(db, organization_id, "CA_RQ_REMITTANCE_PAYMENT")
+    built = ca_reports.rl1_summary(rows, provinces, payments, year)
+    t = built["totals"]
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "rq_id": rq_id,
+                  "total_slips": t["slips"], "employment_income": t["boxA"], "qpp_employee": t["boxB"],
+                  "qc_income_tax": t["boxE"], "qpip_employee": t["boxH"], "qpp_employer": t["qppEmployer"],
+                  "qpip_employer": t["qpipEmployer"], "hsf": t["hsf"], "cnt": t["cnt"], "total": t["total"],
+                  "remittances": t["paid"] if t["paid"] != ca_reports.NOT_RECORDED else None,
+                  "balance_due": t["balance"] if t["balance"] != ca_reports.NOT_RECORDED else None}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    due = ca_t4_summary_due_date(year)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "dueDate": due.isoformat(),
+        "formDetails": [{"key": "year", "label": "Year", "value": str(year)},
+                        {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "rqId", "label": "Revenu Québec identification number", "value": rq_id},
+                        {"key": "dueDate", "label": "Due", "value": due.isoformat()}],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+# ── Canada P3 (2026-12-22): CPP / QPP, CPP2 and EI / QPIP reconciliation ─────────────────────────────────────────
+def _ca_contribution_maximums(db: Session, organization_id: int, year: int) -> dict:
+    """Yearly employee maximums from the Canada rates in force on 31 December, resolved with the same keys and
+    fallbacks as engine/countries/canada.py. A plan whose rate row isn't configured is None ("not configured")."""
+    from app.modules.payroll.engine.countries import canada as _ca
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter as _param
+
+    on = date(year, 12, 31)
+    rate_map, _slabs, _canonical, _pack = _resolve_effective_rate_inputs(
+        db, organization_id, "CA", on, _org_uses_canonical_tax_pack(db, organization_id))
+    qc_map, _qc_slabs = get_state_scoped_config(db, "CA", "QC", as_of=on)
+    ympe = Decimal(str(_param(rate_map, "cpp_ympe", _ca._CA_CPP_YMPE, country="CA")))
+    exemption = Decimal(str(_param(rate_map, "cpp_basic_exemption", _ca._CA_CPP_BASIC_EXEMPTION, country="CA")))
+    yampe = Decimal(str(_param(rate_map, "cpp2_yampe", _ca._CA_CPP2_YAMPE, country="CA")))
+    cpp2_rate = Decimal(str(_param(rate_map, "cpp2_rate", _ca._CA_CPP2_RATE, side="employee", country="CA")))
+    ei_mie = Decimal(str(_param(rate_map, "ei_mie", _ca._CA_EI_MIE, country="CA")))
+
+    def pct(row):
+        return Decimal(str(row.employee_rate_pct)) / 100 if row is not None and row.employee_rate_pct else None
+
+    def capped(base, rate):
+        return float(round(base * rate, 2)) if rate is not None else None
+
+    qpip_mie_row = qc_map.get("qpip_mie")
+    qpip_mie = Decimal(str(qpip_mie_row.flat_amount)) if qpip_mie_row is not None and qpip_mie_row.flat_amount else None
+    return {
+        "cpp": capped(ympe - exemption, pct(rate_map.get("cpp"))),
+        "cpp2": capped(yampe - ympe, cpp2_rate / 100 if cpp2_rate else None),
+        "ei": capped(ei_mie, pct(rate_map.get("ei"))),
+        "qpp": capped(ympe - exemption, pct(qc_map.get("qpp"))),
+        "qpip": capped(qpip_mie, pct(qc_map.get("qpip"))) if qpip_mie is not None else None,
+    }
+
+
+def generate_ca_cpp_ei_reconciliation(db: Session, organization_id: int, report_template_id: int, year: int,
+                                      actor_id: Optional[int] = None) -> GeneratedReport:
+    """CPP / QPP, CPP2 and EI / QPIP per employee for a calendar year from finalized payroll: employer matching,
+    yearly maximums and over-deductions. Report only; payroll is never recalculated or blocked."""
+    from app.modules.payroll import ca_reports
+
+    template = _do_month_template(db, report_template_id, "CA_CPP_EI_RECON", "generate_ca_cpp_ei_reconciliation")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    rows, provinces = _ca_rows_and_provinces(db, organization_id, start, end)
+    if not rows:
+        raise BadRequestException(
+            f"CPP / EI reconciliation can't be produced: there is no finalized Canadian payroll paid in {year}. "
+            "Approve this year's payroll run(s) under Payroll → Runs, then generate again. Payroll is not affected."
+        )
+    maximums = _ca_contribution_maximums(db, organization_id, year)
+    built = ca_reports.cpp_ei_reconciliation(rows, provinces, maximums)
+    t = built["totals"]
+    box_values = {"employer_name": _report_employer_name(db, organization_id),
+                  "employer_bn": employer_reference_value("ca_payroll_account_number",
+                                                          employer_registration_ids(db, organization_id)),
+                  "employee_count": built["employeeCount"], "pension_employee": t["pensionEmployee"],
+                  "pension_employer": t["pensionEmployer"], "cpp2_employee": t["cpp2Employee"],
+                  "cpp2_employer": t["cpp2Employer"], "premium_employee": t["premiumEmployee"],
+                  "premium_employer": t["premiumEmployer"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "maximums": maximums,
+        "formDetails": [{"key": "year", "label": "Year", "value": str(year)},
+                        {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "account", "label": "Payroll program account number", "value": box_values["employer_bn"]},
+                        {"key": "employees", "label": "Employees paid", "value": built["employeeCount"]}],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+# ── Canada P4 (2026-12-22): T4A slips and T4A Summary from the contractor payment records ───────────────────────
+def _generate_ca_t4a_report(db: Session, organization_id: int, report_template_id: int, year: int, report_type: str,
+                            actor_id: Optional[int]) -> GeneratedReport:
+    from app.modules.payroll import ca_reports, statutory_records
+
+    form = "T4A Summary" if report_type == "CA_T4A_SUMMARY" else "T4A"
+    template = _do_month_template(db, report_template_id, report_type, "generate_ca_t4a")
+    account = ca_reports.require_payroll_account(form, employer_registration_ids(db, organization_id))
+    records = statutory_records.active_records(db, organization_id, "CA_T4A_PAYMENT", str(year))
+    if not records:
+        raise BadRequestException(
+            f"{form} can't be produced: no contractor payments are recorded for {year}. Contractors aren't paid "
+            f"through payroll, so record each one's fees / commissions under {ca_reports.T4A_FIX}, then generate "
+            "again. Payroll is not affected."
+        )
+    built = ca_reports.t4a_slips(records, year)
+    t = built["totals"]
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "employer_bn": account,
+                  "total_slips": built["count"], "fees": t["box048"], "commissions": t["box020"],
+                  "other_income": t["box028"], "income_tax": t["box022"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    due = ca_t4_summary_due_date(year)
+    sections = ([built["summarySection"], built["slipSection"]] if report_type == "CA_T4A_SUMMARY"
+                else [built["slipSection"]])
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "dueDate": due.isoformat(),
+        "formDetails": [{"key": "year", "label": "Year", "value": str(year)},
+                        {"key": "payer", "label": "Payer", "value": box_values["employer_name"]},
+                        {"key": "account", "label": "Payer's account number", "value": account},
+                        {"key": "dueDate", "label": "Due", "value": due.isoformat()}],
+        "formSections": sections,
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+def generate_ca_t4a(db: Session, organization_id: int, report_template_id: int, year: int,
+                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """T4A slips for a calendar year, one per contractor recorded under Statutory records."""
+    return _generate_ca_t4a_report(db, organization_id, report_template_id, year, "CA_T4A", actor_id)
+
+
+def generate_ca_t4a_summary(db: Session, organization_id: int, report_template_id: int, year: int,
+                            actor_id: Optional[int] = None) -> GeneratedReport:
+    """T4A Summary for a calendar year: slip count and box totals of the recorded contractor payments."""
+    return _generate_ca_t4a_report(db, organization_id, report_template_id, year, "CA_T4A_SUMMARY", actor_id)
 
 
 # ── Trinidad and Tobago: PAYE annual return / TD4 summary, NIS remittance (Bugs 17/18, 2026-12-16) ─────────────────
@@ -26919,6 +27220,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 if _ot_amount > 0:
                     overtime = _ot_amount
                     gross = gross + _ot_amount
+            # Bug 48 (2026-12-23): say why overtime worked in the period was not paid (no rate / pending approval / switched off).
+            _ot_note = None
+            if is_active and period_start and period_end:
+                from app.modules.payroll.overtime_service import overtime_unpaid_note as _overtime_unpaid_note
+                _ot_note = _overtime_unpaid_note(db, organization_id, emp, emp_country, emp_rate_map, period_start, period_end, _ot_facts)
 
             work_state = getattr(emp, "work_state", None)
             # Phase 7 fix (Germany) + Canada filing-status caching (main) both
@@ -27409,6 +27715,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # none, or a check that could not run (Ireland today). Empty otherwise.
                 "warnings": [w for attr in ("ie_warnings", "it_warnings", "ch_warnings", "nz_warnings", "calculation_warnings")
                              for w in (getattr(calc, attr, None) or [])],
+                "overtimeNote": _ot_note,
                 # Components skipped and set to 0 (EMPLOYER_ONLY / OPTIONAL / CHECK), each with its reason.
                 "skippedComponents": list(getattr(calc, "skipped_components", None) or []),
                 # Japan TEST mode: set only when this result came from the synthetic JP-TEST-SYNTHETIC pack (test organizations).

@@ -4047,7 +4047,7 @@ class StatutoryFilingCalendar(Base):
     # the payment date. Weekend/holiday rolls are NEVER computed at payroll
     # execution time (§27): the ADJUSTED date is stored here as content.
     payment_due_date = Column(Date, nullable=True)
-    variation        = Column(String(50), nullable=True)
+    variation        = Column(String(300), nullable=True)
     # When an authority moves a deadline (e.g. a CBDT extension circular),
     # due_date holds the date now in force and original_due_date the statutory
     # one; adjustment_source names what moved it. Both NULL = not adjusted.
@@ -11112,7 +11112,8 @@ class PayrollStatutoryRecord(Base):
     __table_args__ = (
         sa.CheckConstraint("status IN ('RECORDED', 'REVERSED')", name="ck_statutory_record_status"),
         sa.CheckConstraint("record_type IN ('UK_PREVIOUS_EMPLOYMENT', 'UK_P11D_BENEFIT', 'CA_ROE_DETAILS', "
-                           "'CA_REMITTANCE_PAYMENT', 'UK_PAYE_PAYMENT')", name="ck_statutory_record_type"),
+                           "'CA_REMITTANCE_PAYMENT', 'UK_PAYE_PAYMENT', 'CA_RQ_REMITTANCE_PAYMENT', "
+                           "'CA_T4A_PAYMENT')", name="ck_statutory_record_type"),
         sa.Index("ix_payroll_statutory_records_org_type_period", "organization_id", "record_type", "period_key"),
     )
 

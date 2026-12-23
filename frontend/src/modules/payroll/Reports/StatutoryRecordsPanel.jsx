@@ -18,6 +18,7 @@ function currentUkTaxYear() {
 }
 
 const thisMonth = () => new Date().toISOString().slice(0, 7);
+const thisYear = () => String(new Date().getFullYear());
 
 // fields: [key, label, kind] — kind: "money" | "text" | "date" | "select:<optionsKey>" | "hours"
 const TYPES = {
@@ -66,6 +67,24 @@ const TYPES = {
       fields: [["amount", "Amount remitted", "money"], ["paidDate", "Date paid", "date"],
                ["confirmationNumber", "Confirmation number", "text"]],
       summary: (d) => `${d.amount} paid ${d.paidDate}${d.confirmationNumber ? ` · ${d.confirmationNumber}` : ""}`,
+    },
+    {
+      type: "CA_RQ_REMITTANCE_PAYMENT", label: "Revenu Québec remittance payment", employee: false,
+      period: ["Remittance month", thisMonth, "2026-11"],
+      help: "A payment you made to Revenu Québec for a month's source deductions and employer contributions (QPP, QPIP, Québec tax, HSF, CNT). Used by the Revenu Québec return and the RL-1 Summary.",
+      fields: [["amount", "Amount remitted", "money"], ["paidDate", "Date paid", "date"],
+               ["confirmationNumber", "Confirmation number", "text"]],
+      summary: (d) => `${d.amount} paid ${d.paidDate}${d.confirmationNumber ? ` · ${d.confirmationNumber}` : ""}`,
+    },
+    {
+      type: "CA_T4A_PAYMENT", label: "Contractor payment (T4A)", employee: false,
+      period: ["Calendar year", thisYear, "2026"],
+      help: "Fees, commissions or other income you paid a contractor in the year (contractors are not paid through payroll). One entry per contractor per year, with the year's totals. Used by the T4A slips and T4A Summary.",
+      fields: [["recipientName", "Recipient name", "text"], ["recipientNumber", "SIN or business number", "text"],
+               ["address", "Address", "text"], ["province", "Province", "select:caProvinces"],
+               ["box048", "Fees for services (box 048)", "money"], ["box020", "Self-employed commissions (box 020)", "money"],
+               ["box028", "Other income (box 028)", "money"], ["box022", "Income tax deducted (box 022)", "money"]],
+      summary: (d) => `${d.recipientName}${d.province ? ` (${d.province})` : ""} — fees ${d.box048 ?? 0}${d.box020 ? ` · commissions ${d.box020}` : ""}${d.box028 ? ` · other ${d.box028}` : ""}`,
     },
   ],
 };

@@ -156,6 +156,9 @@ check("toggle when showing", rd.breakdownToggleLabel(["UIF"], true) === "Hide br
 const table = readFileSync(resolve(SRC, `${dir}RunsTable.jsx`), "utf-8");
 check("Total Deductions header no longer swapped for Extra / Benefits", !table.includes('showBreakdown ? "Extra / Benefits" : "Total Deductions"'));
 check("Extra / Benefits column only when a row has extra pay", table.includes("showExtra &&"));
+check("Bug 48: unpaid overtime note shown on the row", table.includes('data-testid="overtime-note"') && table.includes("emp.overtimeNote"));
+check("Bug 48: Extra / Benefits also shown beside an unpaid-overtime note", table.includes("rowExtra(emp) > 0 || emp.overtimeNote"));
+check("Bug 48: preview overtimeNote reaches the row", detail.includes("overtimeNote: e.overtimeNote"));
 check("toggle is in each country header", table.includes('data-testid="toggle-breakdown"') && table.indexOf('data-testid="toggle-breakdown"') > table.indexOf("employeesByCountry.entries()"));
 
 if (failures.length) {

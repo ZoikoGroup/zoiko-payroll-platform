@@ -171,7 +171,8 @@ export default function RunsTable({
             || getCurrencyForJurisdiction(country)?.code;
           const countryLabel = getCountryNameFromCode(country) || country;
           // Extra / Benefits only when a row in this country has extra pay (overtime, bonus ...).
-          const showExtra = !isSimple && countryEmployees.some((emp) => rowExtra(emp) > 0);
+          // Also when overtime was worked but not paid (Bug 48), so the 0 sits beside its reason.
+          const showExtra = !isSimple && countryEmployees.some((emp) => rowExtra(emp) > 0 || emp.overtimeNote);
           const toggleLabel = breakdownToggleLabel(
             [...contributionColumns.map((c) => c.label), ...(showIncomeTax ? [incomeTaxLabel] : [])], showBreakdown);
 
@@ -250,6 +251,12 @@ export default function RunsTable({
                                 {Number(emp.overtime) > 0 && (
                                   <span className="text-[9px] font-semibold text-foreground-muted whitespace-nowrap" data-testid="overtime-line">
                                     {emp.overtimeLabel || "Overtime"}: {Number(emp.overtime).toFixed(2)}
+                                  </span>
+                                )}
+                                {emp.overtimeNote && (
+                                  <span className="max-w-[260px] text-[9px] font-semibold leading-snug text-warning" data-testid="overtime-note"
+                                        title={emp.overtimeNote}>
+                                    {"⚠"} {emp.overtimeNote}
                                   </span>
                                 )}
                                 {emp.attendanceStatus && emp.attendanceStatus !== "unknown" && (
@@ -337,7 +344,10 @@ export default function RunsTable({
                           </td>
                           {showExtra && (
                             <td className="px-3 py-2.5 text-right text-xs font-semibold text-foreground whitespace-nowrap" data-testid="extra-benefits">
-                              {emp.blocked || emp.notCalculated || emp.attendanceMissing ? "—" : fmtCurrencyLocal(extraBenefits, empFmt)}
+                              <span title={emp.overtimeNote || (Number(emp.overtime) > 0 ? emp.overtimeLabel : undefined) || undefined}>
+                                {emp.blocked || emp.notCalculated || emp.attendanceMissing ? "—" : fmtCurrencyLocal(extraBenefits, empFmt)}
+                                {emp.overtimeNote && <span className="ml-1 text-warning" aria-label="Overtime not paid">{"⚠"}</span>}
+                              </span>
                             </td>
                           )}
                           <td className="px-3 py-2.5 text-right text-xs font-bold text-info whitespace-nowrap">

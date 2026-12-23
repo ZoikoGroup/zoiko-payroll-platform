@@ -209,6 +209,67 @@ def policy_overtime(db: Session, organization_id: int, employee, country: str, r
     return priced["amount"], facts
 
 
+def _hours_text(minutes: int) -> str:
+    h = (Decimal(int(minutes)) / 60).quantize(Decimal("0.01"))
+    text = str(h).rstrip("0").rstrip(".")
+    return f"{text} h"
+
+
+def _beyond_standard_minutes(db: Session, organization_id: int, employee, standard_day_minutes: int, minimum_minutes: int,
+                             period_start: date, period_end: date) -> int:
+    """Minutes the employee's attendance in the period runs past the standard working day (days at or above the policy minimum).
+    Only used to explain overtime that was NOT paid (switched off / no rate); never priced."""
+    from app.modules.payroll import overtime as O
+    from app.modules.payroll.models import PayrollAttendanceRecord
+
+    per_day: dict = {}
+    for r in db.query(PayrollAttendanceRecord).filter(
+            PayrollAttendanceRecord.organization_id == organization_id, PayrollAttendanceRecord.employee_id == employee.id,
+            PayrollAttendanceRecord.date >= period_start, PayrollAttendanceRecord.date <= period_end).all():
+        m = O.worked_minutes(r)
+        if m is not None and r.date is not None:
+            per_day[r.date] = per_day.get(r.date, 0) + m
+    std, minimum = int(standard_day_minutes or 480), int(minimum_minutes or 0)
+    return sum(m - std for m in per_day.values() if m - std > 0 and m - std >= minimum)
+
+
+def overtime_unpaid_note(db: Session, organization_id: int, employee, country: str, rate_map: dict, period_start: date,
+                         period_end: date, facts: Optional[dict]) -> Optional[str]:
+    """Run review (Bug 48, 2026-12-23): why overtime in this period was not (fully) paid, with where to fix it - or None. `facts` is
+    what policy_overtime() returned. Explains only; it never changes the amount, and nothing here is stored on the payslip."""
+    from app.modules.payroll import overtime as O
+
+    if not country or country in O.COUNTRY_MANAGED or not period_start or not period_end:
+        return None
+    facts = facts or {}
+    ctx = _policy_context(db, organization_id, country, rate_map)
+    pending = int(facts.get("pendingMinutes") or 0)
+    if pending > 0:
+        # Rejected overtime is never paid and is not waiting for anyone: leave it out of the "waiting" hours.
+        from app.modules.payroll.policy.models import PayrollOvertimeApproval
+        rejected = {f"{r.unit}:{r.unit_key.isoformat()}" for r in db.query(PayrollOvertimeApproval).filter(
+            PayrollOvertimeApproval.organization_id == organization_id, PayrollOvertimeApproval.employee_id == employee.id,
+            PayrollOvertimeApproval.status == "rejected").all()}
+        pending -= sum(int(u.get("overtimeMinutes") or 0) for u in facts.get("units") or []
+                       if f"{u['unit']}:{u['key']}" in rejected)
+    if pending > 0:
+        waiting = (f"{_hours_text(pending)} more overtime is waiting for approval" if facts.get("status") == "PAID"
+                   else f"{_hours_text(pending)} of overtime is waiting for approval")
+        return f"{waiting} and is not paid yet. Approve it under Attendance → Summary → Review overtime, then Recalculate."
+    no_rate = facts.get("status") == "RULE_NOT_CONFIGURED"
+    if not no_rate and ctx["enabled"]:
+        return None                       # on, with a rate: paid, or nothing beyond the minimum
+    unpaid = _beyond_standard_minutes(db, organization_id, employee, ctx["standardDayMinutes"], ctx["minimum"], period_start, period_end)
+    if unpaid <= 0:
+        return None
+    if no_rate:
+        currency = ctx.get("currency") or country
+        return (f"{_hours_text(unpaid)} of overtime is not paid: no overtime rate per hour is set in {currency}. Set it under Payroll "
+                f"Policy → Leave & Overtime → Overtime payment rate per hour ({currency}), then Recalculate.")
+    return (f"{_hours_text(unpaid)} worked beyond the standard day is not paid: overtime is switched off. Switch it on under "
+            "Payroll Policy → Leave & Overtime → Enable overtime, then Recalculate.")
+
+
 def overtime_tax_mode(facts: Optional[dict]) -> Optional[str]:
     """PayrollContext.overtime_tax_mode for the overtime policy_overtime() priced: "INCOME_TAX_ONLY" (the organisation counts it for
     income tax) or "NOT_TAXED"; None when no policy overtime is paid (nothing to treat - the country's own overtime engines never get
