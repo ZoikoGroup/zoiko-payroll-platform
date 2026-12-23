@@ -124,6 +124,10 @@ class PayrollPolicy(Base):
     # (service._india_ctc_monthly_gross). India employees only; overtime and
     # attendance bonuses stay on top of CTC.
     ctc_includes_employer_contributions = Column(Boolean, default=False, server_default="false", nullable=False)
+    # India PF wage base (migration c5f1a8d3e7b2). False (default, every org
+    # unchanged): EPF = 12% of Basic up to the statutory ₹15,000 ceiling.
+    # True: EPF = 12% of the full Basic, employee and employer share alike.
+    pf_on_full_basic = Column(Boolean, default=False, server_default="false", nullable=False)
 
     # Enterprise onboarding status — see app/modules/payroll/enterprise/.
     # Independent of `calculation_mode`: calculation_mode only flips to

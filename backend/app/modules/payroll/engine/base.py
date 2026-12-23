@@ -85,6 +85,9 @@ class PayrollContext:
     # wage-base calculation — see india.py's calculate() for exactly
     # where/how each is consumed.
     epf_base_rules: dict = field(default_factory=dict)
+    # India: the organisation's Payroll Policy "PF on full Basic" switch.
+    # False (default) = EPF wage base capped at the statutory ceiling.
+    pf_on_full_basic: bool = False
     esi_base_rules: dict = field(default_factory=dict)
     pt_base_rules: dict = field(default_factory=dict)
 
