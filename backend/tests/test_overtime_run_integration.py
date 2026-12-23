@@ -81,6 +81,7 @@ def test_approval_required_pays_only_approved(db, organization):
     row = _preview(db, organization, e)
     assert _ot(row) == 0                                                              # pending
     assert row["overtimeNote"].startswith("3 h of overtime is waiting for approval and is not paid yet")
+    assert "Attendance → Summary → Review overtime" in row["overtimeNote"]                # the real screen that approves it
     db.add(PayrollOvertimeApproval(organization_id=organization.id, employee_id=e.id, unit="day", unit_key=date(2026, 1, 5), status="approved", approved_minutes=120))
     db.commit()
     row = _preview(db, organization, e)

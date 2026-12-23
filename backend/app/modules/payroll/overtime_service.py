@@ -255,7 +255,7 @@ def overtime_unpaid_note(db: Session, organization_id: int, employee, country: s
     if pending > 0:
         waiting = (f"{_hours_text(pending)} more overtime is waiting for approval" if facts.get("status") == "PAID"
                    else f"{_hours_text(pending)} of overtime is waiting for approval")
-        return f"{waiting} and is not paid yet. Approve it under Attendance → Overtime approvals, then Recalculate."
+        return f"{waiting} and is not paid yet. Approve it under Attendance → Summary → Review overtime, then Recalculate."
     no_rate = facts.get("status") == "RULE_NOT_CONFIGURED"
     if not no_rate and ctx["enabled"]:
         return None                       # on, with a rate: paid, or nothing beyond the minimum
