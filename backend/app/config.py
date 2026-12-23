@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     # be overridable rather than hardcoded — see docker-compose.yml's
     # backend service, which sets this to "disable".
     PAYROLL_DB_SSL_MODE: str = "require"
+    # Connection pool PER PROCESS. With N uvicorn workers (WEB_CONCURRENCY)
+    # the total is N x (size + overflow); keep it under Postgres max_connections.
+    PAYROLL_DB_POOL_SIZE: int = 5
+    PAYROLL_DB_MAX_OVERFLOW: int = 10
 
     # ── JWT / Auth (own secret — never reuse the main platform's) ──────
     PAYROLL_SECRET_KEY: str = "change-me-payroll-platform-secret"

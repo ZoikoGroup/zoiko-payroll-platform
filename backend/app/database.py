@@ -66,12 +66,15 @@ if resolved_database_url.startswith("sqlite"):
         connect_args={"check_same_thread": False},
     )
 else:
+    # Per process: with several uvicorn workers the database sees
+    # workers x (pool_size + max_overflow) connections at most, so these are
+    # settable to stay under the server's max_connections.
     engine = create_engine(
         resolved_database_url,
         connect_args={"sslmode": settings.PAYROLL_DB_SSL_MODE},
         pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=10,
+        pool_size=settings.PAYROLL_DB_POOL_SIZE,
+        max_overflow=settings.PAYROLL_DB_MAX_OVERFLOW,
         pool_recycle=1800,
     )
 
@@ -254,6 +257,135 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+# ── One scheduler process per database ──────────────────────────────────────
+# The in-process schedulers (billing dunning / trial / lifecycle emails, token
+# cleanup, Assist, Support Access, pack-expiry alert) and the one-off startup
+# jobs must run in ONE process only: with several uvicorn workers each would
+# otherwise send every email once per worker.
+#
+# The process holding a PostgreSQL transaction-level advisory lock leads. The
+# lock lives in a transaction that stays open (a SELECT 1 every heartbeat), so
+# it also holds through a transaction-mode pooler (PgBouncer / Neon pooler),
+# where a session-level lock would follow the pooled server connection to
+# other clients. Followers retry; if the leader's connection dies, the leader
+# stops its schedulers and another process takes over. SQLite (local dev and
+# tests) is one process: it always leads, exactly as before.
+
+SCHEDULER_LOCK_KEY = 7_204_311_028  # fixed, arbitrary bigint for pg_try_advisory_xact_lock
+
+# True in the process that currently runs the schedulers (always, on SQLite).
+# Service Health reads it: a follower reports the leader's published job status.
+scheduler_leader_active = False
+
+
+class SchedulerLeader:
+    def __init__(self, start, stop, *, publish=None, bind=None, heartbeat_seconds: float = 30.0):
+        import threading
+
+        self._start, self._stop, self._publish = start, stop, publish
+        self._bind = bind if bind is not None else engine
+        self._heartbeat = heartbeat_seconds
+        self._conn = None
+        self._trans = None
+        self._closing = threading.Event()
+        self._thread = None
+        self.leading = False
+
+    def _try_acquire(self) -> bool:
+        conn = self._bind.connect()
+        trans = conn.begin()
+        try:
+            got = bool(conn.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": SCHEDULER_LOCK_KEY}).scalar())
+        except Exception:
+            trans.rollback()
+            conn.close()
+            raise
+        if not got:
+            trans.rollback()
+            conn.close()
+            return False
+        self._conn, self._trans = conn, trans
+        return True
+
+    def _release(self) -> None:
+        for close in (lambda: self._trans.rollback(), lambda: self._conn.close()):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - the connection may already be gone
+                pass
+        self._conn = self._trans = None
+
+    def _set_leading(self, value: bool) -> None:
+        global scheduler_leader_active
+        self.leading = value
+        scheduler_leader_active = value
+
+    def _lead(self) -> None:
+        self._set_leading(True)
+        logger.info("[scheduler-leader] this process runs the schedulers (pid %s)", os.getpid())
+        try:
+            self._start()
+        except Exception:  # noqa: BLE001
+            logger.exception("[scheduler-leader] a scheduler failed to start")
+        self._publish_status()
+
+    def _publish_status(self) -> None:
+        if self._publish is None:
+            return
+        try:
+            self._publish()
+        except Exception:  # noqa: BLE001 - status sharing must never stop the schedulers
+            logger.warning("[scheduler-leader] could not publish the job status", exc_info=True)
+
+    def _step_down(self) -> None:
+        self._set_leading(False)
+        try:
+            self._stop()
+        except Exception:  # noqa: BLE001
+            logger.exception("[scheduler-leader] a scheduler failed to stop")
+        self._release()
+
+    def _watch(self) -> None:
+        while not self._closing.wait(self._heartbeat):
+            try:
+                if self.leading:
+                    self._conn.execute(text("SELECT 1"))
+                    self._publish_status()
+                elif self._try_acquire():
+                    self._lead()
+            except Exception:  # noqa: BLE001
+                if self.leading:
+                    logger.warning("[scheduler-leader] lost the lock connection; stopping schedulers here")
+                    self._step_down()
+                else:
+                    logger.warning("[scheduler-leader] could not check the scheduler lock; retrying", exc_info=True)
+
+    def begin(self) -> None:
+        import threading
+
+        if self._bind.dialect.name != "postgresql":
+            self._lead()
+            return
+        try:
+            got = self._try_acquire()
+        except Exception:  # noqa: BLE001
+            logger.warning("[scheduler-leader] could not take the scheduler lock; will retry", exc_info=True)
+            got = False
+        if got:
+            self._lead()
+        else:
+            logger.info("[scheduler-leader] another process runs the schedulers (pid %s waits)", os.getpid())
+        self._thread = threading.Thread(target=self._watch, name="scheduler-leader", daemon=True)
+        self._thread.start()
+
+    def end(self) -> None:
+        self._closing.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        if self.leading:
+            self._step_down()
 
 
 def check_connection() -> bool:

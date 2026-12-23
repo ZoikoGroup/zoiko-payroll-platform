@@ -322,3 +322,125 @@ def test_audit_includes_support_access_and_rejects_unknown_source(db, organizati
     assert {s["key"] for s in result["sources"]} >= {"support_access", "compliance"}
     with pytest.raises(BadRequestException):
         security_audit_log(source="nope", db=db, _admin=None)
+
+
+# ── Several worker processes: one scheduler leader ─────────────────────────
+
+class _FakeLockDb:
+    """Stands in for PostgreSQL pg_try_advisory_xact_lock across 'processes':
+    the lock belongs to whichever open transaction took it first."""
+
+    def __init__(self):
+        self.holder = None
+        self.dialect = type("D", (), {"name": "postgresql"})()
+
+    def connect(self):
+        db = self
+
+        class Conn:
+            def begin(self):
+                conn = self
+
+                class Trans:
+                    def rollback(self):
+                        if db.holder is conn:
+                            db.holder = None
+                return Trans()
+
+            def execute(self, statement, params=None):
+                if "pg_try_advisory_xact_lock" in str(statement):
+                    got = db.holder in (None, self)
+                    if got:
+                        db.holder = self
+                    return type("R", (), {"scalar": lambda _self: got})()
+                return None
+
+            def close(self):
+                if db.holder is self:
+                    db.holder = None
+        return Conn()
+
+
+def test_only_one_worker_runs_the_schedulers_and_another_takes_over():
+    import time
+
+    from app.database import SchedulerLeader
+
+    lock_db, events = _FakeLockDb(), []
+    first = SchedulerLeader(lambda: events.append("start-1"), lambda: events.append("stop-1"),
+                            bind=lock_db, heartbeat_seconds=0.05)
+    second = SchedulerLeader(lambda: events.append("start-2"), lambda: events.append("stop-2"),
+                             bind=lock_db, heartbeat_seconds=0.05)
+    first.begin()
+    second.begin()
+    time.sleep(0.2)
+    assert events == ["start-1"] and first.leading and not second.leading
+
+    first.end()                       # the leading worker exits: its lock is released
+    deadline = time.time() + 2
+    while not second.leading and time.time() < deadline:
+        time.sleep(0.05)
+    second.end()
+    assert events == ["start-1", "stop-1", "start-2", "stop-2"]
+
+
+def test_sqlite_single_process_always_runs_the_schedulers(db):
+    from app.database import SchedulerLeader
+
+    events = []
+    leader = SchedulerLeader(lambda: events.append("start"), lambda: events.append("stop"), bind=db.get_bind())
+    leader.begin()
+    leader.end()
+    assert events == ["start", "stop"]
+
+
+def test_follower_reports_the_job_status_the_leader_published(db, monkeypatch):
+    import json
+    from datetime import timedelta
+
+    from app import database
+    from app.modules.super_admin.command_center_router import SCHEDULER_STATUS_KEY
+    from app.modules.super_admin.models import PlatformSetting
+
+    now = datetime.utcnow()
+    db.add(PlatformSetting(key=SCHEDULER_STATUS_KEY, value=json.dumps({
+        "published_at": now.isoformat(),
+        "jobs": {"dunning_sweep": {"last_run_at": (now - timedelta(seconds=30)).isoformat(),
+                                   "last_success_at": now.isoformat(), "last_error": None}},
+    })))
+    db.commit()
+
+    monkeypatch.setattr(database, "scheduler_leader_active", False)
+    jobs = {j["job"]: j for j in _service_health_report(db)["scheduled_jobs"]}
+    assert jobs["dunning_sweep"]["state"] == "healthy"
+    assert len(jobs) == 7
+
+    # The leader reports its own trackers, never the stored snapshot.
+    monkeypatch.setattr(database, "scheduler_leader_active", True)
+    from app.modules.billing import scheduler as billing_scheduler
+    monkeypatch.setattr(billing_scheduler, "dunning_last_run_status",
+                        {"last_run_at": None, "last_success_at": None, "last_error": None})
+    jobs = {j["job"]: j for j in _service_health_report(db)["scheduled_jobs"]}
+    assert jobs["dunning_sweep"]["state"] == "unknown"
+
+
+def test_follower_ignores_an_old_published_status(db, monkeypatch):
+    import json
+    from datetime import timedelta
+
+    from app import database
+    from app.modules.billing import scheduler as billing_scheduler
+    from app.modules.super_admin.command_center_router import SCHEDULER_STATUS_KEY
+    from app.modules.super_admin.models import PlatformSetting
+
+    old = datetime.utcnow() - timedelta(hours=1)
+    db.add(PlatformSetting(key=SCHEDULER_STATUS_KEY, value=json.dumps({
+        "published_at": old.isoformat(),
+        "jobs": {"dunning_sweep": {"last_run_at": old.isoformat(), "last_success_at": None, "last_error": None}},
+    })))
+    db.commit()
+    monkeypatch.setattr(database, "scheduler_leader_active", False)
+    monkeypatch.setattr(billing_scheduler, "dunning_last_run_status",
+                        {"last_run_at": None, "last_success_at": None, "last_error": None})
+    jobs = {j["job"]: j for j in _service_health_report(db)["scheduled_jobs"]}
+    assert jobs["dunning_sweep"]["state"] == "unknown"

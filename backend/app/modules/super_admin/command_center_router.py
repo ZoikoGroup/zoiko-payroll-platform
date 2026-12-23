@@ -881,17 +881,86 @@ def _job_health(name: str, tracker: dict, now: Optional[datetime] = None) -> dic
     return {**base, "state": "healthy"}
 
 
+SCHEDULER_STATUS_KEY = "scheduler.job_status"
+_SNAPSHOT_MAX_AGE_SECONDS = 300
+_TRACKER_TIME_FIELDS = ("last_run_at", "last_success_at")
+
+
+def _job_trackers() -> dict:
+    """name -> the in-process last-run tracker of each scheduled job."""
+    from app.modules.assist import scheduler as assist_scheduler
+    from app.modules.auth import scheduler as auth_scheduler
+    from app.modules.billing import scheduler as billing_scheduler
+    from app.modules.support_access import scheduler as support_access_scheduler
+
+    return {
+        "trial_expiry_sweep": billing_scheduler.last_run_status,
+        "dunning_sweep": billing_scheduler.dunning_last_run_status,
+        "bwm_aggregation": billing_scheduler.bwm_last_run_status,
+        "trial_reminder": billing_scheduler.trial_reminder_last_run_status,
+        "assist_sweep": assist_scheduler.last_run_status,
+        "support_access_sweep": support_access_scheduler.last_run_status,
+        "token_cleanup_sweep": auth_scheduler.last_run_status,
+    }
+
+
+def publish_scheduler_status() -> None:
+    """Called by the scheduler leader on each heartbeat: share the job trackers
+    with the other worker processes through platform_settings (one row)."""
+    import json
+
+    from app.database import SessionLocal
+    from app.modules.super_admin.models import PlatformSetting
+
+    def _plain(tracker: dict) -> dict:
+        return {k: (v.isoformat() if isinstance(v, datetime) else v)
+                for k, v in tracker.items() if k in (*_TRACKER_TIME_FIELDS, "last_error")}
+
+    payload = json.dumps({"published_at": datetime.utcnow().isoformat(),
+                          "jobs": {name: _plain(t) for name, t in _job_trackers().items()}})
+    db = SessionLocal()
+    try:
+        row = db.query(PlatformSetting).filter(PlatformSetting.key == SCHEDULER_STATUS_KEY).first()
+        if row is None:
+            row = PlatformSetting(key=SCHEDULER_STATUS_KEY,
+                                  description="Scheduled-job status published by the scheduler process (Service Health).")
+            db.add(row)
+        row.value = payload
+        db.commit()
+    finally:
+        db.close()
+
+
+def _shared_job_trackers(db: Session, now: datetime) -> Optional[dict]:
+    """The leader's published trackers, or None when this process is the leader
+    or nothing recent was published (then the local trackers are reported)."""
+    import json
+
+    from app import database
+    from app.modules.super_admin.models import PlatformSetting
+
+    if database.scheduler_leader_active:
+        return None
+    row = db.query(PlatformSetting).filter(PlatformSetting.key == SCHEDULER_STATUS_KEY).first()
+    if row is None or not row.value:
+        return None
+    try:
+        data = json.loads(row.value)
+        published = datetime.fromisoformat(data["published_at"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    if (now - published).total_seconds() > _SNAPSHOT_MAX_AGE_SECONDS:
+        return None
+    return {name: {k: (datetime.fromisoformat(v) if k in _TRACKER_TIME_FIELDS and v else v) for k, v in t.items()}
+            for name, t in (data.get("jobs") or {}).items()}
+
+
 def _service_health_report(db: Session) -> dict:
     """Real signals only: DB connectivity/latency, and last-run/last-success/
     last-error for each registered BackgroundScheduler job. No fabricated
     'green checkmark' for a job that simply hasn't reported — an unknown/
     stale state is returned explicitly. Shared by the service-health endpoint
     AND the alerts feed (platform category)."""
-    from app.modules.assist import scheduler as assist_scheduler
-    from app.modules.auth import scheduler as auth_scheduler
-    from app.modules.billing import scheduler as billing_scheduler
-    from app.modules.support_access import scheduler as support_access_scheduler
-
     db_status = {"status": "unknown", "latency_ms": None}
     try:
         start = datetime.utcnow()
@@ -902,15 +971,17 @@ def _service_health_report(db: Session) -> dict:
         db_status = {"status": "error", "latency_ms": None, "error": type(exc).__name__}
 
     now = datetime.utcnow()
-    jobs = [
-        _job_health("trial_expiry_sweep", billing_scheduler.last_run_status, now),
-        _job_health("dunning_sweep", billing_scheduler.dunning_last_run_status, now),
-        _job_health("bwm_aggregation", billing_scheduler.bwm_last_run_status, now),
-        _job_health("trial_reminder", billing_scheduler.trial_reminder_last_run_status, now),
-        _job_health("assist_sweep", assist_scheduler.last_run_status, now),
-        _job_health("support_access_sweep", support_access_scheduler.last_run_status, now),
-        _job_health("token_cleanup_sweep", auth_scheduler.last_run_status, now),
-    ]
+    # With several worker processes only the scheduler leader runs the jobs;
+    # any other process reports the status the leader last published.
+    trackers = _job_trackers()
+    try:
+        shared = _shared_job_trackers(db, now)
+    except Exception:  # noqa: BLE001 - fall back to this process's own trackers
+        db.rollback()
+        shared = None
+    if shared:
+        trackers = {name: shared.get(name, tracker) for name, tracker in trackers.items()}
+    jobs = [_job_health(name, tracker, now) for name, tracker in trackers.items()]
     summary = {s: sum(1 for j in jobs if j["state"] == s) for s in ("healthy", "error", "unknown")}
     if db_status["status"] != "healthy" or summary["error"]:
         overall = "error"
