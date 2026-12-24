@@ -11917,6 +11917,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # US reports P2 (2026-12-24): Schedule B (Form 941) per quarter; the Forms 944 / 943 applicability test per year.
     "US_941_SCHEDULE_B": [("employer_info", "Employer Information"), ("liabilities", "Tax Liability by Payday")],
     "US_944_943_CHECK": [("employer_info", "Employer Information"), ("applicability", "Applicability")],
+    # US reports P3: the quarterly state withholding return and the annual state reconciliation (PA REV-1667).
+    "US_STATE_WH_RETURN": [("employer_info", "Employer Information"), ("states", "State Withholding")],
+    "US_STATE_WH_ANNUAL": [("employer_info", "Employer Information"), ("states", "State Withholding")],
     # Puerto Rico Form 499 R-1B — per QUARTER, employer-level only,
     # cross-run aggregation via generate_pr_499r1b (bespoke, independent
     # from every US report_type above — see that function's own docstring).
@@ -14028,8 +14031,8 @@ _CATALOG_GENERATORS = {
     ("AU", "AU_TFN_DECLARATION"): "au_employee",
     # United States (US reports P2, 2026-12-24): one employer-wide return per calendar quarter or year, each with its
     # own generator (before this the catalog sent them to the generic run generator).
-    **{("US", t): "us_quarter" for t in ("941", "US_941_SCHEDULE_B")},
-    **{("US", t): "us_year" for t in ("940", "US_944_943_CHECK")},
+    **{("US", t): "us_quarter" for t in ("941", "US_941_SCHEDULE_B", "US_STATE_WH_RETURN")},
+    **{("US", t): "us_year" for t in ("940", "US_944_943_CHECK", "US_STATE_WH_ANNUAL")},
 }
 
 
@@ -17635,115 +17638,191 @@ def generate_us_944_943_check(
                                rendered_data, actor_id)
 
 
-# ── US: Form 940 (Employer's Annual Federal Unemployment (FUTA) Tax
-# Return) ─────────────────────────────────────────────────────────────
-# (Production-Readiness Plan Phase 5). Aggregate, employer-level, annual
-# (calendar year) — no per-employee breakdown on the real form either.
-#
-# Disclosed simplifications (see "knownGaps"):
-#   - "Payments exempt from FUTA tax" is not modeled — no PayslipItem
-#     column distinguishes a FUTA-exempt earning type from a taxable one.
-#   - Credit-reduction states are not flagged or auto-detected anywhere —
-#     us.py's own docstring is explicit that the list changes yearly and
-#     must come from Tax Operations (a per-state rate_map override), not
-#     a guess baked into application code. Whatever effective_futa_rate
-#     was actually configured (or the 0.6% full-credit default) is what
-#     employer_futa already reflects.
+# ── US: Form 940, state withholding return and annual reconciliation (US reports P3, 2026-12-24) ───────────
+# Form 940 lines 1-17 and Schedule A from finalized US payslips; the state returns read state_income_tax by the
+# payslip's work state and the state deposits recorded under Statutory records. Reports only: pay is unchanged.
+
+def _us_futa_rates(db: Session, organization_id: int) -> tuple:
+    """(FUTA wage base, {futa, credit, creditReduction} %) - the same configured values the engine uses."""
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
+    from app.modules.payroll.hardcoded_defaults import _US_FUTA_CREDIT_PCT, _US_FUTA_RATE, _US_FUTA_WAGE_BASE
+
+    rate_map = {_normalize_engine_component_key(r.component_key): r
+                for r in get_contribution_rates(db, organization_id, country="US")}
+    base = float(resolve_jurisdiction_parameter(rate_map, "futa_wage_base", _US_FUTA_WAGE_BASE, country="US"))
+    return base, {
+        "futa": float(resolve_jurisdiction_parameter(rate_map, "futa", _US_FUTA_RATE, side="employer", country="US")),
+        "credit": float(resolve_jurisdiction_parameter(rate_map, "futa_credit_pct", _US_FUTA_CREDIT_PCT, country="US")),
+        "creditReduction": float(resolve_jurisdiction_parameter(rate_map, "futa_credit_red_pct", Decimal("0"),
+                                                                country="US")),
+    }
+
+
+def _us_employer_context(db: Session, organization_id: int) -> tuple:
+    from app.modules.payroll import us_reports
+
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = employer_registration_ids(db, organization_id, company)
+    name = company.name if company else _report_employer_name(db, organization_id)
+    return company, ids, us_reports.employer_settings(ids), name
+
 
 def generate_us_940(
     db: Session, organization_id: int, report_template_id: int, year: int,
     actor_id: Optional[int] = None,
 ) -> GeneratedReport:
-    template = get_report_template(db, report_template_id)
-    if template.report_type != "940":
-        raise BadRequestException(f"generate_us_940 is only for 940 templates, not {template.report_type!r}.")
-    if template.status != "Active":
-        raise BadRequestException(template_not_active_message(template))
+    """Form 940 for one calendar year (US reports P3; specimen page 7): total payments, FUTA wages capped at the
+    wage base per employee, the credit for state unemployment tax paid (lines 9/10 when none was), the
+    credit-reduction (Schedule A), the 940 deposits recorded and Part 5 by quarter. Refuses only this report when
+    the EIN is missing; payroll is not affected."""
+    from app.modules.payroll import statutory_records, us_reports
+
+    template = _do_month_template(db, report_template_id, "940", "generate_us_940")
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
-    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-
-    year_items = (
-        db.query(PayslipItem)
-        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
-        .filter(
-            PayslipItem.organization_id == organization_id,
-            PayslipItem.country_code == "US",
-            PayrollRun.pay_date >= year_start, PayrollRun.pay_date <= year_end,
-            PayrollRun.status.in_(_US_REPORT_FINALIZED_STATUSES),
-        )
-        .all()
-    )
-
-    z = Decimal("0")
-    total_payments = sum((_contribution_pay(i) for i in year_items), z)
-    total_futa_tax = sum((i.employer_futa or z for i in year_items), z)
-
-    # Per-employee $7,000/year cap — the SAME wage base the engine's own
-    # YTD accumulator already enforces at calculation time, independently
-    # recomputed here (not derived from tax, since the effective rate can
-    # vary by state/config) to produce a genuinely verifiable wages figure.
-    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
-    from app.modules.payroll.hardcoded_defaults import _US_FUTA_WAGE_BASE
-    rate_map = {
-        _normalize_engine_component_key(r.component_key): r
-        for r in get_contribution_rates(db, organization_id, country="US")
-    }
-    futa_wage_base = resolve_jurisdiction_parameter(rate_map, "futa_wage_base", _US_FUTA_WAGE_BASE, country="US")
-    per_employee_gross: dict = {}
-    for i in year_items:
-        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (_contribution_pay(i))
-    futa_taxable_wages = sum((min(g, futa_wage_base) for g in per_employee_gross.values()), z)
-    employee_count = len(per_employee_gross)
-
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    ein = us_reports.require_ein("Form 940", ids, company)
+    rows = report_finalized_payslips(db, organization_id, year_start, year_end,
+                                     country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    wage_base, rates = _us_futa_rates(db, organization_id)
+    records = []
+    for q in (1, 2, 3, 4):
+        records += statutory_records.active_records(db, organization_id, "US_FEDERAL_DEPOSIT",
+                                                    us_reports.quarter_key(year, q))
+    deposits = us_reports.federal_deposits(records, "940")
+    built = us_reports.form_940(rows, year=year, futa_pay=_contribution_pay, wage_base=wage_base, rates=rates,
+                                deposits=deposits)
+    employee_count = len({i.employee_id for i, _r, _w in rows})
+    due = us_reports.annual_due_date(year)
     box_values = {
-        "employer_name": company.name if company else None,
-        "employer_ein": company.employer_id if company else None,
-        "total_payments": float(total_payments),
-        "futa_taxable_wages": float(futa_taxable_wages),
-        "futa_tax_due": float(total_futa_tax),
-        "employee_count": employee_count,
+        "employer_name": name, "employer_ein": ein,
+        "total_payments": built["line3"], "exempt_payments": built["line4"],
+        "payments_over_wage_base": built["line5"], "futa_taxable_wages": built["line7"],
+        "futa_tax_before_adjustments": built["line8"], "line9_all_wages_excluded": built["line9"],
+        "line10_some_wages_excluded": built["line10"], "credit_reduction": built["line11"],
+        "futa_tax_due": built["line12"], "futa_deposits": built["line13"], "balance_due": built["line14"],
+        "overpayment": built["line15"], "employee_count": employee_count,
     }
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
-
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
-        "employer": values,
-        "period": {"year": year},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": year_start.isoformat(), "periodEnd": year_end.isoformat()},
         "employeeCount": employee_count,
-        "knownGaps": [
-            "\"Payments exempt from FUTA tax\" is not modeled — no PayslipItem column distinguishes a "
-            "FUTA-exempt earning type from a taxable one.",
-            "Credit-reduction states are not flagged or auto-detected — whatever effective FUTA rate was "
-            "actually configured (or the 0.6% full-credit default) is what futa_tax_due already reflects.",
+        "dueDate": due.isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": name},
+            {"key": "ein", "label": "EIN", "value": ein},
+            {"key": "year", "label": "Tax year", "value": str(year)},
+            {"key": "dueDate", "label": "Due date", "value": due.isoformat()},
+            {"key": "signatory", "label": "Return signed by", "value": us_reports.signatory_line(settings)},
+            {"key": "status", "label": "Status", "value": "Generated - not filed from here. File it through your IRS "
+                                                          "e-file provider and record the acknowledgement."},
         ],
+        "formSections": built["formSections"],
+        "validation": built["warnings"] + us_reports.signatory_warning("Form 940", settings),
     }
+    return _save_period_report(db, organization_id, template, year_start, year_end, str(year), str(year),
+                               rendered_data, actor_id)
 
-    scope_key = f"PERIOD:{year_start.isoformat()}:{year_end.isoformat()}"
-    existing = (
-        db.query(GeneratedReport)
-        .filter(
-            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
-            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
-        )
-        .first()
-    )
-    if existing:
-        existing.status = "Superseded"
-        db.add(existing)
 
-    row = GeneratedReport(
-        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
-        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
-        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=str(year), reporting_period=None,
-        status="Generated", generated_by_id=actor_id,
-        rendered_data=rendered_data, reconciliation=None,
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    row.document_scope = template.document_scope
-    return row
+def _us_state_return_context(db: Session, organization_id: int, template, start: date, end: date, months: list):
+    from app.modules.payroll import statutory_records, us_reports
+
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    state_filter = us_reports.state_code(template.jurisdiction_state) if template.jurisdiction_state else None
+    rows = report_finalized_payslips(db, organization_id, start, end, country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    records = []
+    for m in months:
+        records += statutory_records.active_records(db, organization_id, "US_STATE_WH_DEPOSIT", m)
+    home = us_reports.state_code(company.jurisdiction_state) if company else None
+    accounts = us_reports.state_withholding_accounts(ids, home)
+    ein = us_reports.ein_value(ids, company)
+    warnings = [] if ein else [{"level": "WARNING", "code": "EIN_MISSING",
+                                "message": "Your EIN isn't set; state returns ask for it. Add it under "
+                                           + us_reports._FIX.format(label="EIN") + "."}]
+    return rows, records, accounts, state_filter, name, ein, warnings
+
+
+def generate_us_state_wh_return(
+    db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Quarterly state income tax withholding return (US reports P3): each state the quarter's payslips withheld
+    for, with its withholding account, wages, tax withheld and the state deposits recorded. A template with a
+    state set covers only that state."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_STATE_WH_RETURN", "generate_us_state_wh_return")
+    start, end = us_reports.quarter_range(year, quarter)
+    months = [f"{year}-{m:02d}" for m in range(3 * quarter - 2, 3 * quarter + 1)]
+    rows, records, accounts, state_filter, name, ein, warnings = _us_state_return_context(
+        db, organization_id, template, start, end, months)
+    built = us_reports.state_withholding_return(rows, year=year, quarter=quarter, tax_pay=_income_tax_pay,
+                                                accounts=accounts, deposit_records=records, state_filter=state_filter)
+    total = next((r for r in built["rows"] if r.get("total_row")), {})
+    box_values = {"employer_name": name, "employer_ein": ein, "states": ", ".join(built["states"]) or None,
+                  "state_wages": total.get("wages", 0.0), "state_tax_withheld": total.get("withheld", 0.0),
+                  "state_deposits": total.get("deposited", 0.0), "balance": total.get("balance", 0.0)}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "quarter": quarter, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "dueDate": built["dueDate"].isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": name},
+            {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+            {"key": "quarter", "label": "Quarter", "value": f"Q{quarter} {year}"},
+            {"key": "states", "label": "States", "value": ", ".join(us_reports.state_name(s) for s in built["states"])
+             or "No state income tax withheld"},
+            {"key": "dueDate", "label": "Usual due date", "value": f"{built['dueDate'].isoformat()} (check each state's own date)"},
+        ],
+        "formSections": built["formSections"],
+        "validation": warnings + built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), f"Q{quarter}", rendered_data,
+                               actor_id)
+
+
+def generate_us_state_wh_annual(
+    db: Session, organization_id: int, report_template_id: int, year: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Annual state withholding reconciliation (US reports P3; Pennsylvania REV-1667, specimen page 13): per state,
+    W-2 count, wages and tax withheld by quarter against the deposits recorded for the year."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_STATE_WH_ANNUAL", "generate_us_state_wh_annual")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    months = [f"{year}-{m:02d}" for m in range(1, 13)]
+    rows, records, accounts, state_filter, name, ein, warnings = _us_state_return_context(
+        db, organization_id, template, start, end, months)
+    built = us_reports.state_annual_reconciliation(rows, year=year, tax_pay=_income_tax_pay, accounts=accounts,
+                                                   deposit_records=records, state_filter=state_filter)
+    box_values = {"employer_name": name, "employer_ein": ein, "states": ", ".join(built["states"]) or None,
+                  "w2_count": sum(r["w2Count"] for r in built["rows"]),
+                  "state_wages": round(sum(r["wages"] for r in built["rows"]), 2),
+                  "state_tax_withheld": round(sum(r["withheld"] for r in built["rows"]), 2),
+                  "state_deposits": round(sum(r["deposited"] for r in built["rows"]), 2)}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "dueDate": built["dueDate"].isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": name},
+            {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+            {"key": "year", "label": "Tax year", "value": str(year)},
+            {"key": "states", "label": "States", "value": ", ".join(us_reports.state_name(s) for s in built["states"])
+             or "No state income tax withheld"},
+            {"key": "dueDate", "label": "Due date", "value": built["dueDate"].isoformat()},
+        ],
+        "formSections": built["formSections"],
+        "validation": warnings + built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered_data,
+                               actor_id)
 
 
 # ── Puerto Rico: Form 499 R-1B (quarterly local withholding return) +

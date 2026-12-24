@@ -435,3 +435,277 @@ def form_944_943_check(settings: dict, has_agricultural_note: bool = False) -> d
                  + _FIX.format(label="IRS notice to file Form 944 / Agricultural employer (Form 943)") + "."},
     ]
     return {"form944": bool(notice), "form943": bool(agri), "formSections": sections, "warnings": []}
+
+
+# ── Form 940, state withholding return and annual reconciliation (US reports P3) ─────────────────────────────
+def state_code(value) -> Optional[str]:
+    """Two-letter state code from a payslip's work state ("PA", "pa" or "Pennsylvania"); None when unknown."""
+    from app.modules.payroll.statutory_records import US_STATES
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.upper() in US_STATES:
+        return text.upper()
+    by_name = {name.lower(): code for code, name in US_STATES.items()}
+    return by_name.get(text.lower())
+
+
+def state_name(code: Optional[str]) -> str:
+    from app.modules.payroll.statutory_records import US_STATES
+
+    return US_STATES.get(code or "", code or "Unknown state")
+
+
+def futa_wage_splits(year_rows: list, futa_pay, wage_base: float) -> list:
+    """Per payslip, in pay-date order: (item, pay date, FUTA pay, the part of it under each employee's yearly
+    wage base, state code, whether state unemployment (SUI) was paid on it)."""
+    out, totals = [], {}
+    for item, _run, when in sorted(year_rows, key=lambda r: (r[2], getattr(r[0], "id", 0) or 0)):
+        before = totals.get(item.employee_id, 0.0)
+        pay = float(futa_pay(item) or 0)
+        totals[item.employee_id] = before + pay
+        taxable = min(wage_base, before + pay) - min(wage_base, before)
+        out.append((item, when, pay, taxable, state_code(getattr(item, "work_state", None)),
+                    float(getattr(item, "employer_sui", 0) or 0) > 0))
+    return out
+
+
+def form_940(year_rows: list, *, year: int, futa_pay, wage_base: float, rates: dict, deposits: list) -> dict:
+    """Form 940 Parts 1-5 and Schedule A (specimen page 7) for one calendar year. rates: futa (gross %), credit
+    (normal credit %), creditReduction (extra % a credit-reduction state adds). A payslip with no state unemployment
+    (SUI) paid on it gets no credit (line 9 / 10). deposits: the 940 deposits recorded for the year."""
+    splits = futa_wage_splits(year_rows, futa_pay, wage_base)
+    net_rate = rates["futa"] - rates["credit"]
+    line3 = _money(sum(s[2] for s in splits))
+    line7 = _money(sum(s[3] for s in splits))
+    line4 = 0.0
+    line5 = _money(line3 - line4 - line7)
+    line6 = _money(line4 + line5)
+    excluded = _money(sum(s[3] for s in splits if not s[5]))
+    line8 = _cents(line7 * net_rate / 100)
+    line9 = _cents(line7 * rates["credit"] / 100) if line7 and excluded == line7 else 0.0
+    line10 = _cents(excluded * rates["credit"] / 100) if excluded and excluded != line7 else 0.0
+    by_state, quarter_tax = {}, {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0}
+    for item, when, _pay, taxable, state, sui in splits:
+        entry = by_state.setdefault(state or "??", {"wages": 0.0, "sui": False})
+        entry["wages"] += taxable
+        entry["sui"] = entry["sui"] or sui
+        rate = net_rate + (0.0 if sui else rates["credit"]) + (rates["creditReduction"] if sui else 0.0)
+        quarter_tax[(when.month - 1) // 3 + 1] += taxable * rate / 100
+    reduction_rows = []
+    line11 = 0.0
+    if rates["creditReduction"]:
+        for state, entry in sorted(by_state.items()):
+            if entry["sui"] and entry["wages"]:
+                amount = _cents(entry["wages"] * rates["creditReduction"] / 100)
+                line11 += amount
+                reduction_rows.append({"state": state_name(state), "wages": _money(entry["wages"]),
+                                       "rate": rates["creditReduction"], "amount": amount})
+    line11 = _money(line11)
+    line12 = _money(line8 + line9 + line10 + line11)
+    line13 = deposits_total(deposits)
+    line14 = _money(max(0.0, line12 - line13))
+    line15 = _money(max(0.0, line13 - line12))
+    sui_states = sorted(s for s, e in by_state.items() if e["sui"] and s != "??")
+    actual = _money(sum(float(getattr(i, "employer_futa", 0) or 0) for i, *_rest in splits))
+
+    warnings = []
+    if abs(actual - line12) >= 1.0:
+        warnings.append({"level": "WARNING", "code": "FUTA_DIFFERS",
+                         "message": f"The FUTA tax charged on the year's payslips ({actual:,.2f}) differs from line 12 "
+                                    f"({line12:,.2f}). Usually a payslip had no state unemployment (SUI) set up, so it "
+                                    "got no credit, or the credit-reduction rate changed. Check the employer's SUI "
+                                    "rate before filing."})
+    if line12 > 500 and not deposits:
+        warnings.append({"level": "WARNING", "code": "DEPOSITS_NOT_RECORDED",
+                         "message": "FUTA tax is over $500 but no Form 940 deposits are recorded for the year, so "
+                                    f"line 13 is 0. Record them under {RECORDS_FIX} (form 940)."})
+    if "??" in by_state:
+        warnings.append({"level": "WARNING", "code": "STATE_MISSING",
+                         "message": "Some payslips have no work state, so their state can't be shown on line 1a / "
+                                    "Schedule A. Set each employee's work state under Edit employee."})
+
+    lines = [
+        ("1a", "State where you paid state unemployment tax (one state)",
+         state_name(sui_states[0]) if len(sui_states) == 1 else ("—" if not sui_states else "Several – see Schedule A"),
+         "text"),
+        ("1b", "Employer in more than one state", "Yes" if len(sui_states) > 1 else "No", "text"),
+        ("3", "Total payments to all employees", line3, "currency"),
+        ("4", "Payments exempt from FUTA tax", line4, "currency"),
+        ("5", f"Payments over the ${wage_base:,.0f} wage base for each employee", line5, "currency"),
+        ("6", "Subtotal (line 4 + line 5)", line6, "currency"),
+        ("7", "Total taxable FUTA wages", line7, "currency"),
+        ("8", f"FUTA tax before adjustments (line 7 × {net_rate:g}%)", line8, "currency"),
+        ("9", "All taxable FUTA wages were excluded from state unemployment tax "
+              f"(line 7 × {rates['credit']:g}%)", line9, "currency"),
+        ("10", "Some taxable FUTA wages were excluded from state unemployment tax", line10, "currency"),
+        ("11", "Credit reduction (Schedule A)", line11, "currency"),
+        ("12", "Total FUTA tax after adjustments", line12, "currency"),
+        ("13", "FUTA tax deposited for the year", line13, "currency"),
+        ("14", "Balance due", line14, "currency"),
+        ("15", "Overpayment", line15, "currency"),
+    ]
+    quarter_rows = [{"quarter": f"16{'abcd'[q - 1]} – Q{q}", "liability": _cents(quarter_tax[q])} for q in (1, 2, 3, 4)]
+    quarter_rows.append({"quarter": "17 – Total for the year", "liability": _money(sum(r["liability"] for r in quarter_rows)),
+                         "total_row": True})
+    sections = [
+        {"key": "parts1to4", "title": "Parts 1 to 4 – FUTA tax", "kind": "table",
+         "columns": [["line", "Line", "text"], ["description", "Description", "text"], ["amount", "Amount", "mixed"]],
+         "rows": [{"line": n, "description": d, "amount": v, "type": t} for n, d, v, t in lines],
+         "note": "Taxable FUTA wages stop at the yearly wage base for each employee. Pay with no state unemployment tax "
+                 "paid on it gets no credit (lines 9 and 10). Payments exempt from FUTA are not separated in payroll, "
+                 "so line 4 is 0."},
+        {"key": "part5", "title": "Part 5 – FUTA tax liability by quarter", "kind": "table",
+         "columns": [["quarter", "Quarter", "text"], ["liability", "Liability", "currency"]], "rows": quarter_rows,
+         "note": "Part 5 is required only when line 12 is more than $500. A quarter's FUTA tax over $500 (with any "
+                 "amount carried from earlier quarters) is deposited by the last day of the following month."},
+    ]
+    if reduction_rows or len(sui_states) > 1:
+        sections.append({
+            "key": "scheduleA", "title": "Schedule A (Form 940) – multi-state employer and credit reduction",
+            "kind": "table",
+            "columns": [["state", "State", "text"], ["wages", "Taxable FUTA wages", "currency"],
+                        ["rate", "Credit reduction rate %", "number"], ["amount", "Credit reduction", "currency"]],
+            "rows": reduction_rows or [{"state": state_name(s), "wages": _money(by_state[s]["wages"]), "rate": 0,
+                                        "amount": 0.0} for s in sui_states],
+            "note": "The credit-reduction rate comes from the FUTA credit reduction set by Tax Operations for the year; "
+                    "the Department of Labor announces the credit-reduction states each November."})
+    return {"line3": line3, "line4": line4, "line5": line5, "line6": line6, "line7": line7, "line8": line8,
+            "line9": line9, "line10": line10, "line11": line11, "line12": line12, "line13": line13, "line14": line14,
+            "line15": line15, "quarters": quarter_rows[:-1], "states": sui_states, "actualFuta": actual,
+            "formSections": sections, "warnings": warnings}
+
+
+def _state_buckets(rows: list, tax_pay, state_filter: Optional[str]) -> dict:
+    out = {}
+    for item, _run, when in rows:
+        state = state_code(getattr(item, "work_state", None)) or "??"
+        if state_filter and state != state_filter:
+            continue
+        withheld = float(getattr(item, "state_income_tax", 0) or 0)
+        if state in NO_STATE_INCOME_TAX and not withheld:
+            continue
+        e = out.setdefault(state, {"wages": 0.0, "withheld": 0.0, "employees": set(), "months": {}, "quarters": {}})
+        e["wages"] += float(tax_pay(item) or 0)
+        e["withheld"] += withheld
+        e["employees"].add(item.employee_id)
+        e["months"][when.month] = e["months"].get(when.month, 0.0) + withheld
+        q = (when.month - 1) // 3 + 1
+        e["quarters"][q] = e["quarters"].get(q, 0.0) + withheld
+    return out
+
+
+def _state_deposits(records: list) -> dict:
+    """US_STATE_WH_DEPOSIT records -> {state: {month number: amount}}."""
+    out = {}
+    for r in records:
+        data = r.data or {}
+        state = state_code(data.get("state"))
+        try:
+            month = int(str(r.period_key)[5:7])
+        except ValueError:
+            continue
+        if state:
+            months = out.setdefault(state, {})
+            months[month] = months.get(month, 0.0) + float(data.get("amount") or 0)
+    return out
+
+
+def _account_warnings(states: list, accounts: dict) -> list:
+    missing = [state_name(s) for s in states if s != "??" and s not in accounts]
+    if not missing:
+        return []
+    return [{"level": "WARNING", "code": "STATE_ACCOUNT_MISSING",
+             "message": f"No state withholding account number for {', '.join(missing)}. Add the organisation's own "
+                        "state under State Tax ID and other states under "
+                        + _FIX.format(label="Other states' withholding accounts") + " (for example NY=123456)."}]
+
+
+def state_withholding_return(quarter_rows: list, *, year: int, quarter: int, tax_pay, accounts: dict,
+                             deposit_records: list, state_filter: Optional[str] = None) -> dict:
+    """The quarterly state income tax withholding return, one row per state the quarter's payslips withheld for:
+    wages, tax withheld, deposits recorded (Statutory records, by month) and the balance."""
+    buckets = _state_buckets(quarter_rows, tax_pay, state_filter)
+    deposits = _state_deposits(deposit_records)
+    months = [3 * quarter - 2, 3 * quarter - 1, 3 * quarter]
+    rows, month_rows, warnings = [], [], []
+    for state in sorted(buckets):
+        e = buckets[state]
+        paid = _money(sum(deposits.get(state, {}).get(m, 0.0) for m in months))
+        withheld = _money(e["withheld"])
+        rows.append({"state": state_name(state), "account": accounts.get(state, NOT_RECORDED),
+                     "employees": len(e["employees"]), "wages": _money(e["wages"]), "withheld": withheld,
+                     "deposited": paid, "balance": _money(withheld - paid)})
+        for m in months:
+            month_rows.append({"state": state_name(state), "month": date(year, m, 1).strftime("%B %Y"),
+                               "withheld": _money(e["months"].get(m, 0.0)),
+                               "deposited": _money(deposits.get(state, {}).get(m, 0.0))})
+    if rows:
+        rows.append({"state": "Total", "account": None, "employees": None,
+                     "wages": _money(sum(r["wages"] for r in rows)), "withheld": _money(sum(r["withheld"] for r in rows)),
+                     "deposited": _money(sum(r["deposited"] for r in rows)),
+                     "balance": _money(sum(r["balance"] for r in rows)), "total_row": True})
+    warnings += _account_warnings(list(buckets), accounts)
+    if any(abs(r["balance"]) >= 0.01 for r in rows if not r.get("total_row")):
+        warnings.append({"level": "WARNING", "code": "STATE_DEPOSITS_DIFFER",
+                         "message": "State tax withheld and the state deposits recorded don't match for at least one "
+                                    f"state. Record each state deposit by month under {RECORDS_FIX}."})
+    if "??" in buckets:
+        warnings.append({"level": "WARNING", "code": "STATE_MISSING",
+                         "message": "Some payslips with state tax have no work state. Set the work state under Edit "
+                                    "employee and recalculate the run."})
+    due = next_business_day(date(year + (quarter == 4), 1 if quarter == 4 else 3 * quarter + 1, 1)
+                            + timedelta(days=30))
+    sections = [
+        {"key": "states", "title": "State income tax withheld this quarter", "kind": "table",
+         "columns": [["state", "State", "text"], ["account", "Withholding account", "text"],
+                     ["employees", "Employees", "number"], ["wages", "Wages", "currency"],
+                     ["withheld", "State tax withheld", "currency"], ["deposited", "Deposited", "currency"],
+                     ["balance", "Balance", "currency"]],
+         "rows": rows,
+         "note": "Wages are the pay income tax was worked out on. States with no state income tax are left out. "
+                 "Each state sets its own form, deposit frequency and due date; file through the state's own portal."},
+        {"key": "months", "title": "By month", "kind": "table",
+         "columns": [["state", "State", "text"], ["month", "Month", "text"], ["withheld", "Withheld", "currency"],
+                     ["deposited", "Deposited", "currency"]], "rows": month_rows},
+    ]
+    return {"rows": rows, "states": sorted(buckets), "dueDate": due, "formSections": sections, "warnings": warnings}
+
+
+def state_annual_reconciliation(year_rows: list, *, year: int, tax_pay, accounts: dict, deposit_records: list,
+                                state_filter: Optional[str] = None) -> dict:
+    """The annual state withholding reconciliation (Pennsylvania REV-1667 on specimen page 13): per state, the W-2
+    count, wages and tax withheld by quarter, against the deposits recorded for the year."""
+    buckets = _state_buckets(year_rows, tax_pay, state_filter)
+    deposits = _state_deposits(deposit_records)
+    rows, warnings = [], []
+    for state in sorted(buckets):
+        e = buckets[state]
+        paid = _money(sum(deposits.get(state, {}).values()))
+        withheld = _money(e["withheld"])
+        row = {"state": state_name(state), "account": accounts.get(state, NOT_RECORDED),
+               "w2Count": len(e["employees"]), "wages": _money(e["wages"])}
+        for q in (1, 2, 3, 4):
+            row[f"q{q}"] = _money(e["quarters"].get(q, 0.0))
+        row.update({"withheld": withheld, "deposited": paid, "difference": _money(withheld - paid)})
+        rows.append(row)
+    warnings += _account_warnings(list(buckets), accounts)
+    if any(abs(r["difference"]) >= 0.01 for r in rows):
+        warnings.append({"level": "WARNING", "code": "STATE_DEPOSITS_DIFFER",
+                         "message": "The year's state tax withheld and the deposits recorded don't match for at least "
+                                    "one state; the state will ask for the difference. Check the deposits under "
+                                    f"{RECORDS_FIX}."})
+    columns = [["state", "State", "text"], ["account", "Withholding account", "text"], ["w2Count", "W-2s", "number"],
+               ["wages", "Wages", "currency"], ["q1", "Q1 withheld", "currency"], ["q2", "Q2 withheld", "currency"],
+               ["q3", "Q3 withheld", "currency"], ["q4", "Q4 withheld", "currency"],
+               ["withheld", "Total withheld", "currency"], ["deposited", "Deposited", "currency"],
+               ["difference", "Difference", "currency"]]
+    note = ("Pennsylvania: this is the REV-1667 Annual Withholding Reconciliation Statement, filed with the W-2s by "
+            "31 January through myPATH. Other states have their own annual reconciliation form and due date."
+            if "PA" in buckets else
+            "Each state has its own annual reconciliation form (filed with the state copies of the W-2s) and due date.")
+    sections = [{"key": "states", "title": "Annual state withholding reconciliation", "kind": "table",
+                 "columns": columns, "rows": rows, "note": note}]
+    return {"rows": rows, "states": sorted(buckets), "dueDate": annual_due_date(year), "formSections": sections,
+            "warnings": warnings}

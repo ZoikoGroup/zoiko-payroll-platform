@@ -2400,6 +2400,21 @@ export const generateUs941ScheduleB = async (payload) => {
   });
 };
 
+export const generateUsStateWhReturn = async (payload) => {
+  return await api.post("/api/payroll/us/reports/state-withholding-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generateUsStateWhAnnual = async (payload) => {
+  return await api.post("/api/payroll/us/reports/state-withholding-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
 export const generateUs944943Check = async (payload) => {
   return await api.post("/api/payroll/us/reports/944-943-check", {
     report_template_id: payload.reportTemplateId,

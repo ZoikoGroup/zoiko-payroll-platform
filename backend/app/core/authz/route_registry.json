@@ -26332,7 +26332,9 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -26396,6 +26398,50 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/state-withholding-annual",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "state-withholding-annual",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/state-withholding-return",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "state-withholding-return",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },

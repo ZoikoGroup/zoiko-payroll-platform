@@ -80,6 +80,8 @@ import {
   generateUs941,
   generateUs941ScheduleB,
   generateUs944943Check,
+  generateUsStateWhAnnual,
+  generateUsStateWhReturn,
   getApplicableReportTemplate,
 } from "../../../service/payrollService";
 import INForm138Panel from "./INForm138Panel";
@@ -451,6 +453,9 @@ const PERIOD_GENERATORS = {
   US_941_SCHEDULE_B: ["quarter", generateUs941ScheduleB],
   "940": ["year", generateUs940],
   US_944_943_CHECK: ["year", generateUs944943Check],
+  // US reports P3: the state withholding return per quarter and the annual state reconciliation (PA REV-1667).
+  US_STATE_WH_RETURN: ["quarter", generateUsStateWhReturn],
+  US_STATE_WH_ANNUAL: ["year", generateUsStateWhAnnual],
 };
 // Australia BAS (PAYG withholding): months and quarters of the financial year (1 July - 30 June).
 const AU_FY_MONTHS = ["July", "August", "September", "October", "November", "December", "January", "February", "March", "April", "May", "June"];

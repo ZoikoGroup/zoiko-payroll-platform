@@ -3064,12 +3064,15 @@ def test_generate_us_940_caps_futa_wages_per_employee(db, organization):
 def test_generate_us_940_sums_multiple_employees(db, organization):
     creator = _make_user(db, "creator_940b@test.example.com")
     approver = _make_user(db, "approver_940b@test.example.com")
-    _make_company(db, organization.id, country="US")
+    _make_company(db, organization.id, country="US", employer_id="22-3334445")
     emp1 = _make_us_employee(db, organization.id, code="E940B1")
     emp2 = _make_us_employee(db, organization.id, code="E940B2")
 
-    _make_us_run_with_payslip(db, organization.id, emp1.id, date(2026, 6, 30), gross_pay=5000, employer_futa=30)
-    _make_us_run_with_payslip(db, organization.id, emp2.id, date(2026, 6, 30), gross_pay=6000, employer_futa=36)
+    # State unemployment tax paid on both, so the 5.4% credit applies: 11,000 x 0.6% = 66.
+    _make_us_run_with_payslip(db, organization.id, emp1.id, date(2026, 6, 30), gross_pay=5000, employer_futa=30,
+                              employer_sui=100)
+    _make_us_run_with_payslip(db, organization.id, emp2.id, date(2026, 6, 30), gross_pay=6000, employer_futa=36,
+                              employer_sui=120)
 
     template = _build_us_940_template(db, creator, approver, key="US-940-MULTI-TEST")
     generated = service.generate_us_940(db, organization.id, template.id, 2026, actor_id=creator.id)
@@ -3091,7 +3094,7 @@ def test_generate_us_940_rejects_wrong_report_type(db, organization):
 def test_generate_us_940_regenerating_supersedes_prior(db, organization):
     creator = _make_user(db, "creator_940d@test.example.com")
     approver = _make_user(db, "approver_940d@test.example.com")
-    _make_company(db, organization.id, country="US")
+    _make_company(db, organization.id, country="US", employer_id="22-3334445")
     employee = _make_us_employee(db, organization.id, code="E940D")
     _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 5, 31), employer_futa=48)
 
@@ -3101,6 +3104,96 @@ def test_generate_us_940_regenerating_supersedes_prior(db, organization):
     db.refresh(first)
     assert first.status == "Superseded"
     assert second.status == "Generated"
+
+
+def test_us_940_lines_credit_and_deposits(db, organization):
+    """US reports P3: pay with no state unemployment tax gets no credit (line 9), the 940 deposits are line 13, and
+    Part 5 splits the year's FUTA tax by quarter."""
+    from app.modules.payroll import statutory_records as sr
+
+    creator = _make_user(db, "creator_940e@test.example.com")
+    approver = _make_user(db, "approver_940e@test.example.com")
+    _make_company(db, organization.id, country="US", employer_id="22-3334445")
+    employee = _make_us_employee(db, organization.id, code="E940E")
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 1, 31), gross_pay=5000, employer_futa=300)
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 4, 30), gross_pay=5000, employer_futa=120)
+    sr.record(db, organization.id, record_type="US_FEDERAL_DEPOSIT", period_key="2026-Q2",
+              data={"form": "940", "amount": "400", "paidDate": "2026-07-31"})
+    template = _build_us_940_template(db, creator, approver, key="US-940-P3-TEST")
+    generated = service.generate_us_940(db, organization.id, template.id, 2026, actor_id=creator.id)
+    t = generated.rendered_data["employerTotals"]
+    assert t["total_payments"] == 10000.0 and t["payments_over_wage_base"] == 3000.0
+    assert t["futa_taxable_wages"] == 7000.0
+    assert t["futa_tax_before_adjustments"] == 42.0 and t["line9_all_wages_excluded"] == 378.0
+    assert t["futa_tax_due"] == 420.0 and t["futa_deposits"] == 400.0 and t["balance_due"] == 20.0
+    part5 = generated.rendered_data["formSections"][1]["rows"]
+    assert [r["liability"] for r in part5] == [300.0, 120.0, 0.0, 0.0, 420.0]
+    assert generated.rendered_data["dueDate"] == "2027-02-01"
+    assert not any(w["code"] == "FUTA_DIFFERS" for w in generated.rendered_data["validation"])
+
+
+def test_us_940_credit_reduction_goes_to_schedule_a():
+    from types import SimpleNamespace as N
+    from app.modules.payroll import us_reports as u
+
+    rows = [(N(id=1, employee_id=1, gross_pay=9000, work_state="CA", employer_sui=50, employer_futa=63), None,
+             date(2026, 2, 27)),
+            (N(id=2, employee_id=2, gross_pay=4000, work_state="New York", employer_sui=20, employer_futa=36), None,
+             date(2026, 2, 27))]
+    built = u.form_940(rows, year=2026, futa_pay=lambda i: i.gross_pay, wage_base=7000.0,
+                       rates={"futa": 6.0, "credit": 5.4, "creditReduction": 0.9}, deposits=[])
+    assert built["line7"] == 11000.0 and built["line8"] == 66.0
+    assert built["line11"] == 99.0 and built["line12"] == 165.0
+    assert built["states"] == ["CA", "NY"]
+    schedule_a = next(s for s in built["formSections"] if s["key"] == "scheduleA")
+    assert [(r["state"], r["amount"]) for r in schedule_a["rows"]] == [("California", 63.0), ("New York", 36.0)]
+
+
+def test_us_state_withholding_return_and_annual_reconciliation(db, organization):
+    from app.modules.payroll import statutory_records as sr
+
+    creator = _make_user(db, "creator_stwh@test.example.com")
+    approver = _make_user(db, "approver_stwh@test.example.com")
+    company = _make_company(db, organization.id, country="US", employer_id="22-3334445")
+    company.jurisdiction_state = "PA"
+    company.tax_identifiers = {"state_tax_id": "12345678", "other_state_wh_accounts": "NJ=999"}
+    db.commit()
+    pa = _make_us_employee(db, organization.id, code="ESTWH1")
+    ny = _make_us_employee(db, organization.id, code="ESTWH2")
+    tx = _make_us_employee(db, organization.id, code="ESTWH3")
+    _make_us_run_with_payslip(db, organization.id, pa.id, date(2026, 7, 31), state_income_tax=245.6, work_state="PA")
+    _make_us_run_with_payslip(db, organization.id, pa.id, date(2026, 8, 31), state_income_tax=245.6, work_state="PA")
+    _make_us_run_with_payslip(db, organization.id, ny.id, date(2026, 8, 31), state_income_tax=400, work_state="New York")
+    _make_us_run_with_payslip(db, organization.id, tx.id, date(2026, 8, 31), state_income_tax=0, work_state="TX")
+    _make_us_run_with_payslip(db, organization.id, pa.id, date(2026, 2, 27), state_income_tax=245.6, work_state="PA")
+    sr.record(db, organization.id, record_type="US_STATE_WH_DEPOSIT", period_key="2026-07",
+              data={"state": "PA", "amount": "245.60", "paidDate": "2026-08-14"})
+    sr.record(db, organization.id, record_type="US_STATE_WH_DEPOSIT", period_key="2026-08",
+              data={"state": "PA", "amount": "245.60", "paidDate": "2026-09-15"})
+
+    quarterly = _build_us_simple_template(db, creator, approver, "US_STATE_WH_RETURN", "US-STWH-Q-TEST",
+                                          [("employer_info", "Employer"), ("states", "States")])
+    report = service.generate_us_state_wh_return(db, organization.id, quarterly.id, 2026, 3, actor_id=creator.id)
+    rows = {r["state"]: r for r in report.rendered_data["formSections"][0]["rows"]}
+    assert set(rows) == {"Pennsylvania", "New York", "Total"}           # Texas has no state income tax
+    assert rows["Pennsylvania"]["account"] == "12345678"
+    assert rows["Pennsylvania"]["withheld"] == 491.2 and rows["Pennsylvania"]["balance"] == 0.0
+    assert rows["New York"]["account"] == "Not recorded" and rows["New York"]["balance"] == 400.0
+    assert report.rendered_data["dueDate"] == "2026-11-02"            # 31 Oct is a Saturday
+    codes = {w["code"] for w in report.rendered_data["validation"]}
+    assert {"STATE_ACCOUNT_MISSING", "STATE_DEPOSITS_DIFFER"} <= codes
+
+    annual = _build_us_simple_template(db, creator, approver, "US_STATE_WH_ANNUAL", "US-STWH-Y-TEST",
+                                       [("employer_info", "Employer"), ("states", "States")])
+    annual.jurisdiction_state = "PA"                                 # a Pennsylvania-only REV-1667 template
+    db.commit()
+    report = service.generate_us_state_wh_annual(db, organization.id, annual.id, 2026, actor_id=creator.id)
+    rows = report.rendered_data["formSections"][0]["rows"]
+    assert len(rows) == 1 and rows[0]["state"] == "Pennsylvania" and rows[0]["w2Count"] == 1
+    assert (rows[0]["q1"], rows[0]["q3"], rows[0]["withheld"]) == (245.6, 491.2, 736.8)
+    assert rows[0]["deposited"] == 491.2 and rows[0]["difference"] == 245.6
+    assert "REV-1667" in report.rendered_data["formSections"][0]["note"]
+    assert report.rendered_data["dueDate"] == "2027-02-01"
 
 
 # ── UK Bugs 19 / 20 (2026-12-16): FPS / EPS / P45 seeded, PAYE / NIC payment, pension AE, statutory pay, calendar ──
