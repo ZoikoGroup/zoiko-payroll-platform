@@ -88,6 +88,9 @@ export const JURISDICTION_TAX_SCHEMAS = {
     fields: [
       { key: "abn", label: "ABN", pattern: "^\\d{2}\\s?\\d{3}\\s?\\d{3}\\s?\\d{3}$", example: "51 824 753 556", primary: true },
       { key: "acn", label: "ACN", pattern: "^\\d{3}\\s?\\d{3}\\s?\\d{3}$", example: "008 672 000", primary: false },
+      { key: "bms_id", label: "STP software / BMS ID", pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$", example: "SCT-PAY-2026", primary: false, complianceOnly: true },
+      { key: "signatory_name", label: "Authorised signatory (STP finalisation)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "K. Doyle", primary: false, complianceOnly: true },
+      { key: "signatory_title", label: "Signatory title", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Payroll Manager", primary: false, complianceOnly: true },
     ],
   },
   // Hong Kong — mirrors backend core/jurisdiction.py JURISDICTION_TAX_SCHEMAS.HK

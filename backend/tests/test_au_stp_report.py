@@ -196,3 +196,94 @@ def test_au_stp_appears_in_rti_forms_summary(db, organization):
 
     summary = service.get_rti_forms_summary(db, organization.id)
     assert any(row["reportType"] == "STP" for row in summary)
+
+
+# ── Australia reports P1 (2026-12-24): STP Pay Event generator (specimen page 5) ────────────────────────────────
+
+def _au_payslip_with_liability(db, organization_id, employee, period, pay_date, gross, tds, sg, qe, status="Approved"):
+    from decimal import Decimal
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=period, period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status=status,
+                     total_gross=gross, total_deductions=tds, total_net=gross - tds)
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    item = PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization_id,
+                       employee_name=employee.name, country_code="AU", basic_salary=gross, gross_pay=gross,
+                       tds=tds, study_loan_deduction=0, employer_pension=sg, total_deductions=tds, net_pay=gross - tds)
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    service.create_au_sg_liability(db, organization_id, employee.id, pay_date, Decimal(str(qe)), Decimal("12"),
+                                   Decimal(str(sg)), payslip_item_id=item.id)
+    db.commit()
+    return run, item
+
+
+def test_au_stp_pay_event_reports_year_to_date_qualifying_earnings_and_masked_tfn(db, organization):
+    from app.modules.payroll.models import PayrollEmployee
+
+    creator = _make_user(db, "au-stp-p1-creator@test.example.com")
+    approver = _make_user(db, "au-stp-p1-approver@test.example.com")
+    _make_au_company(db, organization.id)  # legacy tax_no 51824753556 = the ABN
+    employee = PayrollEmployee(organization_id=organization.id, employee_code="AU-E101", name="Olivia Thompson",
+                               country_code="AU", compliance_fields={"tfn": "987654321"})
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    # June 2026 belongs to the previous financial year and must not count.
+    _au_payslip_with_liability(db, organization.id, employee, "Jun 2026", date(2026, 6, 26), 9999, 999, 999, 9999)
+    _au_payslip_with_liability(db, organization.id, employee, "Jul 2026", date(2026, 7, 31), 3500, 755, 420, 3500)
+    run, _item = _au_payslip_with_liability(db, organization.id, employee, "Aug 2026", date(2026, 8, 28),
+                                            3500, 755, 420, 3500)
+    template = _build_au_stp_template(db, creator, approver)  # the first (v1.0) AU-STP definition
+
+    report = service.generate_au_stp_pay_event(db, organization.id, template.id, run.id, actor_id=creator.id)
+
+    data = report.rendered_data
+    assert report.report_type == "STP" and report.payroll_run_id == run.id and report.reporting_year == "2026-27"
+    payee = data["employees"][0]["values"]
+    assert payee["grossYtd"] == 7000.0 and payee["paygYtd"] == 1510.0
+    assert payee["superYtd"] == 840.0 and payee["qeYtd"] == 7000.0
+    assert payee["tfn"] == "XXX XXX 321"  # never the full TFN on screen
+    details = {d["key"]: d["value"] for d in data["formDetails"]}
+    assert details["abn"] == "51 824 753 556" and details["payees"] == "1"
+    assert data["formSections"][0]["title"] == "Payee amounts (year to date, after 2 pay events)"
+    # The v1.0 template's own fields still fill in (this pay event's figures).
+    assert data["employer"]["gross_pay"] == 3500.0 and data["employer"]["sg_amount"] == 420.0
+    assert any(w["code"] == "BMS_ID_MISSING" for w in data["validation"])
+
+    # Regenerating the same run supersedes the first report.
+    again = service.generate_au_stp_pay_event(db, organization.id, template.id, run.id, actor_id=creator.id)
+    db.refresh(report)
+    assert report.status == "Superseded" and again.status == "Generated"
+
+
+def test_au_stp_pay_event_refuses_an_unfinalized_run_or_a_missing_abn(db, organization):
+    import pytest
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.models import CompanyComplianceDetails, PayrollEmployee
+
+    creator = _make_user(db, "au-stp-p1r-creator@test.example.com")
+    approver = _make_user(db, "au-stp-p1r-approver@test.example.com")
+    company = _make_au_company(db, organization.id)
+    employee = PayrollEmployee(organization_id=organization.id, employee_code="AU-E102", name="Mia Patel",
+                               country_code="AU", compliance_fields={})
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    draft, _ = _au_payslip_with_liability(db, organization.id, employee, "Sep 2026", date(2026, 9, 25),
+                                          2500, 435, 300, 2500, status="Draft")
+    template = _build_au_stp_template(db, creator, approver)
+
+    with pytest.raises(BadRequestException, match="is Draft"):
+        service.generate_au_stp_pay_event(db, organization.id, template.id, draft.id)
+
+    approved, _ = _au_payslip_with_liability(db, organization.id, employee, "Oct 2026", date(2026, 10, 30),
+                                             2500, 435, 300, 2500)
+    db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.id == company.id).update({"tax_no": "n/a"})
+    db.commit()
+    with pytest.raises(BadRequestException, match="ABN"):
+        service.generate_au_stp_pay_event(db, organization.id, template.id, approved.id)

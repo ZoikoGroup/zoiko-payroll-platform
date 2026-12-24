@@ -363,6 +363,32 @@ JURISDICTION_TAX_SCHEMAS = {
                 "example": "008 672 000",
                 "primary": False,
             },
+            # Australia reports P1 (2026-12-24): the payroll software's STP identifier, printed on every STP
+            # Pay Event, Update Event and Finalisation; the signatory declares the STP Finalisation.
+            {
+                "key": "bms_id",
+                "label": "STP software / BMS ID",
+                "pattern": r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$",
+                "example": "SCT-PAY-2026",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_name",
+                "label": "Authorised signatory (STP finalisation)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "K. Doyle",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_title",
+                "label": "Signatory title",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Payroll Manager",
+                "primary": False,
+                "compliance_only": True,
+            },
         ],
     },
     # ── Caribbean production jurisdictions (2026-09-21) ──────────────────

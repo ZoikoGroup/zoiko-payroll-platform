@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { CalendarClock, ExternalLink, FileText } from "lucide-react";
 import { EmployeeSelect, Field, Notice, PrimaryButton, formatDate, inputClass, useCountryEmployees } from "./reportsUi";
 import {
+  generateAuStp,
   generateAuSuperstream,
   generateBsC10,
   generateBsNibPaymentEvidence,
@@ -110,7 +111,7 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
 //   pr_employee_year          one W-2PR per employee and calendar year
 //   pr_certificate            one 499 R-4 / R-4.1 certificate statement per employee
-//   generic_run / au_superstream  one finalized payroll run of this country
+//   generic_run / au_superstream / au_stp  one finalized payroll run of this country
 //   dedicated                 generated from the country's own workspace
 
 const FINALIZED = ["Approved", "Authorized", "Paid", "Closed"];
@@ -206,6 +207,8 @@ function RunFormPanel({ form, country, runs, onGenerated }) {
       const payload = { reportTemplateId: selected.templateId, payrollRunId: Number(runId) };
       const report = form.generator === "au_superstream"
         ? await generateAuSuperstream(payload)
+        : form.generator === "au_stp"
+        ? await generateAuStp(payload)
         : await generateReport({ ...payload, reportingPeriod: run?.period });
       setStatus("done");
       setMessage(`Generated — report #${report.id}. It is listed in Report History.`);

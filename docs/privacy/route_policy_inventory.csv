@@ -199,6 +199,7 @@ GET,/api/payroll/au/employees/{employee_id}/court-orders,worker,read,court-order
 POST,/api/payroll/au/employees/{employee_id}/court-orders,worker,create,court-orders,org_admin|payroll_admin,tenant,,,payroll_court_ordered_deductions|payroll_employees,no,
 PUT,/api/payroll/au/employees/{employee_id}/court-orders/{order_id}/status,worker,update,status,org_admin|payroll_admin,tenant,,,payroll_court_ordered_deductions,no,
 POST,/api/payroll/au/reports/payroll-tax-return,worker,create,payroll-tax-return,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payslip_items,no,
+POST,/api/payroll/au/reports/stp,worker,create,stp,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_super_guarantee_liabilities|payslip_items|payslip_revisions,no,
 POST,/api/payroll/au/reports/superstream,worker,create,superstream,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payroll_super_guarantee_liabilities,no,
 POST,/api/payroll/australia/schedule4/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_employees,no,
 POST,/api/payroll/australia/schedule5/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_employee_establishments|payroll_employees,no,

@@ -119,7 +119,7 @@ def test_generators_and_other_states_and_countries(db, organization, four_countr
     catalog = service.list_report_catalog_for_org(db, organization.id)
     au = _forms(catalog, "AU")
     assert set(au) == {"STP", "SUPERSTREAM"}
-    assert au["STP"]["generator"] == "generic_run"
+    assert au["STP"]["generator"] == "au_stp"  # Australia reports P1: its own generator (year-to-date figures)
     assert au["SUPERSTREAM"]["generator"] == "au_superstream"
     assert all(f["reportType"] != "LSTB" for c in catalog["countries"] for f in c["forms"])
 

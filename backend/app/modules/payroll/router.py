@@ -4523,9 +4523,24 @@ def reverse_statutory_record(
 
 # ── Australia: SuperStream contribution message + state payroll-tax ────
 # return generation (ZP-TAX-AU-2026-27-001 §12/§15-18, Phase 9, 2026-09-17).
-# STP itself has no dedicated endpoint — it uses the fully generic
-# POST /generated-reports above unchanged, same as CA/India/UK's own
-# generic-engine report types.
+# STP Pay Event (Australia reports P1, 2026-12-24): its own generator for the
+# year-to-date figures and qualifying earnings the generic engine can't reach;
+# POST /generated-reports still works for an STP template.
+
+@payroll_router.post(
+    "/au/reports/stp", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia STP Pay Event for one finalized payroll run - payees with year-to-date gross, PAYG, super and qualifying earnings",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_stp_pay_event(
+    data: AUSuperstreamGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_stp_pay_event(
+        db, current_user.organization_id, data.report_template_id, data.payroll_run_id, actor_id=current_user.id,
+    )
+
 
 @payroll_router.post(
     "/au/reports/superstream", response_model=GeneratedReportResponse, response_model_by_alias=True,

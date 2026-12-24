@@ -571,6 +571,11 @@ class AUEmployeeValidation(EmployeeValidationStrategy):
             "error": "Super fund USI looks incorrect.",
         },
         "super_member_number": {"pattern": re.compile(r"^[A-Za-z0-9]{1,20}$"), "error": "Member number looks incorrect."},
+        # Australia reports P1 (2026-12-24): the fund's name for the Payday Super / SuperStream reports (the USI
+        # alone does not name it) and the date the employee signed the TFN declaration.
+        "super_fund_name": {"pattern": re.compile(r"^[^<>{}\r\n]{2,100}$"), "error": "Super fund name must be 2 to 100 characters."},
+        "tfn_declaration_signed": {"pattern": re.compile(r"^\d{4}-\d{2}-\d{2}$"),
+                                   "error": "TFN declaration date must be in YYYY-MM-DD format."},
         "bsb_code": {
             "required": True, "strip_chars": "- ",
             "pattern": re.compile(r"^\d{6}$"),

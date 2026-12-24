@@ -1544,6 +1544,14 @@ export const generateAuSuperstream = async ({ reportTemplateId, payrollRunId }) 
   });
 };
 
+// Australia STP Pay Event (year-to-date figures per payee) for one finalized run.
+export const generateAuStp = async ({ reportTemplateId, payrollRunId }) => {
+  return await api.post("/api/payroll/au/reports/stp", {
+    report_template_id: reportTemplateId,
+    payroll_run_id: payrollRunId,
+  });
+};
+
 export const generateReport = async (payload) => {
   // { reportTemplateId, payrollRunId, reportingPeriod? }
   return await api.post("/api/payroll/generated-reports", payload);

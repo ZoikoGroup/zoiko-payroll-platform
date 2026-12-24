@@ -11499,6 +11499,9 @@ _EMPLOYER_PROFILE_FIELD_CATALOG = {
     "ca_payroll_account_number": ("CRA Payroll Program Account (RP)", "text", False),
     "ca_rq_identification_number": ("Revenu Québec Identification Number", "text", False),
     "ca_neq": ("Québec Enterprise Number (NEQ)", "text", False),
+    # Australia (Australia reports P1, 2026-12-24): same registration-ID route as Canada.
+    "au_abn": ("Australian Business Number (ABN)", "text", False),
+    "au_bms_id": ("STP Software / BMS ID", "text", False),
 }
 
 # Real, already-computed columns on the linked PayrollEmployee a report
@@ -12139,6 +12142,8 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
         ("earnings", "Earnings"), ("payg", "PAYG Withholding"), ("super", "Superannuation"),
         ("ytd", "Year-to-Date"), ("rti_metadata", "Submission Metadata"),
+        # Australia reports P1 (2026-12-24): the pay event's own totals (specimen page 5).
+        ("pay_event", "Pay Event"),
     ],
     # Caribbean 7 (2026-09-22, Group D gap-closure) — each is a per
     # EMPLOYEE, per PAYROLL RUN itemized statutory pay-component
@@ -13998,6 +14003,8 @@ _CATALOG_GENERATORS = {
     ("CH", "CH_QST_DECLARATION"): "ch_month",
     **{("CH", t): "ch_year" for t in ("CH_AHV_FAK_ANNUAL", "CH_UVG_KTG_ANNUAL")},
     ("AU", "SUPERSTREAM"): "au_superstream",
+    # Australia reports P1 (2026-12-24): the STP Pay Event has its own generator (year-to-date figures).
+    ("AU", "STP"): "au_stp",
 }
 
 
@@ -14245,6 +14252,7 @@ def _report_ytd_period_start(period_end, jurisdiction_country: Optional[str]) ->
 EMPLOYER_REFERENCE_KEYS = (
     "paye_reference", "accounts_office_reference",
     "ca_business_number", "ca_payroll_account_number", "ca_rq_identification_number", "ca_neq",
+    "au_abn", "au_bms_id",
 )
 
 
@@ -14298,6 +14306,14 @@ def employer_reference_value(key: str, ids: dict) -> Optional[str]:
         return legacy if _re.fullmatch(r"\d{10}RS\d{4}", legacy) else None
     if key == "ca_neq":
         return (ids.get("neq") or "").strip() or None
+    if key == "au_abn":
+        # 11 digits, printed in the ATO's 2-3-3-3 grouping ("51 824 753 556").
+        digits = "".join(ch for ch in (ids.get("abn") or "") if ch.isdigit())
+        if len(digits) != 11:
+            digits = legacy if _re.fullmatch(r"\d{11}", legacy) else ""
+        return f"{digits[:2]} {digits[2:5]} {digits[5:8]} {digits[8:]}" if digits else None
+    if key == "au_bms_id":
+        return (ids.get("bms_id") or "").strip() or None
     return None
 
 
@@ -30864,6 +30880,97 @@ def generate_au_superstream_report(
         reporting_year=template.reporting_year, reporting_period=run.period_label,
         status="Generated", generated_by_id=actor_id,
         rendered_data=rendered_data, reconciliation=None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.document_scope = template.document_scope
+    return row
+
+
+def generate_au_stp_pay_event(
+    db: Session, organization_id: int, report_template_id: int, payroll_run_id: int, actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """STP Pay Event for one finalized payroll run (Australia reports P1, 2026-12-24, specimen page 5): ABN, BMS ID
+    and every payee of the run with year-to-date gross, PAYG, super liability and qualifying earnings (from the Payday
+    Super liabilities) up to this pay date in the Australian financial year. Regenerating the same run supersedes the
+    previous one. Refuses only this report when the run isn't finalized or the ABN is missing; payroll is not
+    affected. Lodging with the ATO is not done here (the generated report is recorded as an STP submission)."""
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll import au_reports
+
+    template = _do_month_template(db, report_template_id, "STP", "generate_au_stp_pay_event")
+    run = organization_scoped(db, PayrollRun, organization_id).filter(PayrollRun.id == payroll_run_id).first()
+    if not run:
+        raise NotFoundException("PayrollRun", payroll_run_id)
+    status = _status_value(run.status)
+    if status not in REPORT_FINALIZED_RUN_STATUSES:
+        raise BadRequestException(
+            f"The STP Pay Event can't be produced: payroll run {run.period_label} is {status}. STP reports finalized "
+            "pay only - approve the run under Payroll → Runs, then generate again. Payroll is not affected."
+        )
+    ids = employer_registration_ids(db, organization_id)
+    abn = au_reports.require_abn("The STP Pay Event", ids)
+    bms_id = employer_reference_value("au_bms_id", ids)
+    pay_date = run.pay_date or run.period_end
+    year_start, _year_end, income_year = au_reports.financial_year(pay_date)
+    year_rows = report_finalized_payslips(db, organization_id, year_start, pay_date,
+                                          country_codes=au_reports.AU_PAYSLIP_COUNTRY_CODES)
+    event_rows = [row for row in year_rows if row[1].id == run.id]
+    if not event_rows:
+        raise BadRequestException(
+            f"The STP Pay Event can't be produced: payroll run {run.period_label} has no Australian payslips. It is "
+            "only needed for runs that pay employees in Australia. Payroll is not affected."
+        )
+    item_ids = [item.id for item, _r, _w in year_rows]
+    liabilities = {
+        row.payslip_item_id: row for row in db.query(SuperGuaranteeLiability).filter(
+            SuperGuaranteeLiability.organization_id == organization_id,
+            SuperGuaranteeLiability.payslip_item_id.in_(item_ids or [-1])).all()
+    }
+    employees = _report_employees(db, organization_id, [item.employee_id for item, _r, _w in event_rows])
+    built = au_reports.stp_pay_event(event_rows, year_rows, liabilities, employees, pay_date, income_year, abn, bms_id)
+    t, e = built["totals"], built["thisEvent"]
+    box_values = {
+        "employer_name": _report_employer_name(db, organization_id), "employer_abn": abn, "bms_id": bms_id,
+        "pay_date": pay_date.isoformat(), "payees": len(built["payees"]), "pay_events_ytd": built["payEvents"],
+        "gross_this_event": e["gross"], "payg_this_event": e["payg"], "sg_this_event": e["super"],
+        "gross_ytd": t["grossYtd"], "payg_ytd": t["paygYtd"], "super_liability_ytd": t["superYtd"],
+        "qualifying_earnings_ytd": t["qeYtd"] if t["qeYtd"] != au_reports.NOT_RECORDED else None,
+        # The fields of the first (2026-09) AU-STP template, so an Active v1.0 still fills in.
+        "gross_pay": e["gross"], "payg_withholding": e["payg"], "stsl_component": e["stsl"], "sg_amount": e["super"],
+        "payg_withholding_ytd": t["paygYtd"], "sg_amount_ytd": t["superYtd"],
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"periodLabel": run.period_label, "payDate": pay_date.isoformat(), "incomeYear": income_year,
+                   "periodStart": run.period_start.isoformat() if run.period_start else None,
+                   "periodEnd": run.period_end.isoformat() if run.period_end else None},
+        "employees": [{"employeeId": p["employeeId"], "employeeName": p["payee"],
+                       "values": {k: p[k] for k in ("tfn", "incomeType", "grossYtd", "paygYtd", "superYtd", "qeYtd")}}
+                      for p in built["payees"]],
+        "employeeCount": len(built["payees"]),
+        "formDetails": built["formDetails"],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    existing = (
+        db.query(GeneratedReport)
+        .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.payroll_run_id == run.id,
+                GeneratedReport.report_template_id == template.id, GeneratedReport.status == "Generated")
+        .first()
+    )
+    if existing:
+        existing.status = "Superseded"
+        db.add(existing)
+    row = GeneratedReport(
+        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
+        report_type=template.report_type, payroll_run_id=run.id, employee_id=None,
+        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
+        reporting_year=income_year, reporting_period=run.period_label,
+        status="Generated", generated_by_id=actor_id, rendered_data=rendered, reconciliation=None,
     )
     db.add(row)
     db.commit()
