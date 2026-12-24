@@ -2010,7 +2010,7 @@ class PayslipItem(Base):
     total_working_days = Column(Numeric(5, 2), nullable=True)
 
     # Fixed 30-Day Payroll Model fields
-    unpaid_leave_days  = Column(Integer, nullable=True, server_default="0")
+    unpaid_leave_days  = Column(Numeric(5, 2), nullable=True, server_default="0")   # 0.5 per unpaid half day
     attendance_deduction = Column(Numeric(12, 2), default=0, server_default="0")
     per_day_salary     = Column(Numeric(12, 2), nullable=True)
 

@@ -250,3 +250,11 @@ def test_unpaid_absence_is_derived_from_the_payslip_not_an_employee_field():
     result = uae.calculate(ctx_for(EXPAT, unpaid_leave_days=1))
     assert result["ae_result"]["end_of_service"]["unpaid_absence_days"] == 1
     assert d(result["ae_result"]["wages"]["unpaid_leave_deduction"]) > d(0)
+
+
+def test_an_unpaid_half_day_deducts_half_a_day():
+    from app.modules.payroll.engine.countries import uae
+
+    whole = d(uae.calculate(ctx_for(EXPAT, unpaid_leave_days=1))["ae_result"]["wages"]["unpaid_leave_deduction"])
+    half = d(uae.calculate(ctx_for(EXPAT, unpaid_leave_days=d("0.5")))["ae_result"]["wages"]["unpaid_leave_deduction"])
+    assert half > d(0) and abs(half * 2 - whole) <= d("0.01")

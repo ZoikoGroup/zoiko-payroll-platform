@@ -2754,7 +2754,9 @@ def ch_thaw_context(frozen: dict):
         setattr(ctx, k, Decimal(c[k]) if c.get(k) is not None else ZERO_CHF)
     for k in _CH_CTX_INTS:
         if c.get(k) is not None:
-            setattr(ctx, k, int(c[k]))
+            # unpaid_leave_days can hold a half day (1.5): read it exactly; the day counts stay whole.
+            setattr(ctx, k, (Decimal(str(c[k])) if Decimal(str(c[k])) % 1 else int(Decimal(str(c[k]))))
+                    if k == "unpaid_leave_days" else int(c[k]))
     attrs = {k: _thaw_value(k, v) for k, v in frozen["attrs"].items()}
     attrs["ch_canton_rate_maps"] = {cn: {k: _row_thaw(v) for k, v in m.items()}
                                     for cn, m in (attrs.get("ch_canton_rate_maps") or {}).items()}

@@ -132,7 +132,8 @@ def _end_of_service(facts: dict, ctx: PayrollContext, rate_map: dict, period_sta
         _block(E.keyed(E.EMPLOYEE_FACT_MISSING, "eos_regime"),
                "an expatriate needs eos_regime TRADITIONAL or SAVINGS_SCHEME.", ctx)
     joining = _date(ctx.date_of_joining or facts.get("date_of_joining"), "date_of_joining", ctx)
-    period_unpaid = max(int(ctx.unpaid_leave_days or 0), 0)
+    period_unpaid = Decimal(str(ctx.unpaid_leave_days or 0))          # 0.5 per unpaid half day; whole days stay an int
+    period_unpaid = max(int(period_unpaid) if period_unpaid == period_unpaid.to_integral_value() else period_unpaid, 0)
     # Unpaid absence recorded before this run (AEEmployeeValidation field,
     # cumulative) + this run's unpaid days (payslip attendance) — AE-029.
     prior_unpaid = int(_decimal(facts.get("eos_unpaid_absence_days") or 0, "eos_unpaid_absence_days", ctx))
@@ -194,7 +195,7 @@ def calculate(ctx: PayrollContext) -> dict:
         overtime_result["hours"] = facts.get("overtime_hours")
         overtime_result["paid"] = overtime_pay
 
-    unpaid_deduction = _round2(gross / Decimal("30") * Decimal(max(int(ctx.unpaid_leave_days or 0), 0)))
+    unpaid_deduction = _round2(gross / Decimal("30") * max(Decimal(str(ctx.unpaid_leave_days or 0)), Decimal("0")))
     employee_deduction = _round2(unpaid_deduction + pension_result["employee"])
     employer_cash = _round2(pension_result["employer_cash"] + eos_result["employer_amount"])
     employer_cost = _round2(gross + employer_cash)

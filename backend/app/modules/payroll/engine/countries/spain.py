@@ -136,7 +136,7 @@ def calculate(ctx: PayrollContext) -> dict:
     additional = round2(_decimal(getattr(ctx, "additional_compensation", None), "additional_compensation", ctx))
     overtime = round2(_decimal(ctx.overtime, "overtime", ctx))
     payroll_days = Decimal(ctx.payroll_days or 30)
-    unpaid_days = max(int(ctx.unpaid_leave_days or 0), 0)
+    unpaid_days = max(Decimal(str(ctx.unpaid_leave_days or 0)), 0)     # 0.5 per unpaid half day, never truncated
     unpaid_deduction = min(round2(salary / payroll_days * unpaid_days), salary) if payroll_days else ZERO
 
     prorrata = X.monthly_prorrata(facts["extra_pay_policy"], facts.get("extra_pay_annual_amount"))

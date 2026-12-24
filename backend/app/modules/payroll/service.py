@@ -27779,7 +27779,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "attendanceStatus": "active" if is_active else "inactive",
                 "payableDays": float(calc.payable_days),
                 "totalWorkingDays": float(calc.calendar_days),
-                "unpaidLeaveDays": calc.unpaid_leave_days,
+                "unpaidLeaveDays": _days_number(calc.unpaid_leave_days),
                 "attendanceDeduction": float(calc.attendance_deduction),
                 "perDaySalary": float(calc.per_day_salary),
                 "monthlyGross": float(calc.gross),
@@ -28562,7 +28562,10 @@ def _count_unpaid_leave_days(db: Session, organization_id: int, employee_id: int
 
     Only "absent" status or "leave" with leave_type="unpaid" (or None for
     backwards compatibility) count as unpaid leave. Paid/sick/casual leaves
-    do NOT reduce payable days.
+    do NOT reduce payable days. A record marked half day counts 0.5 (it used to
+    count a whole day, so an unpaid half day cut a full day's pay).
+    Returns an int when the total is whole (0, 1, 2 ...) and a Decimal such as
+    1.5 only when it has a half day in it — see _unpaid_days_number.
 
     Returns 0 if the period is missing/invalid.
 
@@ -28582,13 +28585,25 @@ def _count_unpaid_leave_days(db: Session, organization_id: int, employee_id: int
             PayrollAttendanceRecord.date >= period_start,
             PayrollAttendanceRecord.date <= period_end,
         ).all()
-    unpaid_count = 0
+    halves = 0                                   # counted in half days so the total stays exact
     for r in records:
-        if r.status == "absent":
-            unpaid_count += 1
-        elif r.status == "leave" and r.leave_type in ("unpaid", None):
-            unpaid_count += 1
-    return unpaid_count
+        if r.status == "absent" or (r.status == "leave" and r.leave_type in ("unpaid", None)):
+            halves += 1 if getattr(r, "is_half_day", False) else 2
+    return _unpaid_days_number(halves)
+
+
+def _unpaid_days_number(halves: int):
+    """Unpaid days from a count of half days: an int when whole (every existing whole-day figure keeps its type),
+    else a Decimal ending in .5."""
+    return halves // 2 if halves % 2 == 0 else Decimal(halves) / 2
+
+
+def _days_number(value):
+    """A stored day count for the API and payslips: 2 (not 2.00) when whole, 1.5 when not, None stays None."""
+    if value is None:
+        return None
+    d = Decimal(str(value))
+    return int(d) if d == d.to_integral_value() else float(d)
 
 
 def _sum_attendance_extras(db: Session, organization_id: int, employee_id: int,
@@ -42777,10 +42792,12 @@ def get_run_leave_summary(db: Session, run_id: int, organization_id: int = None)
     }
     for record in query.all():
         bucket = summary[record.employee_id]
+        # A half-day absence or leave counts 0.5, as payroll deducts it (_count_unpaid_leave_days).
+        part = 0.5 if getattr(record, "is_half_day", False) and record.status in ("absent", "leave") else 1
         if record.status == "present":
             bucket["present"] += 1
         elif record.status == "absent":
-            bucket["absent"] += 1
+            bucket["absent"] += part
         elif record.status == "leave":
             # Same rule payroll deducts by (_count_unpaid_leave_days): only
             # "unpaid" or a blank type is unpaid; any other type is paid
@@ -42792,7 +42809,7 @@ def get_run_leave_summary(db: Session, run_id: int, organization_id: int = None)
                     "paid": "paidLeave", "unpaid": "unpaidLeave",
                     "sick": "sickLeave", "casual": "casualLeave", "compOff": "compOffLeave",
                 }.get(record.leave_type, "otherLeave")
-            bucket[leave_key] += 1
+            bucket[leave_key] += part
     return summary
 
 
@@ -43104,7 +43121,7 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "additionalCompensation": item.additional_compensation or z,
         "payableDays": item.payable_days,        # None on old rows generated before this
         "totalWorkingDays": item.total_working_days,  # column existed — genuinely unknown, not 0
-        "unpaidLeaveDays": item.unpaid_leave_days,
+        "unpaidLeaveDays": _days_number(item.unpaid_leave_days),
         "attendanceDeduction": item.attendance_deduction or z,
         "tds": item.tds or z,
         "surcharge": item.surcharge or z,

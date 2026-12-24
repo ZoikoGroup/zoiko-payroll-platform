@@ -68,6 +68,14 @@ def test_payable_days_track_calendar_length(strategy, calendar_days, unpaid):
 
 
 @pytest.mark.parametrize("strategy", STRATEGIES)
+def test_an_unpaid_half_day_takes_half_a_days_pay(strategy):
+    """2026-12-24: 1.5 unpaid days = 1.5 x (gross / 30), and payable days 28.5 of 30."""
+    result = calc(strategy, 30, Decimal("1.5"))
+    assert result.payable_days == Decimal("28.5")
+    assert result.attendance_deduction == (GROSS / 30 * Decimal("1.5")).quantize(Decimal("0.01"))
+
+
+@pytest.mark.parametrize("strategy", STRATEGIES)
 @pytest.mark.parametrize("calendar_days", [28, 29, 30, 31])
 @pytest.mark.parametrize("unpaid", [0, 1, 5])
 def test_month_length_does_not_touch_attendance_deduction(strategy, calendar_days, unpaid):

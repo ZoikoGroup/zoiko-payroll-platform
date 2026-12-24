@@ -1536,7 +1536,7 @@ class PayslipItemResponse(BaseModel):
     additionalCompensation: Decimal = Decimal("0")
     payableDays:        Optional[Decimal] = None
     totalWorkingDays:   Optional[Decimal] = None
-    unpaidLeaveDays:    Optional[int] = None
+    unpaidLeaveDays:    Optional[float] = None    # 0.5 per unpaid half day
     attendanceDeduction: Optional[Decimal] = None
     tds:                Decimal
     surcharge:          Decimal = Decimal("0")

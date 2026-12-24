@@ -48,8 +48,8 @@ class PayrollContext:
     # resolver.calculate_payroll does the work; the country calculators never read it.
     overtime_tax_mode: str = None
 
-    # Attendance (fixed 30-day model)
-    unpaid_leave_days: int = 0
+    # Attendance (fixed 30-day model). Whole days as an int; a Decimal such as 1.5 when there is an unpaid half day.
+    unpaid_leave_days: "int | Decimal" = 0
     payroll_days: int = PAYROLL_DAYS
     # Actual length of this run's pay period — 28/29/30/31 for a calendar
     # month, the raw span for semi-monthly/bi-weekly periods. Used ONLY
@@ -1279,9 +1279,9 @@ class PayrollResult:
     # calendar_days). Echoed back so service.py can persist it as
     # total_working_days without recomputing it.
     calendar_days: int = PAYROLL_DAYS
-    unpaid_leave_days: int = 0
-    # calendar_days − unpaid_leave_days (floored at 0).
-    payable_days: int = PAYROLL_DAYS
+    unpaid_leave_days: "int | Decimal" = 0
+    # calendar_days − unpaid_leave_days (floored at 0); 29.5 after an unpaid half day.
+    payable_days: "int | Decimal" = PAYROLL_DAYS
     per_day_salary: Decimal = Decimal("0")
     attendance_deduction: Decimal = Decimal("0")
 
