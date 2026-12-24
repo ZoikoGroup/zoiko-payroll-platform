@@ -302,11 +302,12 @@ def test_an_existing_org_cannot_move_itself_into_a_planned_singapore(db, organiz
     assert get_jurisdiction_change_block_reason(db, "India", "Australia") is None       # other countries untouched
 
     admin = SimpleNamespace(organization_id=organization.id, role="ORG_ADMIN")
-    # An existing organization's country is now fixed outright (Bug 44), so the org admin is refused before the registry gate;
+    # An existing organization's country is now fixed outright (Bug 44; Edit Organization lock 2026-12-24: "permanently fixed"),
+    # so the org admin is refused before the registry gate;
     # the Super Admin route still reaches the registry gate for a country the org does not yet have a value for.
-    with pytest.raises(BadRequestException, match="cannot be changed|not yet available"):
+    with pytest.raises(BadRequestException, match="permanently fixed|cannot be changed|not yet available"):
         org_router.update_my_organization(OrganizationUpdate(country="Singapore"), current_user=admin, db=db)
-    with pytest.raises(BadRequestException, match="cannot be changed|not yet available"):
+    with pytest.raises(BadRequestException, match="permanently fixed|cannot be changed|not yet available"):
         org_router.update_organization(organization.id, OrganizationUpdate(country="Singapore"),
                                        current_user=SimpleNamespace(email="sa@example.com", role="SUPER_ADMIN"), db=db)
     db.expire_all()
