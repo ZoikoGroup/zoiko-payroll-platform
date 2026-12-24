@@ -2599,7 +2599,7 @@ def test_generate_us_w2_computes_boxes_from_ytd_payslips(db, organization):
     assert values["box5_medicare_wages"] == 16000.0
     assert values["box6_medicare_tax"] == 232.0
     assert values["box17_state_tax"] == 400.0
-    assert values["stateLines"] == [{"state": "CA", "stateWages": 16000.0, "stateIncomeTax": 400.0}]
+    assert values["stateLines"] == [{"state": "CA", "employerStateId": None, "stateWages": 16000.0, "stateIncomeTax": 400.0}]
     assert values["localityLines"] == []
 
 
@@ -2634,8 +2634,8 @@ def test_generate_us_w2_handles_multiple_states_as_repeating_groups(db, organiza
     generated = service.generate_us_w2(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
     values = generated.rendered_data["employees"][0]["values"]
     assert values["stateLines"] == [
-        {"state": "CA", "stateWages": 6000.0, "stateIncomeTax": 300.0},
-        {"state": "NY", "stateWages": 7000.0, "stateIncomeTax": 350.0},
+        {"state": "CA", "employerStateId": None, "stateWages": 6000.0, "stateIncomeTax": 300.0},
+        {"state": "NY", "employerStateId": None, "stateWages": 7000.0, "stateIncomeTax": 350.0},
     ]
 
 
@@ -2653,7 +2653,8 @@ def test_generate_us_w2_includes_local_and_box14_lines(db, organization):
     template = _build_us_w2_template(db, creator, approver, key="US-W2-LOCAL-TEST")
     generated = service.generate_us_w2(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
     values = generated.rendered_data["employees"][0]["values"]
-    assert values["localityLines"] == [{"locality": "PHILADELPHIA", "localWages": 8000.0, "localIncomeTax": 50.0}]
+    assert values["localityLines"] == [{"locality": "PHILADELPHIA", "localityName": "PHILADELPHIA", "localWages": 8000.0,
+                                        "localIncomeTax": 50.0}]
     assert values["box14_sdi"] == 120.0
     assert values["box14_state_program"] == 30.0
 
@@ -3251,6 +3252,101 @@ def test_us_pa_local_eit_return_splits_eit_and_lst_by_psd(db, organization):
     row = report.rendered_data["formSections"][0]["rows"][0]
     assert (row["w2Count"], row["q3"], row["total"], row["difference"]) == (2, 368.66, 368.66, 0.0)
     assert report.rendered_data["dueDate"] == "2027-03-01"          # 28 Feb 2027 is a Sunday
+
+
+def test_us_w2_boxes_address_box13_and_pretax_warning(db, organization):
+    """US reports P5: the W-2 masks the SSN, prints the home address, box 13 retirement plan from the employee,
+    the employer's state ID in box 15, and warns that 401(k) elections are not applied by the pay calculation."""
+    from app.modules.payroll.models import EmployeePreTaxDeductionElection
+
+    creator = _make_user(db, "creator_w2p5@test.example.com")
+    approver = _make_user(db, "approver_w2p5@test.example.com")
+    company = _make_company(db, organization.id, country="US", employer_id="12-3456789")
+    company.jurisdiction_state = "CA"
+    company.tax_identifiers = {"state_tax_id": "123-4567-8"}
+    db.commit()
+    employee = _make_us_employee(db, organization.id, code="EUSW2P5")
+    employee.address_line1, employee.address_town, employee.address_postcode = "1 Main St", "Fresno", "93701"
+    employee.compliance_fields = {"ssn": "123-45-6789", "retirement_plan_participant": "true"}
+    db.add(EmployeePreTaxDeductionElection(employee_id=employee.id, earning_type="401K", amount=Decimal("500"),
+                                           effective_from=date(2026, 1, 1)))
+    db.commit()
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 3, 31))
+    template = _build_us_w2_template(db, creator, approver, key="US-W2-P5-TEST")
+    generated = service.generate_us_w2(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
+    data = generated.rendered_data
+    w2 = data["w2Values"]
+    assert w2["employee_ssn"] == "XXX-XX-6789" and w2["employee_address"] == "1 Main St, Fresno, 93701"
+    assert w2["box13_retirement_plan"] is True and w2["box1_wages"] == w2["box3_ss_wages"] == 8000.0
+    assert data["formSections"][1]["rows"][0]["employerStateId"] == "123-4567-8"
+    codes = {w["code"] for w in data["validation"]}
+    assert "PRETAX_NOT_APPLIED" in codes and "ADDRESS_MISSING" not in codes and "EIN_MISSING" not in codes
+    assert data["dueDate"] == "2027-02-01"
+
+
+def test_us_w3_reconciles_to_941s_and_lists_w2_status(db, organization):
+    creator = _make_user(db, "creator_w3@test.example.com")
+    approver = _make_user(db, "approver_w3@test.example.com")
+    _make_company(db, organization.id, country="US", employer_id="12-3456789")
+    first = _make_us_employee(db, organization.id, code="EUSW3A")
+    second = _make_us_employee(db, organization.id, code="EUSW3B")
+    _make_us_run_with_payslip(db, organization.id, first.id, date(2026, 2, 27))
+    _make_us_run_with_payslip(db, organization.id, second.id, date(2026, 8, 31))
+    w2_template = _build_us_w2_template(db, creator, approver, key="US-W2-FOR-W3")
+    service.generate_us_w2(db, organization.id, w2_template.id, first.id, "2026", actor_id=creator.id)
+    w3_template = _build_us_simple_template(db, creator, approver, "W3", "US-W3-TEST",
+                                            [("employer_info", "Employer"), ("totals", "Totals")])
+    report = service.generate_us_w3(db, organization.id, w3_template.id, 2026, actor_id=creator.id)
+    data = report.rendered_data
+    assert data["employerTotals"]["w2_count"] == 2 and data["employerTotals"]["box1_wages"] == 16000.0
+    recon = {r["check"]: r["result"] for r in data["formSections"][1]["rows"]}
+    assert all(v.startswith("Matched") for v in recon.values()), recon
+    assert sorted(r["status"] for r in data["formSections"][2]["rows"]) == ["Not produced yet", "Produced"]
+    assert any(w["code"] == "W2_NOT_PRODUCED" for w in data["validation"])
+
+    # Pay changes after the W-2 was produced: the W-3 asks for a W-2c, and the W-2c shows the changed boxes.
+    _make_us_run_with_payslip(db, organization.id, first.id, date(2026, 11, 30), gross_pay=1000, federal_income_tax=100,
+                              social_security=62, medicare=14.5)
+    report = service.generate_us_w3(db, organization.id, w3_template.id, 2026, actor_id=creator.id)
+    assert any(w["code"] == "W2C_NEEDED" for w in report.rendered_data["validation"])
+    w2c_template = _build_us_simple_template(db, creator, approver, "W2C", "US-W2C-TEST",
+                                             [("employer_info", "Employer"), ("corrections", "Corrections")])
+    w2c = service.generate_us_w2c(db, organization.id, w2c_template.id, first.id, "2026", actor_id=creator.id)
+    diffs = {c["key"]: (c["previous"], c["correct"]) for c in w2c.rendered_data["corrections"]}
+    assert diffs["box1_wages"] == (8000.0, 9000.0) and diffs["box2_federal_tax"] == (800.0, 900.0)
+    with pytest.raises(BadRequestException, match="No W-2 has been produced"):
+        service.generate_us_w2c(db, organization.id, w2c_template.id, second.id, "2026")
+
+    w3c_template = _build_us_simple_template(db, creator, approver, "W3C", "US-W3C-TEST",
+                                             [("employer_info", "Employer"), ("totals", "Totals")])
+    w3c = service.generate_us_w3c(db, organization.id, w3c_template.id, 2026, actor_id=creator.id)
+    totals = {r["box"]: r["difference"] for r in w3c.rendered_data["formSections"][0]["rows"]}
+    assert totals["Box 1 – Wages, tips, other compensation"] == 1000.0
+    assert w3c.rendered_data["employerTotals"]["w2c_count"] == 1
+
+
+def test_us_w4_record_shows_each_step_and_warns_when_missing(db, organization):
+    creator = _make_user(db, "creator_w4@test.example.com")
+    approver = _make_user(db, "approver_w4@test.example.com")
+    _make_company(db, organization.id, country="US", employer_id="12-3456789")
+    employee = _make_us_employee(db, organization.id, code="EUSW4")
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 4, 30))
+    template = _build_us_simple_template(db, creator, approver, "W4", "US-W4-TEST",
+                                         [("employee_info", "Employee"), ("w4", "W-4")])
+    report = service.generate_us_w4_record(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
+    codes = {w["code"] for w in report.rendered_data["validation"]}
+    assert {"W4_MISSING", "W4_SIGNED_DATE_MISSING"} <= codes
+
+    employee.w4_filing_status, employee.w4_form_vintage, employee.w4_step2_checkbox = "MARRIED_JOINTLY", "2020", True
+    employee.w4_dependents_credit_annual = Decimal("2000")
+    employee.compliance_fields = {"ssn": "123-45-6789", "w4_signed_date": "2026-01-05"}
+    db.commit()
+    report = service.generate_us_w4_record(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
+    rows = {r["step"]: r["value"] for r in report.rendered_data["formSections"][0]["rows"]}
+    assert rows["Step 1(c) – Filing status"] == "Married Jointly" and rows["Step 2 – Multiple jobs or spouse works"] == "Checked"
+    assert rows["Step 3 – Dependents credit (yearly)"] == "2,000.00" and rows["Date signed"] == "2026-01-05"
+    assert report.rendered_data["formSections"][1]["rows"][1]["value"] == 800.0
+    assert report.rendered_data["validation"] == []
 
 
 # ── UK Bugs 19 / 20 (2026-12-16): FPS / EPS / P45 seeded, PAYE / NIC payment, pension AE, statutory pay, calendar ──

@@ -2381,6 +2381,16 @@ export const generateUsW2 = async (payload) => {
   });
 };
 
+// US reports P5: W-2c and the W-4 record per employee and year; W-3 and W-3c per year.
+export const generateUsW2c = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/us/reports/w2c", { report_template_id: reportTemplateId, employee_id: employeeId, tax_year: taxYear });
+export const generateUsW4Record = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/us/reports/w4-record", { report_template_id: reportTemplateId, employee_id: employeeId, tax_year: taxYear });
+export const generateUsW3 = async ({ reportTemplateId, year }) =>
+  await api.post("/api/payroll/us/reports/w3", { report_template_id: reportTemplateId, year });
+export const generateUsW3c = async ({ reportTemplateId, year }) =>
+  await api.post("/api/payroll/us/reports/w3c", { report_template_id: reportTemplateId, year });
+
 // ── US: Form 941/940 (Production-Readiness Plan Phase 5) ───────────────
 // Aggregate, employer-level — no employeeId, same footing as CA's PD7A.
 export const generateUs941 = async (payload) => {

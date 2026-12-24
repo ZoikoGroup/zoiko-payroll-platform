@@ -4901,6 +4901,70 @@ def generate_us_local_eit_annual(
 
 
 @payroll_router.post(
+    "/us/reports/w3", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate Form W-3 (transmittal of the W-2s) for one calendar year, reconciled to the four Forms 941",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_w3(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_w3(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/w3c", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate Form W-3c (totals of the W-2c corrections) for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_w3c(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_w3c(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/w2c", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate Form W-2c for one employee: the boxes changed since the W-2 on file",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_w2c(
+    data: USW2GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_w2c(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/w4-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the W-4 record for one employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_w4_record(
+    data: USW2GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_w4_record(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/us/reports/940", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a US Form 940 (Employer's Annual Federal Unemployment (FUTA) Tax Return) for one calendar year",
     dependencies=[Depends(get_current_payroll_operator)],

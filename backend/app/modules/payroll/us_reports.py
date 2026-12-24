@@ -863,3 +863,232 @@ def local_annual_reconciliation(entries: list, *, year: int, payment_records: li
                  "note": "Filed with the tax collector with the W-2 local copies (boxes 18 to 20) by the last day of "
                          "February."}]
     return {"rows": rows, "dueDate": local_annual_due_date(year), "formSections": sections, "warnings": warnings}
+
+
+# ── W-2, W-3, W-2c / W-3c and the W-4 record (US reports P5) ─────────────────────────────────────────────────
+W2_COMPARED_BOXES = (
+    ("box1_wages", "Box 1 – Wages, tips, other compensation"),
+    ("box2_federal_tax", "Box 2 – Federal income tax withheld"),
+    ("box3_ss_wages", "Box 3 – Social Security wages"),
+    ("box4_ss_tax", "Box 4 – Social Security tax withheld"),
+    ("box5_medicare_wages", "Box 5 – Medicare wages and tips"),
+    ("box6_medicare_tax", "Box 6 – Medicare tax withheld"),
+    ("box16_state_wages", "Box 16 – State wages"),
+    ("box17_state_tax", "Box 17 – State income tax"),
+    ("box18_local_wages", "Box 18 – Local wages"),
+    ("box19_local_tax", "Box 19 – Local income tax"),
+)
+
+
+def _yes(value) -> bool:
+    return str(value or "").strip().lower() in ("true", "yes", "1")
+
+
+def employee_address(emp) -> Optional[str]:
+    parts = [getattr(emp, k, None) for k in ("address_line1", "address_line2", "address_town", "address_county",
+                                              "address_postcode")]
+    text = ", ".join(str(p).strip() for p in parts if p and str(p).strip())
+    return text or None
+
+
+def w2_figures(rows: list, *, tax_pay, fica_pay, ss_wage_base: float, accounts: dict, employee, employer: dict,
+               pretax_elections: int = 0, locality_names: Optional[dict] = None) -> dict:
+    """One employee's W-2 for a calendar year (specimen page 9) from their finalized payslips. rows:
+    [(item, run, pay date)]. employer: name, ein, address. Box 6 includes the Additional Medicare tax, as on the
+    real form. Pay is not reduced by 401(k) elections (the pay calculation doesn't apply them), so box 1 equals
+    box 3 below the wage base and box 12 code D stays empty."""
+    locality_names = locality_names or {}
+    cf = getattr(employee, "compliance_fields", None) or {}
+    box1 = _money(sum(float(tax_pay(i) or 0) for i, _r, _w in rows))
+    fica = _money(sum(float(fica_pay(i) or 0) for i, _r, _w in rows))
+    total = lambda col: _money(sum(float(getattr(i, col, 0) or 0) for i, _r, _w in rows))
+    states, locals_ = {}, {}
+    for item, _r, _w in rows:
+        st = state_code(item.work_state) or (str(item.work_state or "").strip() or "—")
+        e = states.setdefault(st, {"wages": 0.0, "tax": 0.0})
+        e["wages"] += float(tax_pay(item) or 0)
+        e["tax"] += float(item.state_income_tax or 0)
+        if item.work_locality:
+            l = locals_.setdefault(item.work_locality, {"wages": 0.0, "tax": 0.0})
+            l["wages"] += float(tax_pay(item) or 0)
+            l["tax"] += float(item.local_tax or 0)
+    state_lines = [{"state": st, "employerStateId": accounts.get(st), "stateWages": _money(v["wages"]),
+                    "stateIncomeTax": _money(v["tax"])}
+                   for st, v in sorted(states.items()) if v["wages"] or v["tax"]]
+    locality_lines = [{"locality": loc, "localityName": locality_names.get(loc) or loc, "localWages": _money(v["wages"]),
+                       "localIncomeTax": _money(v["tax"])} for loc, v in sorted(locals_.items()) if v["wages"] or v["tax"]]
+    ssn = cf.get("ssn")
+    address = employee_address(employee)
+    retirement = _yes(cf.get("retirement_plan_participant"))
+    values = {
+        "employer_name": employer.get("name"), "employer_ein": employer.get("ein"),
+        "employer_address": employer.get("address"),
+        "employee_name": employee.name, "employee_ssn": ssn_masked(ssn), "employee_address": address,
+        "box1_wages": box1, "box2_federal_tax": total("federal_income_tax"),
+        "box3_ss_wages": _money(min(fica, ss_wage_base)), "box4_ss_tax": total("social_security"),
+        "box5_medicare_wages": fica, "box6_medicare_tax": total("medicare"),
+        "box12_d": None, "box12_tt": None, "box12_tp": None,
+        "box13_statutory_employee": False, "box13_retirement_plan": retirement, "box13_third_party_sick_pay": False,
+        "box14_sdi": total("state_disability_insurance"), "box14_state_program": total("state_program_deductions"),
+        "box16_state_wages": _money(sum(s["stateWages"] for s in state_lines)),
+        "box17_state_tax": _money(sum(s["stateIncomeTax"] for s in state_lines)),
+        "box18_local_wages": _money(sum(l["localWages"] for l in locality_lines)),
+        "box19_local_tax": _money(sum(l["localIncomeTax"] for l in locality_lines)),
+        "stateLines": state_lines, "localityLines": locality_lines,
+    }
+    warnings = []
+    if not employer.get("ein"):
+        warnings.append({"level": "WARNING", "code": "EIN_MISSING",
+                         "message": "Your EIN isn't set; the W-2 can't be filed without it. Add it under "
+                                    + _FIX.format(label="EIN") + "."})
+    if not ssn:
+        warnings.append({"level": "WARNING", "code": "SSN_MISSING",
+                         "message": "This employee has no SSN. Add it under Edit employee before filing the W-2."})
+    if not address:
+        warnings.append({"level": "WARNING", "code": "ADDRESS_MISSING",
+                         "message": "This employee has no home address (box f). Add it under Edit employee → Address."})
+    if pretax_elections:
+        warnings.append({"level": "WARNING", "code": "PRETAX_NOT_APPLIED",
+                         "message": "This employee has pre-tax deduction elections (for example 401(k)), but the pay "
+                                    "calculation doesn't take them off taxable pay, so box 1 isn't reduced and box 12 "
+                                    "code D is empty. Check with your payroll provider before filing."})
+    missing_ids = [s["state"] for s in state_lines if s["stateIncomeTax"] and not s["employerStateId"]]
+    if missing_ids:
+        warnings.append({"level": "WARNING", "code": "STATE_ACCOUNT_MISSING",
+                         "message": f"No state withholding account number for {', '.join(missing_ids)} (box 15). Add "
+                                    "it under " + _FIX.format(label="State Tax ID / Other states' withholding accounts")
+                                    + "."})
+    if not rows:
+        warnings.append({"level": "INFO", "code": "NO_PAY",
+                         "message": "No finalized US pay for this employee in the year; every box is 0."})
+    boxes = [
+        ("a", "Employee's SSN", values["employee_ssn"], "text"),
+        ("b", "Employer identification number (EIN)", employer.get("ein") or NOT_RECORDED, "text"),
+        ("c", "Employer's name and address", ", ".join(x for x in (employer.get("name"), employer.get("address")) if x)
+         or NOT_RECORDED, "text"),
+        ("e/f", "Employee's name and address", ", ".join(x for x in (employee.name, address) if x), "text"),
+        ("1", "Wages, tips, other compensation", values["box1_wages"], "currency"),
+        ("2", "Federal income tax withheld", values["box2_federal_tax"], "currency"),
+        ("3", "Social Security wages", values["box3_ss_wages"], "currency"),
+        ("4", "Social Security tax withheld", values["box4_ss_tax"], "currency"),
+        ("5", "Medicare wages and tips", values["box5_medicare_wages"], "currency"),
+        ("6", "Medicare tax withheld (including Additional Medicare)", values["box6_medicare_tax"], "currency"),
+        ("12a", "D – Elective deferrals to a 401(k) plan", NOT_RECORDED, "text"),
+        ("12b", "TT – Qualified overtime compensation", "None recorded", "text"),
+        ("12c", "TP – Qualified tips", "None recorded", "text"),
+        ("13", "Statutory employee / Retirement plan / Third-party sick pay",
+         f"No / {'Yes' if retirement else 'No'} / No", "text"),
+        ("14", "Other – state disability insurance / state programmes",
+         f"{values['box14_sdi']:,.2f} / {values['box14_state_program']:,.2f}", "text"),
+    ]
+    sections = [
+        {"key": "boxes", "title": "Form W-2 – Wage and Tax Statement", "kind": "table",
+         "columns": [["box", "Box", "text"], ["description", "Description", "text"], ["amount", "Amount", "mixed"]],
+         "rows": [{"box": b, "description": d, "amount": v, "type": t} for b, d, v, t in boxes],
+         "note": "Box 1 is the pay income tax was worked out on; boxes 3 and 5 are the pay Social Security and Medicare "
+                 "were worked out on, box 3 capped at the yearly wage base. Qualified overtime (TT) and tips (TP) "
+                 "aren't paid under separate pay codes, so none is recorded. The full SSN prints only on the PDF."},
+        {"key": "state", "title": "Boxes 15 to 17 – state", "kind": "table",
+         "columns": [["state", "State", "text"], ["employerStateId", "Employer's state ID", "text"],
+                     ["stateWages", "State wages", "currency"], ["stateIncomeTax", "State income tax", "currency"]],
+         "rows": [{**s, "employerStateId": s["employerStateId"] or NOT_RECORDED} for s in state_lines]},
+        {"key": "local", "title": "Boxes 18 to 20 – local", "kind": "table",
+         "columns": [["localityName", "Locality", "text"], ["localWages", "Local wages", "currency"],
+                     ["localIncomeTax", "Local income tax", "currency"]], "rows": locality_lines},
+    ]
+    return {"values": values, "formSections": sections, "warnings": warnings}
+
+
+def w2_differences(previous: dict, current: dict) -> list:
+    """Boxes whose amount changed between a W-2 already produced and the figures now (for the W-2c)."""
+    rows = []
+    for key, label in W2_COMPARED_BOXES:
+        before, after = _money(previous.get(key)), _money(current.get(key))
+        if abs(before - after) >= 0.005:
+            rows.append({"box": label, "key": key, "previous": before, "correct": after,
+                         "difference": _money(after - before)})
+    if (previous.get("employee_name") or "") != (current.get("employee_name") or ""):
+        rows.append({"box": "Box e – Employee's name", "key": "employee_name", "previous": previous.get("employee_name"),
+                     "correct": current.get("employee_name"), "difference": None})
+    return rows
+
+
+def w3_reconciliation(w2_values: list, quarters: list) -> tuple:
+    """(W-3 totals, reconciliation rows against the year's four Forms 941, warnings). quarters: the 941 figures
+    dicts (form_941 output) for Q1-Q4."""
+    tot = lambda key: _money(sum(float(v.get(key) or 0) for v in w2_values))
+    totals = {key: tot(key) for key, _label in W2_COMPARED_BOXES}
+    totals["box14_sdi"] = tot("box14_sdi")
+    q = lambda key: _money(sum(float(f.get(key) or 0) for f in quarters))
+    checks = [
+        ("Wages (W-3 box 1 / 941 line 2)", totals["box1_wages"], q("line2"), 0.005),
+        ("Federal income tax withheld (box 2 / line 3)", totals["box2_federal_tax"], q("line3"), 0.005),
+        ("Social Security wages (box 3 / line 5a)", totals["box3_ss_wages"], q("ssWages"), 0.005),
+        ("Medicare wages (box 5 / line 5c)", totals["box5_medicare_wages"], q("medicareWages"), 0.005),
+        ("Social Security tax, both shares (box 4 × 2 / line 5a)", _money(totals["box4_ss_tax"] * 2), q("ssTax"), 1.0),
+    ]
+    rows, warnings = [], []
+    for label, w3, f941, tolerance in checks:
+        diff = _money(w3 - f941)
+        result = "Matched" if abs(diff) < 0.005 else ("Matched (rounding)" if abs(diff) < tolerance else
+                                                     f"Differs by {diff:,.2f}")
+        rows.append({"check": label, "w3": w3, "form941": f941, "result": result})
+    if any(r["result"].startswith("Differs") for r in rows):
+        warnings.append({"level": "WARNING", "code": "W3_941_DIFFER",
+                         "message": "The W-3 totals don't match the four Forms 941 for the year. The SSA compares "
+                                    "them with the IRS; correct the 941 (Form 941-X) or the W-2s before filing."})
+    return totals, rows, warnings
+
+
+def w4_record(employee, *, year: int, federal_withheld: float, pay_count: int) -> dict:
+    """The W-4 on file for one employee (specimen page 4): what each step says and how it is used, with the
+    federal income tax withheld so far in the year."""
+    cf = getattr(employee, "compliance_fields", None) or {}
+    money = lambda v: f"{float(v):,.2f}" if v is not None else "0.00"
+    status = (employee.w4_filing_status or "").upper() or None
+    vintage = employee.w4_form_vintage or None
+    signed = cf.get("w4_signed_date")
+    rows = [
+        {"step": "Form version", "value": vintage or NOT_RECORDED,
+         "use": "2020 or later uses Steps 1-4; earlier forms use withholding allowances"},
+        {"step": "Step 1(c) – Filing status", "value": (status or "Not recorded (withheld as Single)").replace("_", " ").title(),
+         "use": "Chooses the withholding table"},
+        {"step": "Step 2 – Multiple jobs or spouse works", "value": "Checked" if employee.w4_step2_checkbox else "Not checked",
+         "use": "Uses the higher withholding rate schedule when checked"},
+        {"step": "Step 3 – Dependents credit (yearly)", "value": money(employee.w4_dependents_credit_annual),
+         "use": "Reduces the yearly tax before it is spread over the pay periods"},
+        {"step": "Step 4(a) – Other income (yearly)", "value": money(employee.w4_other_income_annual),
+         "use": "Added to yearly pay before the tax is worked out"},
+        {"step": "Step 4(b) – Deductions (yearly)", "value": NOT_RECORDED,
+         "use": "Not kept in payroll; enter it as a lower Step 4(a) or ask the employee for a new W-4"},
+        {"step": "Step 4(c) – Extra withholding per pay period", "value": money(employee.w4_extra_withholding_per_period),
+         "use": "Added to every pay period's federal income tax"},
+        {"step": "Allowances (pre-2020 form)", "value": str(employee.w4_allowances_claimed) if employee.w4_allowances_claimed is not None else "—",
+         "use": "Used only with a form from before 2020"},
+        {"step": "Nonresident alien", "value": "Yes" if employee.is_nonresident_alien else "No",
+         "use": "Adds the nonresident alien amount before the tax table"},
+        {"step": "Date signed", "value": signed or NOT_RECORDED, "use": "Keep the signed form for at least four years"},
+    ]
+    warnings = []
+    if not status:
+        warnings.append({"level": "WARNING", "code": "W4_MISSING",
+                         "message": "No W-4 is recorded, so federal income tax is withheld as Single with no "
+                                    "adjustments, as the IRS requires. Enter the employee's W-4 under Edit employee."})
+    if not signed:
+        warnings.append({"level": "INFO", "code": "W4_SIGNED_DATE_MISSING",
+                         "message": "The date the employee signed the W-4 isn't recorded. Add it under Edit employee → "
+                                    "W-4 signed date."})
+    if vintage and vintage.isdigit() and int(vintage) < 2020:
+        warnings.append({"level": "INFO", "code": "W4_PRE_2020",
+                         "message": "This is a W-4 from before 2020. It stays valid, but a new employee or a change "
+                                    "must use the current form."})
+    sections = [
+        {"key": "w4", "title": "Form W-4 on file", "kind": "table",
+         "columns": [["step", "Step", "text"], ["value", "Recorded", "text"], ["use", "How payroll uses it", "text"]],
+         "rows": rows},
+        {"key": "withheld", "title": f"Federal income tax withheld in {year}", "kind": "table",
+         "columns": [["label", "", "text"], ["value", "", "mixed"]],
+         "rows": [{"label": "Finalized pay periods", "value": pay_count, "type": "number"},
+                  {"label": "Federal income tax withheld", "value": _money(federal_withheld), "type": "currency"}]},
+    ]
+    return {"rows": rows, "formSections": sections, "warnings": warnings}

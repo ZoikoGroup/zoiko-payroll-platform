@@ -84,6 +84,11 @@ import {
   generateUsLocalEitReturn,
   generateUsStateWhAnnual,
   generateUsStateWhReturn,
+  generateUsW2,
+  generateUsW2c,
+  generateUsW3,
+  generateUsW3c,
+  generateUsW4Record,
   getApplicableReportTemplate,
 } from "../../../service/payrollService";
 import INForm138Panel from "./INForm138Panel";
@@ -129,6 +134,7 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
 //   us_quarter / us_year      one employer-wide US return per calendar quarter (941, Schedule B) or year (940, 944 / 943 check)
+//   us_w2 / us_w2c / us_w4    US W-2, W-2c and W-4 record per employee and calendar year
 //   pr_employee_year          one W-2PR per employee and calendar year
 //   pr_certificate            one 499 R-4 / R-4.1 certificate statement per employee
 //   generic_run / au_superstream / au_stp  one finalized payroll run of this country
@@ -295,6 +301,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
         au_employee_year: generateAuIncomeStatement,
+        us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
         ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
@@ -461,6 +468,9 @@ const PERIOD_GENERATORS = {
   // US reports P4: Pennsylvania Act 32 local earned income tax / local services tax, per quarter and per year.
   US_LOCAL_EIT_RETURN: ["quarter", generateUsLocalEitReturn],
   US_LOCAL_EIT_ANNUAL: ["year", generateUsLocalEitAnnual],
+  // US reports P5: the W-3 transmittal and the W-3c per calendar year.
+  W3: ["year", generateUsW3],
+  W3C: ["year", generateUsW3c],
 };
 // Australia BAS (PAYG withholding): months and quarters of the financial year (1 July - 30 June).
 const AU_FY_MONTHS = ["July", "August", "September", "October", "November", "December", "January", "February", "March", "April", "May", "June"];
@@ -670,7 +680,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee", "jp_employee", "sa_employee",
-    "au_employee_year", "au_employee",
+    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
