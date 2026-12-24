@@ -195,6 +195,40 @@ assert.deepEqual(leaveSheet(2, 1, 3), [2, 1, 0, false], "Leave is the total, not
 assert.deepEqual(leaveSheet("", "", 3), [0, 0, 3, false], "only Leave filled: as before");
 assert.equal(leaveSheet(2, 2, 3)[3], true, "a total below its parts is an error, never a guess");
 
+// ── Summary sheet (attendance phase 4): Half Days (unpaid), Overtime Hours (month), OT Approved, the Total Working Days check ──
+const sumSheet = (cells, header) => {
+  const t = buildAttendanceTemplate({ employees: people, mode: "month", uploadMonth: 0, uploadYear: 2026, hasClockData: false, countrySuffix: "" });
+  // D Total Working Days | E Present | F Paid | G Unpaid | H Leave | I Absent | J Hours per Day | K Break | L Half Days | M OT month | N OT Approved
+  XLSX.utils.sheet_add_aoa(t.workbook.Sheets.Jan, [cells], { origin: "D5" });
+  if (header) XLSX.utils.sheet_add_aoa(t.workbook.Sheets.Jan, [[header]], { origin: "J4" });
+  return { t, rows: parse(t.workbook) };
+};
+{
+  const { t, rows } = sumSheet([21, 18, "", "", "", 2, 8, 60, 1, 12, "Y"]);
+  assert.equal(t.workbook.SheetNames.at(-1), "Instructions", "every template ends with the how-to sheet, which is never read as attendance");
+  const head = XLSX.utils.sheet_to_json(t.workbook.Sheets.Jan, { header: 1 })[3];
+  assert.deepEqual(head.slice(9), ["Hours per Day", "Fixed Break (min)", "Half Days (unpaid)", "Overtime Hours (month)", "OT Approved (Y/N)"]);
+  assert.ok(rows.every((r) => r.errors.length === 0) && rows.every((r) => !r.notes.length), "the counts add up to Total Working Days: no note");
+  const half = rows.filter((r) => r.record.isHalfDay);
+  assert.ok(half.length === 1 && half[0].record.status === "leave" && half[0].record.leaveType === "unpaid", "a half day is half a day of unpaid leave");
+  const present = rows.filter((r) => r.record.status === "present");
+  assert.equal(present.length, 18);
+  const ot = present.filter((r) => r.record.overtimeMinutes);
+  assert.deepEqual(ot.map((r) => [r.record.hours, r.record.overtimeMinutes, r.overtimeApproved]), [["14", 360, true], ["14", 360, true]], "12 h of monthly overtime on the last 2 present days, approved");
+  assert.ok(present.slice(0, 16).every((r) => r.record.hours === "8" && !r.overtimeApproved));
+}
+{
+  const { rows } = sumSheet([20, 18, "", "", "", 2, 8, 60, 1, "", ""]);
+  assert.ok(rows[0].notes.some((n) => n.includes("Total Working Days is 20")) && rows.every((r) => r.errors.length === 0), "a count mismatch is a note, never a guess");
+  assert.ok(sumSheet(["", 18, "", "", "", "", "", 60, "", 3, ""]).rows[0].errors.some((e) => e.reason.includes("needs Hours per Day")), "overtime needs hours per day");
+  assert.ok(sumSheet(["", 18, "", "", "", "", 8, 60, "", "abc", ""]).rows[0].errors.some((e) => e.field === "OT hours"));
+  assert.ok(sumSheet(["", 18, "", "", "", "", 8, 60, "", 2, "maybe"]).rows[0].errors.some((e) => e.field === "OT approved"));
+  const older = sumSheet(["", 5, "", "", "", "", 7.5, 60, "", "", ""], "Total Hours").rows;
+  assert.ok(older.every((r) => r.record.hours === "7.5"), "the older Total Hours heading still means hours per day");
+  const small = sumSheet(["", 18, "", "", "", "", 8, 60, "", "8:15", ""]).rows.filter((r) => r.record.overtimeMinutes);
+  assert.deepEqual(small.map((r) => r.record.overtimeMinutes), [248, 247], "8 h 15 is split evenly over 2 days, never a tiny leftover the minimum would drop");
+}
+
 // ── "Y" approves the minutes the server counted, only for saved rows and only where overtime is counted per day ──
 const unit = (o) => ({ employeeId: 1, date: "2026-01-05", overtimeUnits: [{ unit: "day", key: "2026-01-05", minutes: 60, status: "pending", approvedMinutes: 0, ...o }] });
 const saved = new Set(["1|2026-01-05"]);

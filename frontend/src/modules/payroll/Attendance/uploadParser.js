@@ -179,6 +179,19 @@ export function breakMinutesCell(val) {
 
 const problem = (field, reason) => ({ field, reason });
 
+// Summary sheet "Overtime Hours (month)": the month's total; a day takes at most this much of it.
+export const SUMMARY_OT_MAX_PER_DAY = 8 * 60;
+
+// "Overtime Hours (month)" cell -> minutes (12.5 or 12:30); null when blank, NaN when not a number of hours.
+export function summaryOvertimeMinutes(val) {
+  if (val === "" || val === null || val === undefined) return null;
+  const text = String(val).trim();
+  if (!text) return null;
+  const clock = text.match(/^(\d{1,3}):([0-5]\d)$/);
+  const minutes = clock ? Number(clock[1]) * 60 + Number(clock[2]) : Math.round(Number(text) * 60);
+  return Number.isFinite(minutes) && minutes >= 0 && minutes <= 744 * 60 ? minutes : NaN;
+}
+
 function isRealDate(text) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
   const d = new Date(`${text}T00:00:00Z`);
@@ -241,10 +254,14 @@ export function parseAttendanceWorkbook(workbook, { employees, records, uploadMo
         const checkInIdx = row.findIndex((c) => c.includes("check in") || c.includes("clock in") || c.includes("in time"));
         const checkOutIdx = row.findIndex((c) => c.includes("check out") || c.includes("clock out") || c.includes("out time"));
         const breakIdx = row.findIndex((c) => c.includes("break"));
-        const hoursIdx = row.findIndex((c) => c.includes("total hours") || c.includes("total working hours") || c.includes("worked hours") || c === "hours");
+        // "Hours per Day" (template since 2026-12-24); "Total Hours" (older templates) means the same: hours worked each present day.
+        const hoursIdx = row.findIndex((c) => c.includes("hours per day") || c.includes("total hours") || c.includes("total working hours") || c.includes("worked hours") || c === "hours");
+        const halfDayIdx = row.findIndex((c) => c.includes("half day"));
+        const otIdx = row.findIndex((c) => c.includes("overtime hours") || c === "ot hours" || c.startsWith("ot hours "));
+        const otApprovedIdx = row.findIndex((c) => c.includes("ot approved") || c.includes("overtime approved"));
         return {
           grid, headerRowIdx: r, nameIdx, workingIdx, presentIdx, leaveIdx, paidLeaveIdx, unpaidLeaveIdx, absentIdx,
-          idIdx, deptIdx, checkInIdx, checkOutIdx, breakIdx, hoursIdx,
+          idIdx, deptIdx, checkInIdx, checkOutIdx, breakIdx, hoursIdx, halfDayIdx, otIdx, otApprovedIdx,
         };
       }
     }
@@ -258,8 +275,8 @@ export function parseAttendanceWorkbook(workbook, { employees, records, uploadMo
   // Employee ID and Department columns are used when present.
   // Synthesizes per-day records across the month's actual working days.
   function parseSummarySheet(headerInfo, sheetName, monthFromSheet) {
-    const { grid, headerRowIdx, nameIdx, presentIdx, leaveIdx, paidLeaveIdx, unpaidLeaveIdx, absentIdx,
-            idIdx, deptIdx, checkInIdx, checkOutIdx, breakIdx, hoursIdx } = headerInfo;
+    const { grid, headerRowIdx, nameIdx, workingIdx, presentIdx, leaveIdx, paidLeaveIdx, unpaidLeaveIdx, absentIdx,
+            idIdx, deptIdx, checkInIdx, checkOutIdx, breakIdx, hoursIdx, halfDayIdx = -1, otIdx = -1, otApprovedIdx = -1 } = headerInfo;
     const daysInMonth = new Date(uploadYear, monthFromSheet + 1, 0).getDate();
     // The month's working days for one country: weekends and that country's
     // holidays (or holidays with no country) left out — so an AU holiday is
@@ -299,6 +316,9 @@ export function parseAttendanceWorkbook(workbook, { employees, records, uploadMo
       const leaveMismatch = leaveTotal > 0 && leaveTotal < paidLeaveCount + unpaidLeaveCount;
       const untypedLeaveCount = Math.max(0, leaveTotal - paidLeaveCount - unpaidLeaveCount);
       const presentCount = Math.max(0, Number(row[presentIdx]) || 0);
+      const halfDayCount = countAt(halfDayIdx);                 // unpaid half days: each takes a working day and deducts half of it
+      const otTotal = otIdx === -1 ? null : summaryOvertimeMinutes(row[otIdx]);
+      const otApproved = otApprovedIdx === -1 ? false : overtimeApprovedCell(row[otApprovedIdx]);
 
       const empNameLower = empName.toLowerCase();
       const empNameParts = empNameLower.split(/\s+/).filter(Boolean);
@@ -361,8 +381,35 @@ export function parseAttendanceWorkbook(workbook, { employees, records, uploadMo
            || employeeLookup.find((e) => String(e.id) === String(empId))?.country)
         : null;
       const workingDates = workingDatesFor(empCountry);
+      // Checks on the counts (notes, never a guess): they should add up to Total Working Days and fit the month's working days.
+      const rowNotes = [];
+      const rowErrors = [];
+      const counted = presentCount + absentCount + halfDayCount + Math.max(leaveTotal, paidLeaveCount + unpaidLeaveCount);
+      const declared = workingIdx === -1 ? 0 : countAt(workingIdx);
+      if (declared > 0 && counted !== declared) {
+        rowNotes.push(`Present + leave + absent + half days = ${counted}, but Total Working Days is ${declared}`);
+      }
+      if (counted > workingDates.length) {
+        rowNotes.push(`${counted - workingDates.length} day(s) more than the month's ${workingDates.length} working days were left out (filled in order: absent, leave, half days, present)`);
+      }
+      if (Number.isNaN(otTotal)) rowErrors.push(problem("OT hours", `"${row[otIdx]}" is not a number of hours. Use 12.5 or 12:30`));
+      if (otApproved === null) rowErrors.push(problem("OT approved", `"${row[otApprovedIdx]}" is not Y or N`));
+      // Monthly overtime is put on the last present days (at most 8 h extra a day, split evenly), as hours per day + overtime.
+      const otShares = [];
+      if (otTotal > 0) {
+        const perDay = Number(templateHours) || 0;
+        if (!perDay && !hasClockData) rowErrors.push(problem("OT hours", "Overtime Hours needs Hours per Day, so the extra time can be added to it"));
+        else if (presentCount === 0) rowErrors.push(problem("OT hours", "Overtime Hours needs at least one present day"));
+        else {
+          const days = Math.min(presentCount, Math.ceil(otTotal / SUMMARY_OT_MAX_PER_DAY));
+          const base = Math.floor(otTotal / days);
+          for (let i = 0; i < days; i++) otShares.push(base + (i < otTotal - base * days ? 1 : 0));
+          if (otTotal > presentCount * SUMMARY_OT_MAX_PER_DAY) rowNotes.push(`Overtime above ${SUMMARY_OT_MAX_PER_DAY / 60} h a day on ${presentCount} present day(s) was capped`);
+        }
+      }
       let cursor = 0;
-      const assign = (count, status, leaveType = null) => {
+      let firstOfRow = true;
+      const assign = (count, status, leaveType = null, extra = {}) => {
         for (let i = 0; i < count && cursor < workingDates.length; i++, cursor++) {
           const record = {
             employeeId: empId,
@@ -396,13 +443,25 @@ export function parseAttendanceWorkbook(workbook, { employees, records, uploadMo
               if (nameMismatch) errors.push(problem("employee", `ID ${empId} belongs to "${idName}" but name on sheet is "${empName}"`));
             }
           }
-          results.push({ record, errors, notes: [], sheet: sheetName, rowNum: r + 1, matchedExisting: existingEmpIds.has(String(empId)) || (empIdCodeFinal && existingEmpIds.has(empIdCodeFinal)) });
+          Object.assign(record, extra);
+          errors.push(...rowErrors);
+          let approved = false;
+          if (status === "present" && otShares.length && i >= count - otShares.length) {
+            const share = otShares[i - (count - otShares.length)];
+            record.hours = String(Math.round((Number(templateHours || 0) + share / 60) * 100) / 100);
+            record.overtimeMinutes = share;
+            approved = otApproved === true;
+          }
+          results.push({ record, errors, notes: firstOfRow ? rowNotes : [], overtimeApproved: approved, sheet: sheetName, rowNum: r + 1,
+                         matchedExisting: existingEmpIds.has(String(empId)) || (empIdCodeFinal && existingEmpIds.has(empIdCodeFinal)) });
+          firstOfRow = false;
         }
       };
       assign(absentCount, "absent");
       assign(paidLeaveCount, "leave", "paid");
       assign(unpaidLeaveCount, "leave", "unpaid");
       assign(untypedLeaveCount, "leave");
+      assign(halfDayCount, "leave", "unpaid", { isHalfDay: true });
       assign(presentCount, "present");
     }
     return results;
@@ -494,6 +553,7 @@ export function parseAttendanceWorkbook(workbook, { employees, records, uploadMo
   let allParsed = [];
 
   workbook.SheetNames.forEach((sName) => {
+    if (String(sName).trim().toLowerCase() === "instructions") return;   // the template's how-to sheet holds no attendance
     const sheet = workbook.Sheets[sName];
 
     const summaryInfo = findSummaryHeaderRow(sheet);
