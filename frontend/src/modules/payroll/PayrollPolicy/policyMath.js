@@ -33,6 +33,20 @@ export function categorySummary(cat) {
   return `${trim(cat.workingDays || 0)} d/wk · ${trim(cat.expectedHours || 0)}h/day · ${trim(weeklyHours(cat))}h/wk`;
 }
 
+// Attendance phase 6: a category's working days against the weekly off days the attendance check uses.
+// weeklyOffDays: the policy's list of weekday numbers, or null = each country's weekend (two days everywhere today).
+// Returns the warning text, or null when they agree (or the category has no fixed schedule).
+export function workingDaysMismatch(cat, weeklyOffDays) {
+  const days = Number(cat?.workingDays || 0);
+  if (!days) return null;
+  const custom = Array.isArray(weeklyOffDays);
+  const open = custom ? 7 - weeklyOffDays.length : 5;
+  if (days === open) return null;
+  const where = custom ? "the weekly off days in General › Attendance" : "each country's weekend (for example Sat & Sun, or Fri & Sat in Saudi Arabia)";
+  return `${trim(days)} working day${days === 1 ? "" : "s"} a week here, but ${where} leave${custom ? "" : "s"} ${open}. `
+    + `Attendance, uploads and the payroll check expect ${open} days; this number is used only for weekly overtime. Change one of them so they agree.`;
+}
+
 export function categoryHelp(cat) {
   if (!weeklyHours(cat) && !Number(cat.workingDays || 0)) {
     return "No fixed schedule: days are recorded as worked, and no hours are expected.";

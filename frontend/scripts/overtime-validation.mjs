@@ -1,7 +1,7 @@
 // Overtime UI: policy rate section, the overtime card in Bulk, the sheet's OT columns, the review list, run-preview earning line.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, cleanOvertimeRates, overtimeExample, overtimeMissing, overtimeRateProblem, ratePlaces } from "../src/modules/payroll/PayrollPolicy/policyMath.js";
+import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, workingDaysMismatch, cleanOvertimeRates, overtimeExample, overtimeMissing, overtimeRateProblem, ratePlaces } from "../src/modules/payroll/PayrollPolicy/policyMath.js";
 import { formatMinutes, pendingDecisions, rowKey } from "../src/modules/payroll/Attendance/overtimeView.js";
 import { approvalsFromSheet, categoryName, thresholdText, overtimeCardView, overtimeOverride, overtimeRateText, previewBatches, previewInBatches, problemRows, waitingMinutes } from "../src/modules/payroll/Attendance/attendancePreview.js";
 import { overtimeApprovedCell, overtimeCellMinutes, parseAttendanceWorkbook } from "../src/modules/payroll/Attendance/uploadParser.js";
@@ -78,6 +78,20 @@ const managed = read("../../backend/app/modules/payroll/overtime.py").match(/COU
 assert.deepEqual([...managed.matchAll(/^ {4}"([A-Z]{2})":/gm)].map((m) => m[1]).sort(), [...OWN_OVERTIME_COUNTRIES].sort());
 const totals = read("../../backend/app/modules/payroll/service.py").match(/_DEFAULT_LEAVE_TOTALS = (\{.*?\})/)[1];
 assert.deepEqual(JSON.parse(totals), DEFAULT_LEAVE_DAYS);
+
+// Attendance phase 6: a category's working days against the weekly off days; the upload dialog explains each template.
+assert.equal(workingDaysMismatch({ workingDays: 5 }, null), null, "5 days and each country's 2-day weekend agree");
+assert.equal(workingDaysMismatch({ workingDays: 5 }, [5, 6]), null);
+assert.ok(workingDaysMismatch({ workingDays: 6 }, null).includes("leaves 5"), "6 days against a 2-day weekend is pointed out");
+assert.ok(workingDaysMismatch({ workingDays: 5 }, [6]).includes("leave 6") && workingDaysMismatch({ workingDays: 5 }, [6]).includes("General › Attendance"));
+assert.equal(workingDaysMismatch({ workingDays: 0 }, [5, 6]), null, "no fixed schedule: nothing to compare");
+{
+  const cats = read("../src/modules/payroll/PayrollPolicy/EmployeeCategoriesTab.jsx");
+  const upl = read("../src/modules/payroll/Attendance/UploadSheet.jsx");
+  assert.ok(cats.includes("category-days-mismatch-") && pol.includes("weeklyOffDays={Array.isArray(view.attendanceWeeklyOffDays)"), "the warning sits on each category card");
+  assert.ok(cats.includes("Review short days") && cats.includes("weekly overtime is switched on") && !cats.includes("payroll does not use it"), "help text says what each number now does");
+  assert.ok(upl.includes('data-testid="template-hint-clock"') && upl.includes('data-testid="template-hint-summary"') && upl.includes("Instructions sheet"));
+}
 
 // ── Overtime card: what is shown and what a generated row carries ──
 const rule = (overtime, extra = {}) => ({ country: "IN", standardDayMinutes: 480, overtime: { state: "ON", basis: "daily", dailyThresholdMinutes: 480, weeklyThresholdMinutes: null, rateSource: "organisation", currency: "INR", hourlyRate: "250.00", minimumMinutes: 30, approvalRequired: true, ...overtime }, ...extra });

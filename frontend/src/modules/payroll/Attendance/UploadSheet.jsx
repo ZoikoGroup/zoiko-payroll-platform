@@ -264,15 +264,17 @@ export default function UploadSheet({ addToast, scope, countrySuffix, records, w
             <div role="dialog" aria-modal="true" aria-label="Template type" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
               <div className="bg-surface-muted rounded-[18px] shadow-xl w-full max-w-md mx-4 p-6">
                 <h3 className="text-[16px] font-bold text-foreground mb-2">Do you have Clock In &amp; Clock Out data?</h3>
-                <p className="text-[13px] text-foreground-muted mb-5">Choose the template for the data you have for {mode === "month" ? `${MONTHS[month]} ` : ""}{year}.</p>
+                <p className="text-[13px] text-foreground-muted mb-5">Choose the template for the data you have for {mode === "month" ? `${MONTHS[month]} ` : ""}{year}. Each template has an Instructions sheet at the end.</p>
                 <div className="flex flex-col gap-3">
                   <button type="button" onClick={() => downloadTemplate(true)} className="w-full rounded-[12px] border-2 border-primary bg-primary/5 px-4 py-3 text-left transition-all hover:bg-primary/10">
                     <span className="text-[13px] font-bold text-primary">Yes, I have Clock In &amp; Clock Out</span>
                     <p className="text-[12px] text-foreground-muted mt-1">One row per employee per day, with times, break, hours, status, leave type and overtime columns</p>
+                    <p className="text-[11px] text-foreground-muted mt-1" data-testid="template-hint-clock">Overtime is worked out per day from the times. OT Hours can lower it; OT Approved Y approves it.</p>
                   </button>
                   <button type="button" onClick={() => downloadTemplate(false)} className="w-full rounded-[12px] border-2 border-info bg-info/5 px-4 py-3 text-left transition-all hover:bg-info/10">
                     <span className="text-[13px] font-bold text-info">No, I only have summary data</span>
                     <p className="text-[12px] text-foreground-muted mt-1">One row per employee, with day counts, hours per day and break</p>
+                    <p className="text-[11px] text-foreground-muted mt-1" data-testid="template-hint-summary">Add unpaid half days and the month&apos;s overtime total; overtime is added to the last present days.</p>
                   </button>
                   <button type="button" onClick={() => setShowClockChoice(false)} className="w-full rounded-[12px] border border-border px-4 py-2.5 text-[13px] font-semibold text-foreground-muted">Cancel</button>
                 </div>

@@ -782,7 +782,8 @@ export default function PayrollPolicyPage() {
 
       {/* Employee Categories */}
       {activeTab === 1 && (
-        <EmployeeCategoriesTab categories={view.employeeCategories} errors={errors} onChange={handleCategoryChange} />
+        <EmployeeCategoriesTab categories={view.employeeCategories} errors={errors} onChange={handleCategoryChange}
+          weeklyOffDays={Array.isArray(view.attendanceWeeklyOffDays) ? view.attendanceWeeklyOffDays : null} />
       )}
 
       {/* Leave & Overtime */}
