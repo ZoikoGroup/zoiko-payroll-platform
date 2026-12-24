@@ -164,3 +164,92 @@ def test_generate_au_superstream_report_rejects_wrong_report_type(db, organizati
         assert False, "expected BadRequestException"
     except BadRequestException:
         pass
+
+
+def _au_template(db, creator, approver, key, report_type):
+    template = service.upsert_report_template(
+        db, ReportTemplateUpsert(templateKey=key, name=key, reportType=report_type, jurisdictionCountry="AU",
+                                 reportingYear="2026-27", documentScope="AGGREGATE"), actor_id=creator.id)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    return service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+
+
+def test_au_payday_super_deadline_skips_public_holidays_and_reports_fund_replies(db, organization):
+    """Australia reports P3: the Payday Super deadline is 7 business days with the organisation's AU public holidays
+    excluded; the Payday Super report shows each payday against the fund's recorded reply; SG charge exceptions lists
+    late, rejected and overdue contributions with notional earnings at the employer's rate; SuperStream shows the
+    member's fund details and the reconciliation."""
+    from decimal import Decimal
+    from app.modules.payroll import statutory_records
+    from app.modules.payroll.models import CompanyComplianceDetails, PayrollEmployee, PayrollHoliday, PayrollRun, PayslipItem
+
+    creator = _make_user(db, "au-payday-creator@test.example.com")
+    approver = _make_user(db, "au-payday-approver@test.example.com")
+    company = _make_au_company(db, organization.id)
+    company.tax_identifiers = {**(company.tax_identifiers or {}), "abn": "51824753556", "sg_charge_interest_rate_pct": "10"}
+    db.add(PayrollHoliday(organization_id=organization.id, date=date(2025, 12, 25), name="Christmas Day", country="AU"))
+    db.add(PayrollHoliday(organization_id=organization.id, date=date(2025, 12, 26), name="Boxing Day", country="AU"))
+    db.commit()
+
+    names = ("Ava Brown", "Leo Smith", "Zoe King")
+    employees = []
+    for code, name in zip(("AU-PS1", "AU-PS2", "AU-PS3"), names):
+        employee = PayrollEmployee(organization_id=organization.id, employee_code=code, name=name, country_code="AU",
+                                   compliance_fields={"super_fund_name": "AustralianSuper",
+                                                      "super_fund_usi": "STA0100AU", "super_member_number": "M123"})
+        db.add(employee)
+        employees.append(employee)
+    db.commit()
+    run = PayrollRun(organization_id=organization.id, period_label="Dec 2025", period_start=date(2025, 12, 1),
+                     period_end=date(2025, 12, 23), pay_date=date(2025, 12, 23), status="Approved",
+                     total_gross=0, total_deductions=0, total_net=0)
+    db.add(run)
+    db.commit()
+    liabilities = []
+    for employee in employees:
+        item = PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization.id,
+                           employee_name=employee.name, country_code="AU", basic_salary=5000, gross_pay=5000,
+                           employer_pension=600, total_deductions=0, net_pay=5000)
+        db.add(item)
+        db.commit()
+        liabilities.append(service.create_au_sg_liability(
+            db, organization.id, employee.id, date(2025, 12, 23), Decimal("5000"), Decimal("12"), Decimal("600"),
+            payslip_item_id=item.id))
+    db.commit()
+    # 24, 29, 30, 31 Dec, 1, 2, 5 Jan (1 Jan is not in this organisation's holidays): Christmas and
+    # Boxing Day don't count.
+    assert liabilities[0].fund_receipt_deadline == date(2026, 1, 5)
+    assert service._add_business_days(date(2025, 12, 23), 7) == date(2026, 1, 1)  # weekends only
+
+    statutory_records.record(db, organization.id, record_type="AU_SUPER_FUND_RESPONSE", period_key="2025-12-23",
+                             employee_id=employees[0].id,
+                             data={"outcome": "RECEIVED", "responseDate": "2026-01-04", "amount": "600"})
+    statutory_records.record(db, organization.id, record_type="AU_SUPER_FUND_RESPONSE", period_key="2025-12-23",
+                             employee_id=employees[1].id,
+                             data={"outcome": "RECEIVED", "responseDate": "2026-01-15", "amount": "600"})
+    statutory_records.record(db, organization.id, record_type="AU_SUPER_FUND_RESPONSE", period_key="2025-12-23",
+                             employee_id=employees[2].id,
+                             data={"outcome": "REJECTED", "responseDate": "2026-01-02", "reason": "Unknown member"})
+
+    payday = service.generate_au_payday_super(
+        db, organization.id, _au_template(db, creator, approver, "AU-PAYDAY-SUPER", "AU_PAYDAY_SUPER").id,
+        "2025-26", "MONTHLY", 6)
+    status = {r["employee"]: r["status"] for r in payday.rendered_data["formSections"][1]["rows"] if r.get("payDate")}
+    assert status["Ava Brown"] == "Received on time"
+    assert status["Leo Smith"] == "Received late (10 days)"
+    assert status["Zoe King"].startswith("Rejected by the fund")
+    assert payday.rendered_data["employerTotals"]["sg_total"] == 1800.0
+
+    exceptions = service.generate_au_sg_exceptions(
+        db, organization.id, _au_template(db, creator, approver, "AU-SG-EXCEPTIONS", "AU_SG_EXCEPTIONS").id,
+        "2025-26", "QUARTERLY", 2)
+    rows = {r["employee"]: r for r in exceptions.rendered_data["formSections"][0]["rows"] if r.get("payDate")}
+    assert set(rows) == {"Leo Smith", "Zoe King"}  # rejected is overdue by today (after 5 Jan 2026)
+    assert rows["Leo Smith"]["shortfall"] == 600.0 and rows["Leo Smith"]["notionalEarnings"] == round(600 * 0.10 * 10 / 365, 2)
+
+    stream = service.generate_au_superstream_report(
+        db, organization.id, _au_template(db, creator, approver, "AU-SUPERSTREAM-P3", "SUPERSTREAM").id, run.id)
+    first = stream.rendered_data["formSections"][0]["rows"][0]
+    assert first["usi"] == "STA0100AU" and first["fund"] == "AustralianSuper"
+    assert stream.rendered_data["totals"]["total_sg_amount"] == 1800.0  # the existing totals are kept

@@ -368,3 +368,27 @@ def test_india_filing_calendar_seed_rows_2026_27():
     assert rows[("FORM_130", "ANNUAL")] == date(2027, 6, 15)
     assert {t["report_type"] for t in _in_catalogue_templates()} == {"FORM_122", "FORM_123", "FORM_124", "FORM_130",
                                                                       "FORM_138"}
+
+
+def test_australia_seeds_alone_with_its_reports_and_due_dates(db):
+    """Australia reports P6 (2026-12-24): AU has its own seed (GitHub "Seed report templates" button): the 10
+    Category A / B report types plus the 8 state payroll-tax returns as Draft templates, and the 2026-27 due dates
+    (quarterly BAS, STP Finalisation 14 July 2027, NSW payroll tax) each with its source; reseeding adds nothing."""
+    from app.modules.payroll.models import ReportTemplate
+    from scripts.seed_statutory_report_templates import COUNTRY_SEEDERS, au_calendar_rows
+
+    rows = {(r["reportType"], r["periodKey"]): r for r in au_calendar_rows()}
+    assert rows[("AU_BAS", "2026-27-Q2")]["dueDate"] == date(2027, 3, 1)      # 28 Feb 2027 is a Sunday
+    assert rows[("AU_STP_FINALISATION", "ANNUAL")]["dueDate"] == date(2027, 7, 14)
+    assert rows[("AU_PAYROLL_TAX_RETURN", "2026-07")]["dueDate"] == date(2026, 8, 7)
+    assert all("Pending verification" in r["variation"] for r in rows.values())
+
+    COUNTRY_SEEDERS["AU"](db)
+    COUNTRY_SEEDERS["AU"](db)
+    templates = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "AU").all()
+    assert {t.report_type for t in templates} == {
+        "STP", "AU_BAS", "SUPERSTREAM", "AU_PAYROLL_TAX_RETURN", "AU_PAYDAY_SUPER", "AU_SG_EXCEPTIONS",
+        "AU_STP_UPDATE", "AU_STP_FINALISATION", "AU_INCOME_STATEMENT", "AU_TFN_DECLARATION"}
+    assert len(templates) == 9 + 8 and {t.status for t in templates} == {"Draft"}
+    seeded = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country == "AU").all()
+    assert len(seeded) == len(rows) and all(r.source_document_id for r in seeded)

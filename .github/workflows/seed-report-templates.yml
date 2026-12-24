@@ -19,7 +19,7 @@ on:
         required: true
         default: IN
         type: choice
-        options: [IN, UK, CA, AE, BE, CH, ES, FR, HK, IT, JP, MX, MY, NL, NZ, PL, SA, ZA, ALL]
+        options: [IN, UK, CA, AU, AE, BE, CH, ES, FR, HK, IT, JP, MX, MY, NL, NZ, PL, SA, ZA, ALL]
       confirm:
         description: "Type SEED to confirm (writes Draft templates to production)"
         required: true

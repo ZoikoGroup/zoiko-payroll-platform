@@ -4,6 +4,12 @@ import { CalendarClock, ExternalLink, FileText } from "lucide-react";
 import { EmployeeSelect, Field, Notice, PrimaryButton, formatDate, inputClass, useCountryEmployees } from "./reportsUi";
 import {
   generateAuBas,
+  generateAuIncomeStatement,
+  generateAuStpFinalisation,
+  generateAuStpUpdate,
+  generateAuTfnDeclaration,
+  generateAuPaydaySuper,
+  generateAuSgExceptions,
   generateAuStp,
   generateAuSuperstream,
   generateBsC10,
@@ -88,7 +94,10 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   in_form_130 / in_form_122 / in_form_123 / in_form_124  one document per employee
 //   ca_employee_form          one statement per employee (TD1, TD1X, TP-1015.3-V, CPT30, ...)
 //   gy_form_2                 one employer-wide return per calendar year
-//   au_bas                    Australia BAS PAYG withholding (W1 / W2) per month or quarter of a financial year
+//   au_bas / au_fy_period     Australia BAS PAYG withholding (W1 / W2), Payday Super liability and SG charge
+//                             exceptions per month or quarter of a financial year
+//   au_fy                     Australia STP Update Event and STP Finalisation per financial year
+//   au_employee_year / au_employee  Australia income statement per employee and financial year / TFN declaration
 //   bs_month                  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence)
 //   do_month                  one employer-wide document per calendar month (Dominican Republic IR-3, IR-4, TSS/SUIR,
 //                             TSS payment, TSS novelties, INFOTEP)
@@ -276,12 +285,13 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       const byTaxYear = {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
+        au_employee_year: generateAuIncomeStatement,
       };
       const byEmployee = {
         ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
         fr_employee: generateFrCertificatTravail, nl_employee: generateNlModelOpgaaf,
         bb_employee: generateBbNisTerminationCertificate, ie_employee: generateIeRpnRecord,
-        sa_employee: generateSaFinalSettlementStatement,
+        sa_employee: generateSaFinalSettlementStatement, au_employee: generateAuTfnDeclaration,
       };
       // UK (Bug 19): a P60 covers the tax year to 5 April; a P45 runs to the employee's leaving date.
       const ukAsOf = () => {
@@ -336,19 +346,27 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
   );
 }
 
+// Australia reports generated for a whole financial year (Australia reports P4/P5).
+const AU_YEAR_GENERATORS = { AU_STP_UPDATE: generateAuStpUpdate, AU_STP_FINALISATION: generateAuStpFinalisation };
+
 function YearFormPanel({ form, onGenerated }) {
   const { years, year, setYear, selected } = useYear(form);
+  const [asAt, setAsAt] = useState("");
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
+  const isAu = form.generator === "au_fy";
 
   async function handleGenerate() {
     setStatus("generating");
     setMessage("");
     try {
-      const report = await generateGyForm2({ reportTemplateId: selected.templateId, year: Number(year) });
+      const report = isAu
+        ? await AU_YEAR_GENERATORS[form.reportType]({ reportTemplateId: selected.templateId, financialYear: year, asAt })
+        : await generateGyForm2({ reportTemplateId: selected.templateId, year: Number(year) });
+      const warns = (report.renderedData?.validation || []).some((w) => w.level === "WARNING");
       const check = report.reconciliation?.status === "ATTENTION"
         ? " Some months have no matching Form 5 — see the report's Form 5 check."
-        : "";
+        : warns ? " Some checks need attention — see the report." : "";
       setStatus("done");
       setMessage(`Generated — report #${report.id}. It is listed in Report History.${check}`);
       onGenerated?.(report);
@@ -362,6 +380,11 @@ function YearFormPanel({ form, onGenerated }) {
     <>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <YearSelect years={years} year={year} setYear={setYear} />
+        {form.reportType === "AU_STP_UPDATE" && (
+          <Field label="Year to date as at (optional — today or 30 June)">
+            <input type="date" className={inputClass} value={asAt} onChange={(e) => setAsAt(e.target.value)} />
+          </Field>
+        )}
       </div>
       <div className="mt-4 flex justify-end">
         <GenerateButton busy={status === "generating"} disabled={!selected} onClick={handleGenerate} label={`Generate ${form.name}`} />
@@ -422,6 +445,9 @@ const PERIOD_GENERATORS = {
 const AU_FY_MONTHS = ["July", "August", "September", "October", "November", "December", "January", "February", "March", "April", "May", "June"];
 const AU_FY_QUARTERS = ["Q1 (Jul–Sep)", "Q2 (Oct–Dec)", "Q3 (Jan–Mar)", "Q4 (Apr–Jun)"];
 
+// Australia reports generated for a month or quarter of the financial year.
+const AU_PERIOD_GENERATORS = { AU_BAS: generateAuBas, AU_PAYDAY_SUPER: generateAuPaydaySuper, AU_SG_EXCEPTIONS: generateAuSgExceptions };
+
 function AuBasFormPanel({ form, onGenerated }) {
   const { years, year, setYear, selected } = useYear(form);
   const [cycle, setCycle] = useState("QUARTERLY");
@@ -434,7 +460,8 @@ function AuBasFormPanel({ form, onGenerated }) {
     setStatus("generating");
     setMessage("");
     try {
-      const report = await generateAuBas({ reportTemplateId: selected.templateId, financialYear: year, cycle, period: Number(period) });
+      const generate = AU_PERIOD_GENERATORS[form.reportType] || generateAuBas;
+      const report = await generate({ reportTemplateId: selected.templateId, financialYear: year, cycle, period: Number(period) });
       const check = (report.renderedData?.validation || []).some((w) => w.level === "WARNING") ? " Some checks need attention — see the report." : "";
       setStatus("done");
       setMessage(`Generated — report #${report.id}. It is listed in Report History.${check}`);
@@ -449,7 +476,7 @@ function AuBasFormPanel({ form, onGenerated }) {
     <>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <YearSelect years={years} year={year} setYear={setYear} />
-        <Field label="BAS cycle">
+        <Field label={form.reportType === "AU_BAS" ? "BAS cycle" : "Period"}>
           <select className={inputClass} value={cycle} onChange={(e) => { setCycle(e.target.value); setPeriod(""); }}>
             <option value="QUARTERLY">Quarterly</option>
             <option value="MONTHLY">Monthly</option>
@@ -463,7 +490,9 @@ function AuBasFormPanel({ form, onGenerated }) {
         </Field>
       </div>
       <p className="mt-2 text-[12px] text-foreground-secondary">
-        W1 and W2 come from finalized Australian pay runs with a pay date in the period, checked against their STP Pay Events.
+        {form.reportType === "AU_BAS"
+          ? "W1 and W2 come from finalized Australian pay runs with a pay date in the period, checked against their STP Pay Events."
+          : "Every payday in the period, the date the fund must receive the super (7 business days, public holidays excluded) and the fund's reply recorded under Statutory records."}
       </p>
       <div className="mt-4 flex justify-end">
         <GenerateButton busy={status === "generating"} disabled={!period || !selected} onClick={handleGenerate} label={`Generate ${form.name}`} />
@@ -620,6 +649,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee", "jp_employee", "sa_employee",
+    "au_employee_year", "au_employee",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -651,9 +681,9 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
             Open Compliance <ExternalLink size={13} />
           </Link>
         </div>
-      ) : form.generator === "au_bas" ? (
+      ) : ["au_bas", "au_fy_period"].includes(form.generator) ? (
         <AuBasFormPanel form={form} onGenerated={onGenerated} />
-      ) : form.generator === "gy_form_2" ? (
+      ) : ["gy_form_2", "au_fy"].includes(form.generator) ? (
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />

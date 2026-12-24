@@ -92,6 +92,7 @@ export const JURISDICTION_TAX_SCHEMAS = {
       { key: "signatory_name", label: "Authorised signatory (STP finalisation)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "K. Doyle", primary: false, complianceOnly: true },
       { key: "signatory_title", label: "Signatory title", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Payroll Manager", primary: false, complianceOnly: true },
       { key: "bas_cycle", label: "BAS reporting cycle (PAYG withholding)", pattern: "^(MONTHLY|QUARTERLY)$", example: "QUARTERLY", primary: false, complianceOnly: true, options: ["MONTHLY", "QUARTERLY"] },
+      { key: "sg_charge_interest_rate_pct", label: "SG charge interest rate (% a year, for estimates)", pattern: "^\\d{1,2}(\\.\\d{1,4})?$", example: "10", primary: false, complianceOnly: true },
       ...["NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT"].map((state) => ({
         key: `payroll_tax_reg_${state.toLowerCase()}`, label: `${state} payroll tax registration number`,
         pattern: "^[A-Za-z0-9][A-Za-z0-9 /-]{2,29}$", example: "PT-1234567", primary: false, complianceOnly: true,

@@ -132,6 +132,7 @@ from app.modules.payroll.schemas import (
     HongKongIr56NotificationGenerateRequest, HongKongEmpfRemittanceGenerateRequest,
     HongKongMpfContributionRecordGenerateRequest, HongKongTerminationStatementGenerateRequest,
     AUSuperstreamGenerateRequest, AUPayrollTaxReturnGenerateRequest, AUBasGenerateRequest,
+    AUFinancialYearGenerateRequest, AUEmployeeReportGenerateRequest,
     NewHireReportCreate, NewHireReportMarkFiledRequest, NewHireReportResponse,
     SalaryTdsDeclarationCreate, SalaryTdsDeclarationResponse,
     PRWithholdingCertificateCreate, PRWithholdingCertificateResponse,
@@ -4555,6 +4556,102 @@ def generate_au_bas_payg(
     return service.generate_au_bas_payg(
         db, current_user.organization_id, data.report_template_id, data.financial_year, data.cycle, data.period,
         actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/payday-super", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia Payday Super liability report for a month or quarter - each payday's super, its deadline and the fund's reply",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_payday_super(
+    data: AUBasGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_payday_super(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, data.cycle, data.period,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/sg-exceptions", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia SG charge exceptions report for a month or quarter - super paid late, short, rejected or not received",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_sg_exceptions(
+    data: AUBasGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_sg_exceptions(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, data.cycle, data.period,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/stp-update", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia STP Update Event - every payee's year-to-date figures as at a date, against what was last sent",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_stp_update_event(
+    data: AUFinancialYearGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_stp_update_event(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, data.as_at,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/stp-finalisation", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia STP Finalisation for a financial year - final year-to-date figures and the declaration",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_stp_finalisation(
+    data: AUFinancialYearGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_stp_finalisation(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/income-statement", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia income statement for one employee and financial year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_income_statement(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if not data.financial_year:
+        raise BadRequestException("Choose the financial year, e.g. 2026-27.")
+    return service.generate_au_income_statement(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.financial_year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/tfn-declaration", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia TFN declaration record for one employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_tfn_declaration(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_tfn_declaration(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
     )
 
 

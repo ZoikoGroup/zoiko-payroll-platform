@@ -346,3 +346,79 @@ def test_au_bas_payg_w1_w2_for_a_quarter_reconciles_to_stp_and_shows_the_ato_pay
     assert monthly.rendered_data["dueDate"] == "2026-11-23"  # 21 Nov 2026 is a Saturday
     assert "BAS_PAYMENT_NOT_RECORDED" in {w["code"] for w in monthly.rendered_data["validation"]}
     assert au_reports.bas_period("2026-27", "QUARTERLY", 2)["dueDate"] == date(2027, 3, 1)  # 28 Feb 2027 is a Sunday
+
+
+def test_au_stp_update_finalisation_income_statement_and_tfn_declaration(db, organization):
+    """Australia reports P4/P5: an STP Update Event shows each payee's YTD now against what the last STP report sent
+    (v1, v2 lineage); the STP Finalisation lists final YTD with the declaration and the 14 July due date; the income
+    statement is tax ready only once a finalisation includes the employee; the TFN declaration masks the TFN."""
+    import pytest
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.models import PayrollEmployee, PayslipItem
+
+    creator = _make_user(db, "au-p45-creator@test.example.com")
+    approver = _make_user(db, "au-p45-approver@test.example.com")
+    company = _make_au_company(db, organization.id)
+    company.tax_identifiers = {"abn": "51824753556", "signatory_name": "K. Doyle", "signatory_title": "Payroll Manager"}
+    db.commit()
+    employee = PayrollEmployee(organization_id=organization.id, employee_code="AU-E301", name="Noah Lee",
+                               country_code="AU", au_tfn_status="PROVIDED", au_residency_status="RESIDENT",
+                               au_tax_free_threshold_claimed=True,
+                               compliance_fields={"tfn": "123456782", "tfn_declaration_signed": "2025-07-01"})
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    run, item = _au_payslip_with_liability(db, organization.id, employee, "Jul 2025", date(2025, 7, 31), 5000, 1000, 600, 5000)
+    stp = service.generate_au_stp_pay_event(db, organization.id, _build_au_stp_template(db, creator, approver).id, run.id)
+    assert stp.reporting_year == "2025-26"
+
+    def template(key, report_type, scope="AGGREGATE"):
+        t = service.upsert_report_template(db, ReportTemplateUpsert(
+            templateKey=key, name=key, reportType=report_type, jurisdictionCountry="AU", reportingYear="2025-26",
+            documentScope=scope), actor_id=creator.id)
+        service.set_report_template_approver(db, t.id, actor_id=approver.id)
+        service.set_report_template_status(db, t.id, "Published", actor_id=creator.id)
+        return service.set_report_template_status(db, t.id, "Active", actor_id=creator.id)
+
+    update_template = template("AU-STP-UPDATE", "AU_STP_UPDATE")
+    # A correction after the pay event: gross 5000 -> 5200.
+    db.query(PayslipItem).filter(PayslipItem.id == item.id).update({"gross_pay": 5200})
+    db.commit()
+    v1 = service.generate_au_stp_update_event(db, organization.id, update_template.id, "2025-26", date(2025, 8, 15))
+    row = v1.rendered_data["formSections"][0]["rows"][0]
+    assert row["grossYtdBefore"] == 5000.0 and row["grossYtd"] == 5200.0 and row["result"] == "Changed"
+    assert {d["key"]: d["value"] for d in v1.rendered_data["formDetails"]}["version"] == "v1"
+    v2 = service.generate_au_stp_update_event(db, organization.id, update_template.id, "2025-26", date(2025, 8, 20))
+    details = {d["key"]: d["value"] for d in v2.rendered_data["formDetails"]}
+    assert details["version"] == "v2" and v2.rendered_data["formSections"][0]["rows"][0]["result"] == "No change"
+    with pytest.raises(BadRequestException, match="financial year"):
+        service.generate_au_stp_update_event(db, organization.id, update_template.id, "2025-26", date(2026, 7, 1))
+
+    statement_template = template("AU-INCOME-STATEMENT", "AU_INCOME_STATEMENT", "PER_EMPLOYEE")
+    before = service.generate_au_income_statement(db, organization.id, statement_template.id, employee.id, "2025-26")
+    assert {d["key"]: d["value"] for d in before.rendered_data["formDetails"]}["status"] == "Not tax ready"
+
+    final = service.generate_au_stp_finalisation(db, organization.id, template("AU-STP-FINAL", "AU_STP_FINALISATION").id,
+                                                 "2025-26")
+    fd = {d["key"]: d["value"] for d in final.rendered_data["formDetails"]}
+    assert final.rendered_data["dueDate"] == "2026-07-14"
+    assert "K. Doyle, Payroll Manager" in fd["declaration"]
+    assert final.rendered_data["formSections"][0]["rows"][0]["final"] == "Yes"
+
+    after = service.generate_au_income_statement(db, organization.id, statement_template.id, employee.id, "2025-26")
+    after_details = {d["key"]: d["value"] for d in after.rendered_data["formDetails"]}
+    assert after_details["status"] == "Tax ready" and after_details["tfn"] == "XXX XXX 782"
+    amounts = {r["key"]: r["value"] for r in after.rendered_data["formSections"][0]["rows"]}
+    assert amounts["gross"] == 5200.0 and amounts["payg"] == 1000.0
+
+    tfn = service.generate_au_tfn_declaration(db, organization.id,
+                                              template("AU-TFN-DECL", "AU_TFN_DECLARATION", "PER_EMPLOYEE").id, employee.id)
+    decl = {r["key"]: r["value"] for r in tfn.rendered_data["formSections"][0]["rows"]}
+    assert decl["tfn"] == "XXX XXX 782" and decl["threshold"] == "Yes"
+    assert decl["residency"] == "Australian resident for tax purposes" and decl["signed"] == "2025-07-01"
+    assert "123456782" not in str(tfn.rendered_data)
+
+    # Australia reports P6: every one of these prints as a form-style PDF.
+    from app.modules.payroll import uk_ca_form_pdf
+    for report in (stp, v2, final, after, tfn):
+        assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"

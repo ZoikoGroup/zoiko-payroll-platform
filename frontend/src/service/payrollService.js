@@ -1562,6 +1562,23 @@ export const generateAuBas = async ({ reportTemplateId, financialYear, cycle, pe
   });
 };
 
+// Australia reports P3: Payday Super liability and SG charge exceptions for a month or quarter.
+const auFinancialPeriod = (path) => async ({ reportTemplateId, financialYear, cycle, period }) =>
+  await api.post(path, { report_template_id: reportTemplateId, financial_year: financialYear, cycle, period });
+export const generateAuPaydaySuper = auFinancialPeriod("/api/payroll/au/reports/payday-super");
+export const generateAuSgExceptions = auFinancialPeriod("/api/payroll/au/reports/sg-exceptions");
+
+// Australia reports P4/P5: STP Update Event and Finalisation per financial year; income statement and TFN declaration
+// per employee.
+export const generateAuStpUpdate = async ({ reportTemplateId, financialYear, asAt }) =>
+  await api.post("/api/payroll/au/reports/stp-update", { report_template_id: reportTemplateId, financial_year: financialYear, as_at: asAt || null });
+export const generateAuStpFinalisation = async ({ reportTemplateId, financialYear }) =>
+  await api.post("/api/payroll/au/reports/stp-finalisation", { report_template_id: reportTemplateId, financial_year: financialYear });
+export const generateAuIncomeStatement = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/au/reports/income-statement", { report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear });
+export const generateAuTfnDeclaration = async ({ reportTemplateId, employeeId }) =>
+  await api.post("/api/payroll/au/reports/tfn-declaration", { report_template_id: reportTemplateId, employee_id: employeeId });
+
 export const generateReport = async (payload) => {
   // { reportTemplateId, payrollRunId, reportingPeriod? }
   return await api.post("/api/payroll/generated-reports", payload);

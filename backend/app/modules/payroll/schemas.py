@@ -3319,6 +3319,20 @@ class AUBasGenerateRequest(BaseModel):
     period: int
 
 
+class AUFinancialYearGenerateRequest(BaseModel):
+    """Australia reports P4/P5: STP Update Event (optionally as at a date) and STP Finalisation for a financial year."""
+    report_template_id: int
+    financial_year: str
+    as_at: Optional[date] = None
+
+
+class AUEmployeeReportGenerateRequest(BaseModel):
+    """Australia reports P5: income statement (for a financial year) and TFN declaration for one employee."""
+    report_template_id: int
+    employee_id: int
+    financial_year: Optional[str] = None
+
+
 class AUPayrollTaxReturnGenerateRequest(BaseModel):
     report_template_id: int
     work_state: str  # "NSW" | "VIC" | "QLD" | "WA" | "SA" | "TAS" | "ACT" | "NT"

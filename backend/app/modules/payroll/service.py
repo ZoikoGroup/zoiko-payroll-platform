@@ -12147,6 +12147,15 @@ _REPORT_COMPONENTS_BY_TYPE = {
     ],
     # Australia reports P2 (2026-12-24): BAS PAYG withholding W1 / W2 for a month or quarter.
     "AU_BAS": [("employer_info", "Employer Information"), ("bas", "PAYG Withholding")],
+    # Australia reports P3 (2026-12-24): Payday Super liability and SG charge exceptions for a month or quarter.
+    "AU_PAYDAY_SUPER": [("employer_info", "Employer Information"), ("super", "Payday Super")],
+    "AU_SG_EXCEPTIONS": [("employer_info", "Employer Information"), ("exceptions", "SG Charge Exceptions")],
+    # Australia reports P4/P5 (2026-12-24): STP Update Event and Finalisation (per financial year), income statement
+    # and TFN declaration (per employee).
+    "AU_STP_UPDATE": [("employer_info", "Employer Information"), ("ytd", "Year-to-Date")],
+    "AU_STP_FINALISATION": [("employer_info", "Employer Information"), ("ytd", "Final Year-to-Date")],
+    "AU_INCOME_STATEMENT": [("employer_info", "Employer Information"), ("amounts", "Income Statement")],
+    "AU_TFN_DECLARATION": [("employer_info", "Employer Information"), ("declaration", "Payee Declaration")],
     # Caribbean 7 (2026-09-22, Group D gap-closure) — each is a per
     # EMPLOYEE, per PAYROLL RUN itemized statutory pay-component
     # statement generated via the generic field mapper (no bespoke
@@ -14008,6 +14017,12 @@ _CATALOG_GENERATORS = {
     # Australia reports P1 (2026-12-24): the STP Pay Event has its own generator (year-to-date figures).
     ("AU", "STP"): "au_stp",
     ("AU", "AU_BAS"): "au_bas",
+    ("AU", "AU_PAYDAY_SUPER"): "au_fy_period",
+    ("AU", "AU_SG_EXCEPTIONS"): "au_fy_period",
+    ("AU", "AU_STP_UPDATE"): "au_fy",
+    ("AU", "AU_STP_FINALISATION"): "au_fy",
+    ("AU", "AU_INCOME_STATEMENT"): "au_employee_year",
+    ("AU", "AU_TFN_DECLARATION"): "au_employee",
 }
 
 
@@ -30748,19 +30763,29 @@ def preview_singapore_calculation(db: Session, data) -> dict:
     }
 
 
-def _add_business_days(d: date, n: int) -> date:
+def _add_business_days(d: date, n: int, holidays=frozenset()) -> date:
     """Adds `n` weekday-only business days to `d` — Saturday/Sunday never
     count, no federal/state holiday calendar is sourced anywhere in
     ZP-TAX-AU-2026-27-001 §10 either, same disclosed weekend-only
     simplification as _next_business_day's own docstring above (US
-    deposit schedules)."""
+    deposit schedules). `holidays` (Australia reports P3, 2026-12-24): dates
+    that don't count either - the organisation's Australian public holidays
+    for the Payday Super deadline."""
     remaining = n
     current = d
     while remaining > 0:
         current += timedelta(days=1)
-        if current.weekday() < 5:  # Monday=0 .. Friday=4
+        if current.weekday() < 5 and current not in holidays:  # Monday=0 .. Friday=4
             remaining -= 1
     return current
+
+
+def _au_public_holidays(db: Session, organization_id: int, start: date, end: date) -> frozenset:
+    """The organisation's Australian public holidays (Holidays, country AU) between start and end."""
+    rows = db.query(PayrollHoliday.date).filter(
+        PayrollHoliday.organization_id == organization_id, PayrollHoliday.country == "AU",
+        PayrollHoliday.date >= start, PayrollHoliday.date <= end).all()
+    return frozenset(d for (d,) in rows)
 
 
 def create_au_sg_liability(
@@ -30784,7 +30809,8 @@ def create_au_sg_liability(
         organization_id=organization_id, employee_id=employee_id, payslip_item_id=payslip_item_id,
         pay_date=pay_date, qualifying_earnings=qualifying_earnings, sg_rate_pct=sg_rate_pct, sg_amount=sg_amount,
         ytd_qualifying_earnings_after=ytd_qualifying_earnings_after, mcb_reached=bool(mcb_reached),
-        fund_receipt_deadline=_add_business_days(pay_date, 7),
+        fund_receipt_deadline=_add_business_days(
+            pay_date, 7, _au_public_holidays(db, organization_id, pay_date, pay_date + timedelta(days=31))),
     )
     db.add(liability)
     db.flush()
@@ -30852,7 +30878,25 @@ def generate_au_superstream_report(
     ]
     total_sg_amount = sum((Decimal(str(l.sg_amount or 0)) for l in liabilities), Decimal("0"))
 
+    # Australia reports P3 (2026-12-24, specimen B2): each member's fund, USI and member number, the deadline with
+    # public holidays and the fund's reply, as a fund reconciliation.
+    from app.modules.payroll import au_reports
+
+    status_rows = _au_super_status_rows(db, organization_id, liabilities)
+    stream = au_reports.superstream_sections(status_rows, _report_employees(
+        db, organization_id, [l.employee_id for l in liabilities]))
     rendered_data = {
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": company.name if company else au_reports.NOT_RECORDED},
+            {"key": "abn", "label": "ABN", "value": employer_reference_value(
+                "au_abn", employer_registration_ids(db, organization_id)) or au_reports.NOT_RECORDED},
+            {"key": "run", "label": "Pay run", "value": run.period_label},
+            {"key": "payDate", "label": "Pay date", "value": (run.pay_date or run.period_end).isoformat()
+             if (run.pay_date or run.period_end) else au_reports.NOT_RECORDED},
+            {"key": "contributions", "label": "Contributions", "value": str(len(liabilities))},
+        ],
+        "formSections": stream["formSections"],
+        "validation": stream["warnings"],
         "employer": {"employer_name": company.name if company else None, "employer_abn": getattr(company, "employer_id", None) if company else None},
         "period": {
             "periodLabel": run.period_label,
@@ -30889,6 +30933,109 @@ def generate_au_superstream_report(
     db.refresh(row)
     row.document_scope = template.document_scope
     return row
+
+
+def _au_super_status_rows(db: Session, organization_id: int, liabilities: list, today: Optional[date] = None) -> list:
+    """Payday Super liabilities with their deadline (public holidays excluded) and the fund's reply recorded under
+    Statutory records (au_reports.super_status_rows)."""
+    from app.modules.payroll import au_reports, statutory_records
+
+    if not liabilities:
+        return []
+    first = min(l.pay_date for l in liabilities)
+    holidays = _au_public_holidays(db, organization_id, first, max(l.pay_date for l in liabilities) + timedelta(days=31))
+    responses = {}
+    for record in statutory_records.active_records(db, organization_id, "AU_SUPER_FUND_RESPONSE"):
+        responses[(record.employee_id, record.period_key)] = record.data or {}
+    employees = _report_employees(db, organization_id, [l.employee_id for l in liabilities])
+    return au_reports.super_status_rows(liabilities, employees, responses, holidays, today or date.today())
+
+
+def _au_period_liabilities(db: Session, organization_id: int, start: date, end: date) -> list:
+    """Payday Super liabilities with a pay date in the period, of payslips that still count (a cancelled or replaced
+    payslip's liability is left out)."""
+    rows = (db.query(SuperGuaranteeLiability)
+            .outerjoin(PayslipRevision, PayslipRevision.payslip_id == SuperGuaranteeLiability.payslip_item_id)
+            .filter(SuperGuaranteeLiability.organization_id == organization_id,
+                    SuperGuaranteeLiability.pay_date >= start, SuperGuaranteeLiability.pay_date <= end,
+                    PayslipRevision.id.is_(None))
+            .all())
+    return rows
+
+
+def _au_super_period_report(db: Session, organization_id: int, report_template_id: int, report_type: str,
+                            generator: str, financial_year: str, cycle: str, period: int, build,
+                            actor_id: Optional[int]) -> GeneratedReport:
+    from app.modules.payroll import au_reports
+
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    ids = employer_registration_ids(db, organization_id)
+    abn = employer_reference_value("au_abn", ids)
+    span = au_reports.bas_period(financial_year, cycle, period)
+    rows = _au_super_status_rows(db, organization_id, _au_period_liabilities(db, organization_id, span["start"], span["end"]))
+    built, box_values = build(rows, span, ids)
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "employer_abn": abn, **box_values}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    warnings = list(built["warnings"])
+    if not abn:
+        warnings.append({"level": "WARNING", "code": "ABN_MISSING",
+                         "message": "Your ABN isn't set. Add it under My Organization → Edit organization → Tax & "
+                                    "registration → ABN."})
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"financialYear": financial_year, "cycle": span["cycle"], "period": period, "key": span["key"],
+                   "label": span["label"], "periodStart": span["start"].isoformat(), "periodEnd": span["end"].isoformat()},
+        "employees": [{"employeeId": r["employeeId"], "employeeName": r["employee"],
+                       "values": {k: r[k] for k in ("payDate", "sg", "deadline", "received", "status", "shortfall")}}
+                      for r in rows],
+        "employeeCount": len({r["employeeId"] for r in rows}),
+        "formDetails": [{"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "abn", "label": "ABN", "value": abn or au_reports.NOT_RECORDED}, *built["formDetails"]],
+        "formSections": built["formSections"],
+        "validation": warnings,
+    }
+    return _save_period_report(db, organization_id, template, span["start"], span["end"], financial_year, span["key"],
+                               rendered, actor_id)
+
+
+def generate_au_payday_super(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, cycle: str, period: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Payday Super liability report (Australia reports P3, specimen B1) for a month or quarter of a financial year:
+    every payday's super guarantee, the date the fund must receive it (7 business days, public holidays excluded) and
+    the fund's reply recorded under Statutory records."""
+    from app.modules.payroll import au_reports
+
+    def build(rows, span, _ids):
+        built = au_reports.payday_super_sections(rows, span)
+        return built, {"sg_total": built["total"], "exception_count": built["exceptions"]}
+
+    return _au_super_period_report(db, organization_id, report_template_id, "AU_PAYDAY_SUPER",
+                                   "generate_au_payday_super", financial_year, cycle, period, build, actor_id)
+
+
+def generate_au_sg_exceptions(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, cycle: str, period: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """SG charge exceptions (Australia reports P3, specimen B3): payday contributions in the period paid late, short,
+    rejected past the deadline or not received, with the shortfall, days late and - when the employer has set the
+    rate - estimated notional earnings. The ATO assesses the SG charge itself."""
+    from app.modules.payroll import au_reports
+
+    def build(rows, span, ids):
+        raw = (ids.get("sg_charge_interest_rate_pct") or "").strip()
+        try:
+            rate = float(raw) if raw else None
+        except ValueError:
+            rate = None
+        built = au_reports.sg_exception_sections(rows, span, rate)
+        return built, {"exception_count": built["count"], "shortfall_total": built["shortfall"]}
+
+    return _au_super_period_report(db, organization_id, report_template_id, "AU_SG_EXCEPTIONS",
+                                   "generate_au_sg_exceptions", financial_year, cycle, period, build, actor_id)
 
 
 def generate_au_stp_pay_event(
@@ -31050,6 +31197,213 @@ def _au_payroll_tax_annual_projection(db: Session, organization_id: int, state: 
         return float(annual_fn(Decimal(str(projected_wages)), ctx))
     except australia.AuScheduleNotYetImplementedError:
         return None
+
+
+def _au_year_payees(db: Session, organization_id: int, start: date, end: date, income_year: str, abn: str, bms_id):
+    """Every Australian payee with finalized pay from `start` to `end` and their year-to-date figures
+    (au_reports.stp_pay_event over the whole period)."""
+    from app.modules.payroll import au_reports
+
+    rows = report_finalized_payslips(db, organization_id, start, end, country_codes=au_reports.AU_PAYSLIP_COUNTRY_CODES)
+    item_ids = [item.id for item, _r, _w in rows]
+    liabilities = {
+        row.payslip_item_id: row for row in db.query(SuperGuaranteeLiability).filter(
+            SuperGuaranteeLiability.organization_id == organization_id,
+            SuperGuaranteeLiability.payslip_item_id.in_(item_ids or [-1])).all()
+    }
+    employees = _report_employees(db, organization_id, [item.employee_id for item, _r, _w in rows])
+    return rows, au_reports.stp_pay_event(rows, rows, liabilities, employees, end, income_year, abn, bms_id)
+
+
+def _au_stp_box_values(db: Session, organization_id: int, abn: str, bms_id, built: dict) -> dict:
+    t = built["totals"]
+    return {"employer_name": _report_employer_name(db, organization_id), "employer_abn": abn, "bms_id": bms_id,
+            "payees": len(built["payees"]), "gross_ytd": t["grossYtd"], "payg_ytd": t["paygYtd"],
+            "super_liability_ytd": t["superYtd"]}
+
+
+def _au_stp_employees(built: dict) -> list:
+    return [{"employeeId": p["employeeId"], "employeeName": p["payee"],
+             "values": {k: p[k] for k in ("tfn", "incomeType", "grossYtd", "paygYtd", "superYtd", "qeYtd")}}
+            for p in built["payees"]]
+
+
+def generate_au_stp_update_event(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, as_at: Optional[date] = None,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """STP Update Event (Australia reports P4, specimen A3): every payee's year-to-date figures as at a date in the
+    financial year, without a pay event, against what the last STP report for the year sent them, numbered v1, v2...
+    in the year's lineage (earlier versions stay in Report History). Refuses only this report when the ABN is
+    missing; payroll is not affected."""
+    from app.modules.payroll import au_reports
+
+    template = _do_month_template(db, report_template_id, "AU_STP_UPDATE", "generate_au_stp_update_event")
+    start_year = au_reports.fy_start_year(financial_year)
+    fy_start, fy_end = date(start_year, 7, 1), date(start_year + 1, 6, 30)
+    as_at = as_at or min(date.today(), fy_end)
+    if not fy_start <= as_at <= fy_end:
+        raise BadRequestException(f"The 'as at' date must be in the {financial_year} financial year "
+                                  f"({fy_start.isoformat()} to {fy_end.isoformat()}).")
+    ids = employer_registration_ids(db, organization_id)
+    abn = au_reports.require_abn("The STP Update Event", ids)
+    bms_id = employer_reference_value("au_bms_id", ids)
+    _rows, built = _au_year_payees(db, organization_id, fy_start, as_at, financial_year, abn, bms_id)
+    if not built["payees"]:
+        raise BadRequestException(
+            f"The STP Update Event can't be produced: no finalized Australian pay in {financial_year} up to "
+            f"{as_at.isoformat()}. An update is only needed after a pay event. Payroll is not affected.")
+    earlier = (db.query(GeneratedReport)
+               .filter(GeneratedReport.organization_id == organization_id,
+                       GeneratedReport.report_type.in_(("STP", "AU_STP_UPDATE")),
+                       GeneratedReport.reporting_year == financial_year,
+                       GeneratedReport.status == "Generated")
+               .order_by(GeneratedReport.id).all())
+    previous = {}
+    for report in earlier:
+        for entry in (report.rendered_data or {}).get("employees") or []:
+            previous[entry.get("employeeId")] = entry.get("values") or {}
+    version = 1 + (db.query(GeneratedReport)
+                   .filter(GeneratedReport.organization_id == organization_id,
+                           GeneratedReport.report_type == "AU_STP_UPDATE",
+                           GeneratedReport.reporting_year == financial_year,
+                           GeneratedReport.status != "Void").count())
+    update = au_reports.stp_update_sections(built["payees"], previous, version, as_at, financial_year)
+    box_values = _au_stp_box_values(db, organization_id, abn, bms_id, built)
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"incomeYear": financial_year, "asAt": as_at.isoformat(), "version": version},
+        "employees": _au_stp_employees(built), "employeeCount": len(built["payees"]),
+        "formDetails": [{"key": "abn", "label": "Employer ABN", "value": abn},
+                        {"key": "bmsId", "label": "Software / BMS ID", "value": bms_id or au_reports.NOT_RECORDED},
+                        *update["formDetails"]],
+        "formSections": update["formSections"],
+        "validation": update["warnings"] + [w for w in built["warnings"] if w["code"] != "QE_NOT_RECORDED"],
+    }
+    row = GeneratedReport(
+        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
+        report_type=template.report_type, payroll_run_id=None, employee_id=None,
+        scope_key=f"AU_STP_UPDATE:{financial_year}:v{version}",
+        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
+        reporting_year=financial_year, reporting_period=f"{financial_year} update v{version} as at {as_at.isoformat()}",
+        status="Generated", generated_by_id=actor_id, rendered_data=rendered, reconciliation=None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.document_scope = template.document_scope
+    return row
+
+
+def generate_au_stp_finalisation(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """STP Finalisation (Australia reports P5, specimen A6): every payee of the financial year with final
+    year-to-date figures, the signatory's declaration and the due date (14 July). Regenerating supersedes the previous
+    one. Refuses only this report when the ABN is missing or there is no pay in the year."""
+    from app.modules.payroll import au_reports
+
+    template = _do_month_template(db, report_template_id, "AU_STP_FINALISATION", "generate_au_stp_finalisation")
+    start_year = au_reports.fy_start_year(financial_year)
+    fy_start, fy_end = date(start_year, 7, 1), date(start_year + 1, 6, 30)
+    ids = employer_registration_ids(db, organization_id)
+    abn = au_reports.require_abn("The STP Finalisation", ids)
+    bms_id = employer_reference_value("au_bms_id", ids)
+    _rows, built = _au_year_payees(db, organization_id, fy_start, fy_end, financial_year, abn, bms_id)
+    if not built["payees"]:
+        raise BadRequestException(
+            f"The STP Finalisation can't be produced: no finalized Australian pay in {financial_year}. Payroll is not "
+            "affected.")
+    final = au_reports.finalisation_sections(
+        built["payees"], built["totals"], financial_year, (ids.get("signatory_name") or "").strip() or None,
+        (ids.get("signatory_title") or "").strip() or None, date.today())
+    box_values = _au_stp_box_values(db, organization_id, abn, bms_id, built)
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"incomeYear": financial_year, "periodStart": fy_start.isoformat(), "periodEnd": fy_end.isoformat()},
+        "dueDate": final["dueDate"].isoformat(),
+        "employees": _au_stp_employees(built), "employeeCount": len(built["payees"]),
+        "formDetails": [{"key": "abn", "label": "Employer ABN", "value": abn},
+                        {"key": "bmsId", "label": "Software / BMS ID", "value": bms_id or au_reports.NOT_RECORDED},
+                        *final["formDetails"]],
+        "formSections": final["formSections"],
+        "validation": final["warnings"] + built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, fy_start, fy_end, financial_year,
+                               f"{financial_year} finalisation", rendered, actor_id)
+
+
+def _au_employee_for_report(db: Session, organization_id: int, employee, form_name: str):
+    if _normalize_country(_resolve_employee_country(db, organization_id, getattr(employee, "country_code", None))) != "AU":
+        raise BadRequestException(f"{form_name} is only for employees whose country is Australia.")
+
+
+def generate_au_income_statement(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, financial_year: str,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Income statement (Australia reports P5, specimen A7) for one employee and financial year: gross, tax withheld
+    (with STSL) and super guarantee from finalized pay, "Tax ready" once an STP Finalisation for the year includes
+    the employee. TFN masked."""
+    from app.modules.payroll import au_reports
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "AU_INCOME_STATEMENT")
+    _au_employee_for_report(db, organization_id, employee, "The income statement")
+    start_year = au_reports.fy_start_year(financial_year)
+    rows = report_finalized_payslips(db, organization_id, date(start_year, 7, 1), date(start_year + 1, 6, 30),
+                                     employee_id=employee.id, country_codes=au_reports.AU_PAYSLIP_COUNTRY_CODES)
+    items = [i for i, _r, _w in rows]
+    if not items:
+        raise BadRequestException(f"The income statement can't be produced: {employee.name} has no finalized pay in "
+                                  f"{financial_year}. Payroll is not affected.")
+    amounts = {"gross": round(sum(float(i.gross_pay or 0) for i in items), 2),
+               "payg": round(sum(float(i.tds or 0) for i in items), 2),
+               "stsl": round(sum(float(i.study_loan_deduction or 0) for i in items), 2),
+               "super": round(sum(float(i.employer_pension or 0) for i in items), 2)}
+    tax_ready = any(
+        any(e.get("employeeId") == employee.id for e in (r.rendered_data or {}).get("employees") or [])
+        for r in db.query(GeneratedReport).filter(
+            GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "AU_STP_FINALISATION",
+            GeneratedReport.reporting_year == financial_year, GeneratedReport.status == "Generated").all())
+    ids = employer_registration_ids(db, organization_id)
+    fields = employee.compliance_fields or {}
+    built = au_reports.income_statement_sections(
+        employee.name, au_reports.tfn_masked(fields.get("tfn")), employer_reference_value("au_abn", ids),
+        _report_employer_name(db, organization_id), financial_year, amounts, tax_ready)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "period": {"incomeYear": financial_year},
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name,
+                       "values": {**amounts, "taxReady": tax_ready}}],
+        "formDetails": built["formDetails"], "formSections": built["formSections"], "validation": built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, financial_year, rendered, actor_id)
+
+
+def generate_au_tfn_declaration(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """TFN declaration record (Australia reports P5, specimen A1) for one employee: TFN status, residency, tax-free
+    threshold, study loan and the date signed, as recorded on the employee's profile. TFN masked."""
+    from app.modules.payroll import au_reports
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "AU_TFN_DECLARATION")
+    _au_employee_for_report(db, organization_id, employee, "The TFN declaration")
+    built = au_reports.tfn_declaration_sections(employee, employee.compliance_fields or {})
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name,
+                       "values": {r["key"]: r["value"] for r in built["formSections"][0]["rows"]}}],
+        "formDetails": built["formDetails"], "formSections": built["formSections"], "validation": built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered, actor_id)
 
 
 def generate_au_state_payroll_tax_return(

@@ -353,3 +353,377 @@ def payroll_tax_projection(state: str, ytd_wages: float, ytd_super: float, month
     return {"status": status, "taxableYtd": taxable, "projected": projected,
             "projectedTax": _money(annual_tax) if annual_tax is not None else None, "rows": rows,
             "warnings": warnings}
+
+
+# ── Super: Payday Super, SuperStream fund reconciliation, SG charge exceptions (B1-B3, Australia reports P3) ──
+FUND_RESPONSE_FIX = "Payroll → Reports → Australia → Statutory records → Super fund response"
+SUPER_DEADLINE_DAYS = 7
+
+
+def add_business_days(day: date, days: int, holidays=frozenset()) -> date:
+    """`days` business days after `day`: weekends and the given public holidays don't count."""
+    current, remaining = day, days
+    while remaining > 0:
+        current += timedelta(days=1)
+        if current.weekday() < 5 and current not in holidays:
+            remaining -= 1
+    return current
+
+
+def super_deadline(liability, holidays=frozenset()) -> date:
+    """When the fund must receive this payday's super: 7 business days after the pay date, not counting weekends or
+    the organisation's Australian public holidays, or a later deadline the liability was extended to. A deadline
+    stored before public holidays were counted is never moved earlier."""
+    deadline = add_business_days(liability.pay_date, SUPER_DEADLINE_DAYS, holidays)
+    for later in (liability.fund_receipt_deadline, liability.deadline_extended_to):
+        if later and later > deadline:
+            deadline = later
+    return deadline
+
+
+def super_status_rows(liabilities: list, employees: dict, responses: dict, holidays, today: date) -> list:
+    """One row per Payday Super liability with its deadline and what the fund said.
+
+    responses: (employee id, pay date ISO) -> the active AU_SUPER_FUND_RESPONSE record's data. A liability the payroll
+    itself marked RECEIVED counts as received on its received_at date. Each row says whether it is an exception: paid
+    late, short, rejected or overdue."""
+    out = []
+    for liability in sorted(liabilities, key=lambda l: (l.pay_date, l.employee_id)):
+        employee = employees.get(liability.employee_id)
+        name = getattr(employee, "name", None) or f"Employee {liability.employee_id}"
+        sg = _money(liability.sg_amount)
+        deadline = super_deadline(liability, holidays)
+        response = responses.get((liability.employee_id, liability.pay_date.isoformat())) or {}
+        outcome = response.get("outcome")
+        received_on = date.fromisoformat(response["responseDate"]) if outcome == "RECEIVED" else None
+        received_amount = _money(response.get("amount")) if response.get("amount") is not None else sg
+        if outcome is None and liability.status == "RECEIVED" and liability.received_at:
+            outcome, received_on, received_amount = "RECEIVED", liability.received_at.date(), sg
+        shortfall, days_late = 0.0, 0
+        if outcome == "RECEIVED":
+            days_late = max(0, (received_on - deadline).days)
+            short = _money(sg - received_amount) if received_amount < sg else 0.0
+            if days_late:
+                status, shortfall = f"Received late ({days_late} day{'s' if days_late != 1 else ''})", sg
+            elif short:
+                status, shortfall = f"Received short by {short:,.2f}", short
+                days_late = max(0, (today - deadline).days)
+            else:
+                status = "Received on time"
+        elif outcome == "REJECTED":
+            days_late = max(0, (today - deadline).days)
+            status = "Rejected by the fund - correct and resend" + (" (overdue)" if days_late else "")
+            shortfall = sg if days_late else 0.0
+        elif today > deadline:
+            days_late = (today - deadline).days
+            status, shortfall = "Overdue - no fund receipt recorded", sg
+        else:
+            status = f"Due by {deadline.isoformat()}"
+        out.append({
+            "employeeId": liability.employee_id, "employee": name, "payDate": liability.pay_date.isoformat(),
+            "qualifyingEarnings": _money(liability.qualifying_earnings), "sgRate": float(liability.sg_rate_pct or 0),
+            "sg": sg, "deadline": deadline.isoformat(),
+            "received": received_on.isoformat() if received_on else NOT_RECORDED,
+            "fundReference": response.get("reference") or None, "reason": response.get("reason") or None,
+            "status": status, "exception": bool(shortfall), "shortfall": shortfall, "daysLate": days_late,
+            "mcbReached": bool(liability.mcb_reached),
+        })
+    return out
+
+
+def payday_super_sections(rows: list, period: dict) -> dict:
+    """Payday Super liability report (specimen B1): every payday's super in the period, its deadline and fund
+    receipt, with totals."""
+    total = _money(sum(r["sg"] for r in rows))
+    received = _money(sum(r["sg"] for r in rows if r["status"].startswith("Received on time")))
+    exceptions = [r for r in rows if r["exception"]]
+    open_rows = [r for r in rows if r["status"].startswith("Due by")]
+    warnings = []
+    if not rows:
+        warnings.append({"level": "INFO", "code": "NO_SUPER_LIABILITIES",
+                         "message": f"No Payday Super liability has a pay date in {period['label']}."})
+    if exceptions:
+        warnings.append({"level": "WARNING", "code": "SUPER_EXCEPTIONS",
+                         "message": f"{len(exceptions)} payday contribution(s) were late, short, rejected or overdue. "
+                                    "See the SG charge exceptions report."})
+    if open_rows:
+        warnings.append({"level": "INFO", "code": "SUPER_AWAITING_RECEIPT",
+                         "message": f"{len(open_rows)} contribution(s) are not due yet. Record each fund's reply under "
+                                    f"{FUND_RESPONSE_FIX}."})
+    table = [dict(r) for r in rows]
+    table.append({"employee": "Total", "qualifyingEarnings": _money(sum(r["qualifyingEarnings"] for r in rows)),
+                  "sg": total, "total_row": True})
+    summary = [
+        {"key": "liability", "label": "Super guarantee due for the period", "value": total, "type": "currency"},
+        {"key": "receivedOnTime", "label": "Received by the funds on time", "value": received, "type": "currency"},
+        {"key": "exceptions", "label": "Contributions with an exception", "value": str(len(exceptions))},
+        {"key": "open", "label": "Not due yet", "value": str(len(open_rows))},
+    ]
+    return {
+        "total": total, "exceptions": len(exceptions), "warnings": warnings,
+        "formDetails": [{"key": "period", "label": "Period (pay dates)", "value": period["label"]},
+                        {"key": "rule", "label": "Deadline", "value": "Funds must receive super within 7 business days "
+                                                                       "of each payday (public holidays excluded)."}],
+        "formSections": [
+            {"key": "summary", "title": "Payday Super summary", "kind": "list", "rows": summary},
+            {"key": "liabilities", "title": "Contributions by payday", "kind": "table",
+             "columns": [["employee", "Employee", "text"], ["payDate", "Pay date", "date"],
+                         ["qualifyingEarnings", "Qualifying earnings", "currency"], ["sg", "Super guarantee", "currency"],
+                         ["deadline", "Fund must receive by", "date"], ["received", "Received", "date"],
+                         ["status", "Status", "text"]],
+             "rows": table,
+             "note": "Fund replies are typed in under " + FUND_RESPONSE_FIX + "."},
+        ],
+    }
+
+
+def sg_exception_sections(rows: list, period: dict, interest_rate_pct) -> dict:
+    """SG charge exceptions (specimen B3): contributions paid late, short, rejected past the deadline or not received,
+    with the shortfall and days late. Notional earnings are estimated only when the employer has set the interest
+    rate to use; the ATO assesses the SG charge itself."""
+    exceptions = [r for r in rows if r["exception"]]
+    table = []
+    total_short, total_interest = 0.0, 0.0
+    for r in exceptions:
+        interest = (_money(r["shortfall"] * float(interest_rate_pct) / 100 * r["daysLate"] / 365)
+                    if interest_rate_pct is not None else NOT_RECORDED)
+        total_short += r["shortfall"]
+        total_interest += interest if interest != NOT_RECORDED else 0.0
+        table.append({"employee": r["employee"], "payDate": r["payDate"], "deadline": r["deadline"],
+                      "received": r["received"], "status": r["status"], "shortfall": r["shortfall"],
+                      "daysLate": str(r["daysLate"]), "notionalEarnings": interest})
+    table.append({"employee": "Total", "shortfall": _money(total_short),
+                  "notionalEarnings": _money(total_interest) if interest_rate_pct is not None else NOT_RECORDED,
+                  "total_row": True})
+    warnings = []
+    if not exceptions:
+        warnings.append({"level": "INFO", "code": "NO_SG_EXCEPTIONS",
+                         "message": f"Every payday contribution in {period['label']} was received on time or isn't "
+                                    "due yet."})
+    elif interest_rate_pct is None:
+        warnings.append({"level": "WARNING", "code": "SG_INTEREST_RATE_NOT_SET",
+                         "message": "The interest rate for notional earnings isn't set, so they are not estimated. Add "
+                                    "it under " + _FIX.format(label="SG charge interest rate") + "."})
+    return {
+        "count": len(exceptions), "shortfall": _money(total_short), "warnings": warnings,
+        "formDetails": [{"key": "period", "label": "Period (pay dates)", "value": period["label"]},
+                        {"key": "exceptions", "label": "Exceptions", "value": str(len(exceptions))},
+                        {"key": "rate", "label": "Interest rate used for notional earnings",
+                         "value": f"{float(interest_rate_pct):g}% a year" if interest_rate_pct is not None
+                         else NOT_RECORDED}],
+        "formSections": [
+            {"key": "exceptions", "title": "Contributions late, short, rejected or not received", "kind": "table",
+             "columns": [["employee", "Employee", "text"], ["payDate", "Pay date", "date"],
+                         ["deadline", "Fund must receive by", "date"], ["received", "Received", "date"],
+                         ["status", "Status", "text"], ["shortfall", "Shortfall", "currency"],
+                         ["daysLate", "Days late", "text"], ["notionalEarnings", "Notional earnings (estimate)", "currency"]],
+             "rows": table,
+             "note": "An estimate to plan the SG charge statement; the ATO assesses the SG charge, including its "
+                     "administration component."},
+        ],
+    }
+
+
+def superstream_sections(rows: list, employees: dict) -> dict:
+    """SuperStream contribution message (specimen B2) for one pay run: each member's fund, USI and member number, the
+    contribution, its deadline and the fund's reply."""
+    warnings, table = [], []
+    for r in rows:
+        fields = getattr(employees.get(r["employeeId"]), "compliance_fields", None) or {}
+        fund, usi, member = fields.get("super_fund_name"), fields.get("super_fund_usi"), fields.get("super_member_number")
+        if not usi or not member:
+            warnings.append({"level": "WARNING", "code": "FUND_DETAILS_MISSING",
+                             "message": f"{r['employee']} has no fund USI or member number, which SuperStream needs. Add "
+                                        "them under Employees → edit employee → Super."})
+        table.append({"employee": r["employee"], "fund": fund or NOT_RECORDED, "usi": usi or NOT_RECORDED,
+                      "member": member or NOT_RECORDED, "sg": r["sg"], "deadline": r["deadline"],
+                      "received": r["received"], "status": r["status"]})
+    total = _money(sum(r["sg"] for r in rows))
+    table.append({"employee": "Total", "sg": total, "total_row": True})
+    return {"total": total, "warnings": warnings,
+            "formSections": [{"key": "contributions", "title": "Contributions and fund reconciliation", "kind": "table",
+                              "columns": [["employee", "Member", "text"], ["fund", "Fund", "text"], ["usi", "USI", "text"],
+                                          ["member", "Member number", "text"], ["sg", "Super guarantee", "currency"],
+                                          ["deadline", "Fund must receive by", "date"], ["received", "Received", "date"],
+                                          ["status", "Status", "text"]],
+                              "rows": table,
+                              "note": "Generated here; send it through your clearing house or fund. Record each "
+                                      "fund's reply under " + FUND_RESPONSE_FIX + "."}]}
+
+
+# ── STP Update Event (A3, Australia reports P4) ──────────────────────────────
+_YTD_KEYS = (("grossYtd", "Gross YTD"), ("paygYtd", "PAYG YTD"), ("superYtd", "Super liability YTD"))
+
+
+def stp_update_sections(payees: list, previous: dict, version: int, as_at: date, income_year: str) -> dict:
+    """STP Update Event (specimen A3): each payee's year-to-date figures as at a date, against the figures last sent
+    in an STP report for the year, so a correction is sent without a pay event. previous: employee id -> the
+    payee values in the most recent STP Pay Event or Update Event that included them (absent when never reported).
+    version: this update's number in the year's lineage (v1, v2, ...)."""
+    rows, changed = [], 0
+    for p in payees:
+        before = previous.get(p["employeeId"])
+        row = {"payee": p["payee"], "tfn": p["tfn"]}
+        differs = before is None
+        for key, _label in _YTD_KEYS:
+            old = before.get(key) if before else None
+            row[key] = p[key]
+            row[f"{key}Before"] = old if isinstance(old, (int, float)) else NOT_RECORDED
+            if isinstance(old, (int, float)) and abs(float(old) - float(p[key])) >= 0.01:
+                differs = True
+        row["result"] = ("New - not in an earlier STP report" if before is None
+                         else "Changed" if differs else "No change")
+        changed += differs
+        rows.append(row)
+    warnings = []
+    if payees and not changed:
+        warnings.append({"level": "INFO", "code": "STP_UPDATE_NO_CHANGE",
+                         "message": "Every payee's year-to-date figures match the last STP report, so an Update Event "
+                                    "is not needed unless you are correcting something else."})
+    columns = [["payee", "Payee", "text"], ["tfn", "TFN", "text"]]
+    for key, label in _YTD_KEYS:
+        columns += [[f"{key}Before", f"{label} (last sent)", "currency"], [key, f"{label} (now)", "currency"]]
+    columns.append(["result", "Result", "text"])
+    return {
+        "changed": changed, "warnings": warnings,
+        "formDetails": [
+            {"key": "eventType", "label": "Event type", "value": "Update event (year-to-date correction, no pay)"},
+            {"key": "version", "label": "Version", "value": f"v{version}"},
+            {"key": "asAt", "label": "Year to date as at", "value": as_at.isoformat()},
+            {"key": "incomeYear", "label": "Income year", "value": income_year},
+            {"key": "changed", "label": "Payees changed", "value": f"{changed} of {len(payees)}"},
+        ],
+        "formSections": [{"key": "changes", "title": "Year-to-date figures: last sent and now", "kind": "table",
+                          "columns": columns, "rows": rows,
+                          "note": "Each Update Event replaces the payee's year-to-date figures at the ATO; earlier "
+                                  "versions stay in Report History."}],
+    }
+
+
+# ── STP Finalisation, Income Statement, TFN declaration (A6, A7, A1, Australia reports P5) ──
+def finalisation_due_date(income_year: str) -> date:
+    """14 July after the financial year ends (moved to the next business day at a weekend)."""
+    return _next_business_day(date(fy_start_year(income_year) + 1, 7, 14))
+
+
+def finalisation_sections(payees: list, totals: dict, income_year: str, signatory, signatory_title, today: date) -> dict:
+    """STP Finalisation (specimen A6): every payee of the financial year with final year-to-date figures marked
+    final, the employer's declaration and the due date (14 July)."""
+    end = date(fy_start_year(income_year) + 1, 6, 30)
+    warnings = []
+    if not signatory:
+        warnings.append({"level": "WARNING", "code": "SIGNATORY_MISSING",
+                         "message": "No authorised signatory is set for the finalisation declaration. Add it under "
+                                    + _FIX.format(label="Authorised signatory (STP finalisation)") + "."})
+    if today <= end:
+        warnings.append({"level": "INFO", "code": "YEAR_NOT_ENDED",
+                         "message": f"The {income_year} financial year ends on {end.isoformat()}. Finalise after its "
+                                    "last pay event; generating now gives the figures so far."})
+    rows = [{**{k: p[k] for k in ("payee", "tfn", "incomeType", "grossYtd", "paygYtd", "superYtd")}, "final": "Yes"}
+            for p in payees]
+    rows.append({"payee": "Total", "grossYtd": totals["grossYtd"], "paygYtd": totals["paygYtd"],
+                 "superYtd": totals["superYtd"], "total_row": True})
+    declaration = (f"I declare that the information in this finalisation is true and correct. - "
+                   f"{signatory}{', ' + signatory_title if signatory_title else ''}" if signatory else NOT_RECORDED)
+    due = finalisation_due_date(income_year)
+    return {
+        "dueDate": due, "warnings": warnings,
+        "formDetails": [
+            {"key": "eventType", "label": "Event type", "value": "Finalisation (end of financial year)"},
+            {"key": "incomeYear", "label": "Income year", "value": income_year},
+            {"key": "payees", "label": "Payees finalised", "value": str(len(payees))},
+            {"key": "dueDate", "label": "Due date", "value": due.isoformat()},
+            {"key": "declaration", "label": "Declaration", "value": declaration},
+        ],
+        "formSections": [{"key": "payees", "title": "Final year-to-date figures", "kind": "table",
+                          "columns": [["payee", "Payee", "text"], ["tfn", "TFN", "text"],
+                                      ["incomeType", "Income type", "text"], ["grossYtd", "Gross", "currency"],
+                                      ["paygYtd", "PAYG withheld", "currency"],
+                                      ["superYtd", "Super liability", "currency"], ["final", "Final", "text"]],
+                          "rows": rows,
+                          "note": "Once the ATO accepts the finalisation, each employee's income statement in myGov "
+                                  "is marked tax ready."}],
+    }
+
+
+def income_statement_sections(employee_name: str, tfn: str, abn: str, employer: str, income_year: str,
+                              amounts: dict, tax_ready: bool) -> dict:
+    """Income statement (specimen A7) for one employee and financial year, as the employee sees it in myGov."""
+    warnings = []
+    if not tax_ready:
+        warnings.append({"level": "WARNING", "code": "NOT_TAX_READY",
+                         "message": f"No STP Finalisation for {income_year} includes this employee yet, so the income "
+                                    "statement is not tax ready. Generate the STP Finalisation under Payroll → Reports "
+                                    "→ Australia, then generate this again."})
+    rows = [
+        {"key": "gross", "label": "Gross payments (salary and wages)", "value": amounts["gross"], "type": "currency"},
+        {"key": "payg", "label": "Tax withheld", "value": amounts["payg"], "type": "currency"},
+        {"key": "stsl", "label": "of which study and training loan repayments", "value": amounts["stsl"],
+         "type": "currency"},
+        {"key": "super", "label": "Super guarantee paid for you (for information)", "value": amounts["super"],
+         "type": "currency"},
+    ]
+    return {
+        "warnings": warnings,
+        "formDetails": [
+            {"key": "employee", "label": "Employee", "value": employee_name},
+            {"key": "tfn", "label": "TFN", "value": tfn},
+            {"key": "employer", "label": "Employer", "value": employer},
+            {"key": "abn", "label": "Employer ABN", "value": abn or NOT_RECORDED},
+            {"key": "incomeYear", "label": "Income year", "value": income_year},
+            {"key": "status", "label": "Status", "value": "Tax ready" if tax_ready else "Not tax ready"},
+        ],
+        "formSections": [{"key": "amounts", "title": "Income statement", "kind": "list", "rows": rows}],
+    }
+
+
+_TFN_STATUS = {"PROVIDED": "TFN provided", "NOT_PROVIDED": "TFN not provided", "EXEMPTION": "Exemption claimed"}
+_RESIDENCY = {"RESIDENT": "Australian resident for tax purposes", "FOREIGN_RESIDENT": "Foreign resident",
+              "WORKING_HOLIDAY_MAKER": "Working holiday maker"}
+
+
+def _yes_no(value) -> str:
+    if value is None or value == "":
+        return NOT_RECORDED
+    return "Yes" if str(value).strip().lower() in ("true", "1", "yes") else "No"
+
+
+def tfn_declaration_sections(employee, fields: dict) -> dict:
+    """TFN declaration (specimen A1): what the employee declared, as recorded on their profile. TFN masked; nothing
+    here is sent to the ATO (the payer section is lodged through STP)."""
+    def pick(column, key):
+        value = getattr(employee, column, None)
+        return value if value not in (None, "") else fields.get(key)
+
+    tfn_status = pick("au_tfn_status", "tfn_status")
+    residency = pick("au_residency_status", "residency_status")
+    threshold = pick("au_tax_free_threshold_claimed", "tax_free_threshold_claimed")
+    loan = fields.get("help_stsl_debt")
+    if loan in (None, "") and getattr(employee, "study_loan_plan", None):
+        loan = "true"
+    signed = fields.get("tfn_declaration_signed")
+    warnings = []
+    if not signed:
+        warnings.append({"level": "WARNING", "code": "TFN_DECLARATION_DATE_MISSING",
+                         "message": "The date the employee signed the TFN declaration isn't recorded. Add it under "
+                                    "Employees → edit employee → TFN declaration signed."})
+    if not fields.get("tfn") and tfn_status != "EXEMPTION":
+        warnings.append({"level": "WARNING", "code": "TFN_MISSING",
+                         "message": "No TFN is recorded, so PAYG is withheld at the no-TFN rate. Add it under "
+                                    "Employees → edit employee → TFN."})
+    rows = [
+        {"key": "tfn", "label": "Tax file number", "value": tfn_masked(fields.get("tfn"))},
+        {"key": "tfnStatus", "label": "TFN status", "value": _TFN_STATUS.get(str(tfn_status or "").upper(),
+                                                                             tfn_status or NOT_RECORDED)},
+        {"key": "residency", "label": "Residency for tax purposes",
+         "value": _RESIDENCY.get(str(residency or "").upper(), residency or NOT_RECORDED)},
+        {"key": "threshold", "label": "Claims the tax-free threshold from this payer", "value": _yes_no(threshold)},
+        {"key": "loan", "label": "Has a study or training support loan", "value": _yes_no(loan)},
+        {"key": "signed", "label": "Declaration signed", "value": signed or NOT_RECORDED},
+    ]
+    return {"warnings": warnings,
+            "formDetails": [{"key": "employee", "label": "Employee", "value": getattr(employee, "name", None)},
+                            {"key": "employeeCode", "label": "Employee ID",
+                             "value": getattr(employee, "employee_code", None) or NOT_RECORDED}],
+            "formSections": [{"key": "declaration", "title": "Payee declaration", "kind": "list", "rows": rows,
+                              "note": "As recorded on the employee's profile. Keep the signed form for your records."}]}

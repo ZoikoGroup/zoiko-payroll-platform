@@ -12,6 +12,8 @@ produce, typed in by the payroll operator from the source document:
 - CA_T4A_PAYMENT          fees / commissions / other income paid to a contractor in a calendar year (T4A, 2026-12-22)
 - AU_BAS_PAYMENT          a payment made to the ATO for a BAS period's PAYG withholding (period = 2026-07 for a
                           monthly BAS, 2026-27-Q1 for a quarterly one; Australia reports P2, 2026-12-24)
+- AU_SUPER_FUND_RESPONSE  what a super fund replied about one employee's payday contribution: received (date,
+                          amount) or rejected (reason); period = the pay date (Australia reports P3, 2026-12-24)
 
 Recorded only: a wrong entry is corrected by a reversal row (reverses_id),
 never edited or deleted. Nothing here is read by the tax calculation, and a
@@ -57,6 +59,7 @@ RECORD_TYPES = {
     "CA_RQ_REMITTANCE_PAYMENT": ("CA", False, "remittance month, e.g. 2026-11"),
     "CA_T4A_PAYMENT": ("CA", False, "calendar year, e.g. 2026"),
     "AU_BAS_PAYMENT": ("AU", False, "BAS period, e.g. 2026-27-Q1 (quarterly) or 2026-07 (monthly)"),
+    "AU_SUPER_FUND_RESPONSE": ("AU", True, "pay date of the contribution, e.g. 2026-07-31"),
 }
 PAYMENT_RECORD_TYPES = ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT", "CA_RQ_REMITTANCE_PAYMENT", "AU_BAS_PAYMENT")
 # T4A boxes a contractor payment can carry (CRA T4A): fees for services, self-employed commissions, other income,
@@ -66,6 +69,9 @@ T4A_BOXES = {"048": "Fees for services", "020": "Self-employed commissions", "02
 CA_PROVINCES = {"AB": "Alberta", "BC": "British Columbia", "MB": "Manitoba", "NB": "New Brunswick",
                 "NL": "Newfoundland and Labrador", "NS": "Nova Scotia", "NT": "Northwest Territories", "NU": "Nunavut",
                 "ON": "Ontario", "PE": "Prince Edward Island", "QC": "Québec", "SK": "Saskatchewan", "YT": "Yukon"}
+
+# What a super fund can reply about a payday contribution (Australia reports P3).
+SUPER_FUND_OUTCOMES = {"RECEIVED": "Received by the fund", "REJECTED": "Rejected by the fund"}
 
 # UK tax months (6th to 5th), for the PAYE payment record's tax-month choice.
 UK_TAX_MONTHS = {str(m): f"M{m:02d} (6 {a} - 5 {b})" for m, (a, b) in enumerate(zip(
@@ -165,6 +171,18 @@ def _clean_data(record_type: str, data: dict) -> dict:
             raise BadRequestException("Choose the tax month this payment was for (M01 to M12).")
         return {"taxMonth": int(month), "amount": _amount(data, "amount", "Amount paid to HMRC", positive=True),
                 "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40)}
+    if record_type == "AU_SUPER_FUND_RESPONSE":
+        outcome = str(data.get("outcome") or "").strip().upper()
+        if outcome not in SUPER_FUND_OUTCOMES:
+            raise BadRequestException("Choose what the fund replied: RECEIVED or REJECTED.")
+        clean = {"outcome": outcome, "responseDate": _iso_date(data.get("responseDate"), "Date of the fund's reply"),
+                 "amount": _amount(data, "amount", "Amount received", required=False),
+                 "reference": _text(data, "reference", 60), "reason": _text(data, "reason", 300)}
+        if outcome == "REJECTED" and not clean["reason"]:
+            raise BadRequestException("Give the reason the fund rejected the contribution.")
+        if date.fromisoformat(clean["responseDate"]) > date.today():
+            raise BadRequestException("The fund's reply cannot be dated in the future.")
+        return clean
     if record_type == "AU_BAS_PAYMENT":
         return {"amount": _amount(data, "amount", "Amount paid to the ATO", positive=True),
                 "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40)}
@@ -234,7 +252,7 @@ def list_records(db: Session, organization_id: int, record_type: str, period_key
     return {"recordType": record_type, "active": [_view(r, names) for r in rows if r.id in active],
             "history": [_view(r, names) for r in rows],
             "options": {"roeReasonCodes": ROE_REASON_CODES, "p11dSections": P11D_SECTIONS, "ukTaxMonths": UK_TAX_MONTHS,
-                        "t4aBoxes": T4A_BOXES, "caProvinces": CA_PROVINCES},
+                        "t4aBoxes": T4A_BOXES, "caProvinces": CA_PROVINCES, "superFundOutcomes": SUPER_FUND_OUTCOMES},
             "notes": ["Recorded from your own documents - Zoiko does not file these. A wrong entry is "
                       "corrected by reversing it; nothing is deleted. Payroll never depends on these records."]}
 
@@ -258,7 +276,7 @@ def record(db: Session, organization_id: int, *, record_type: str, period_key: s
     else:
         employee_id = None
     clean = _clean_data(record_type, data)
-    if record_type in ("UK_PREVIOUS_EMPLOYMENT", "CA_ROE_DETAILS") and active_records(
+    if record_type in ("UK_PREVIOUS_EMPLOYMENT", "CA_ROE_DETAILS", "AU_SUPER_FUND_RESPONSE") and active_records(
             db, organization_id, record_type, period_key, employee_id):
         raise BadRequestException("A record already exists for this employee and period. Reverse it first, "
                                   "then record the corrected one.")

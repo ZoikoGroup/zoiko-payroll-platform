@@ -3551,6 +3551,51 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/au/reports/income-statement",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "income-statement",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/payday-super",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "payday-super",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payroll_super_guarantee_liabilities",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/au/reports/payroll-tax-return",
    "data_class": "worker",
    "action": "create",
@@ -3571,10 +3616,79 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/au/reports/sg-exceptions",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "sg-exceptions",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payroll_super_guarantee_liabilities",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/au/reports/stp",
    "data_class": "worker",
    "action": "create",
    "resource": "stp",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_super_guarantee_liabilities",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/stp-finalisation",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "stp-finalisation",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_super_guarantee_liabilities",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/stp-update",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "stp-update",
    "principals": [
     "org_admin",
     "payroll_admin"
@@ -3607,8 +3721,31 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payroll_super_guarantee_liabilities"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/tfn-declaration",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "tfn-declaration",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
    ],
    "overridden": false
   },

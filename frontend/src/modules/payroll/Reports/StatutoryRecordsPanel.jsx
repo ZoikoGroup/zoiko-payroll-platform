@@ -95,6 +95,14 @@ const TYPES = {
       fields: [["amount", "Amount paid", "money"], ["paidDate", "Date paid", "date"], ["reference", "Payment reference", "text"]],
       summary: (d) => `${d.amount} paid ${d.paidDate}${d.reference ? ` · ${d.reference}` : ""}`,
     },
+    {
+      type: "AU_SUPER_FUND_RESPONSE", label: "Super fund response", employee: true,
+      period: ["Pay date of the contribution", () => "", "2026-07-31"], periodKind: "date",
+      help: "What the super fund replied about one employee's payday contribution: received (with the date and amount) or rejected (with the reason). The Payday Super, SuperStream and SG charge exceptions reports use it.",
+      fields: [["outcome", "Fund's reply", "select:superFundOutcomes"], ["responseDate", "Date of the reply", "date"],
+               ["amount", "Amount received", "money"], ["reference", "Fund reference", "text"], ["reason", "Reason (if rejected)", "text"]],
+      summary: (d) => `${d.outcome === "REJECTED" ? "Rejected" : "Received"} ${d.responseDate}${d.amount != null ? ` · ${d.amount}` : ""}${d.reason ? ` — ${d.reason}` : ""}`,
+    },
   ],
 };
 

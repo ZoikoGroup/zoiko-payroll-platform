@@ -400,6 +400,16 @@ JURISDICTION_TAX_SCHEMAS = {
                 "compliance_only": True,
                 "options": ["MONTHLY", "QUARTERLY"],
             },
+            # Australia reports P3 (2026-12-24): the yearly interest rate used to estimate notional earnings on late
+            # super in the SG charge exceptions report (the ATO publishes the rate; it is not assumed here).
+            {
+                "key": "sg_charge_interest_rate_pct",
+                "label": "SG charge interest rate (% a year, for estimates)",
+                "pattern": r"^\d{1,2}(\.\d{1,4})?$",
+                "example": "10",
+                "primary": False,
+                "compliance_only": True,
+            },
             *[
                 {
                     "key": f"payroll_tax_reg_{state.lower()}",
