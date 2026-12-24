@@ -13,6 +13,7 @@ def reset_overtime_cache(db: Session) -> None:
     """Forget the cached policy facts: called when a preview or run starts and after the payroll policy is saved, so a calculation never
     uses an overtime switch or rate from before a change on the same session."""
     db.info.pop("_overtime_ctx", None)
+    db.info.pop("_short_day_policy", None)    # short days review: category minimums read from the policy
 
 
 def _rate_map_key(rate_map: dict) -> tuple:

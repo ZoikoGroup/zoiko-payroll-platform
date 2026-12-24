@@ -630,3 +630,65 @@ def test_part_timer_overtime_follows_the_threshold_setting(db, organization):
     assert _ot(_preview(db, organization, e)) == D("500.00")                       # 2 h x 250
     with pytest.raises(ValidationError):
         OvertimeRuleUpdate(thresholdSource="weekly")
+
+
+# ── Short days review (attendance phase 3) ──
+
+def _minimum(db, org, category="full_time", hours=4, required=None):
+    from app.modules.payroll.policy.schemas import PayrollPolicyUpdate
+    from app.modules.payroll.policy.service import get_active_policy, update_policy
+    p = get_active_policy(db, org.id)
+    next(c for c in p.employee_categories if c.category == category).minimum_hours = hours
+    db.commit()
+    if required is not None:
+        update_policy(db, p.id, PayrollPolicyUpdate(shortDayChoiceRequired=required), org.id)
+    db.info.pop("_short_day_policy", None)
+
+
+def test_short_day_choice_sets_what_the_day_costs(db, organization):
+    """A 3 h day on a 4 h minimum is a short day: no choice = paid in full with a warning; half = 0.5 day unpaid; unpaid = 1 day;
+    full = nothing. Raising the hours to the minimum ends the short day and its choice no longer counts."""
+    import pytest
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import short_days as S
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    _minimum(db, organization)
+    e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 3), (date(2026, 1, 6), 8)])
+    listed = S.list_short_days(db, organization.id, PS, PE)
+    assert [(i["date"], i["workedMinutes"], i["minimumMinutes"], i["choice"]) for i in listed["items"]] == [("2026-01-05", 180, 240, None)]
+    assert listed["pending"] == 1 and listed["choiceRequired"] is False
+    row = _preview(db, organization, e)
+    assert row["unpaidLeaveDays"] == 0 and "1 short day" in row["shortDaysNote"]
+    for choice, unpaid in (("half", 0.5), ("unpaid", 1), ("full", 0)):
+        S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": choice}], "left early")
+        row = _preview(db, organization, e)
+        assert row["unpaidLeaveDays"] == unpaid and row["shortDaysNote"] is None, choice
+    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": "unpaid"}])
+    db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 5)).one().hours = "4"; db.commit()
+    assert _preview(db, organization, e)["unpaidLeaveDays"] == 0 and S.list_short_days(db, organization.id, PS, PE)["items"] == []
+    with pytest.raises(BadRequestException):
+        S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": "quarter"}])
+
+
+def test_short_day_choices_lock_with_the_run_and_can_be_required_before_approval(db, organization):
+    import pytest
+    from fastapi import HTTPException
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import short_days as S
+    _minimum(db, organization, required=True)
+    e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 2)])
+    run = _locked_run(db, organization, e, "Review", (PS, PE), code="SD-1")
+    assert S.list_short_days(db, organization.id, PS, PE)["choiceRequired"] is True
+    assert S.pending_for_run(db, run) == [(e.name, 1)]
+    from app.modules.payroll import service
+    with pytest.raises(HTTPException) as err:
+        service.advance_payroll_run_status(db, run.id, None, organization.id)
+    assert err.value.status_code == 409 and "need a choice before approval" in err.value.detail
+    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": "half"}])
+    assert S.pending_for_run(db, run) == []
+    locked = _locked_run(db, organization, e, "Approved", (date(2026, 2, 1), date(2026, 2, 28)), code="SD-2")
+    _attend(db, organization, e, [(date(2026, 2, 2), 1)])
+    items = S.list_short_days(db, organization.id, date(2026, 2, 1), date(2026, 2, 28))["items"]
+    assert items and items[0]["locked"] is True and locked.id
+    with pytest.raises(BadRequestException):
+        S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-02-02", "choice": "full"}])

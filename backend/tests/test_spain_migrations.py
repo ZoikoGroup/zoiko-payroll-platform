@@ -142,7 +142,7 @@ def test_revision_is_the_single_child_of_the_previous_head_and_the_head():
     assert sorted(children) == sorted([FILENAME, "e4b7c2a9d1f3_tie_certification_runs_to_a_pack.py"])
     script = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
     # e4b7c2a9d1f3 (certification runs tied to a pack) also grows from b5f3e8a1c6d9; merge c8d2f6a4e1b9 joins them.
-    assert list(script.get_heads()) == ["a3d8f1c6e9b4"]   # payslip unpaid half days on AU BAS payment records e7b3c9a5d2f8 on d6a2b9e4f1c3; login identities, on Belgium c2e7a4b9d1f3, on Malaysia b4d7e2a9c6f1, on Poland f3a8c6e1d4b7, on e6b2d8f4a1c3
+    assert list(script.get_heads()) == ["b5e2d7a9c4f1"]   # payslip unpaid half days on AU BAS payment records e7b3c9a5d2f8 on d6a2b9e4f1c3; login identities, on Belgium c2e7a4b9d1f3, on Malaysia b4d7e2a9c6f1, on Poland f3a8c6e1d4b7, on e6b2d8f4a1c3
     assert script.get_revision("e5b8c2a7d9f4").down_revision == "9d4b6e2f7a1c"   # multi-org memberships (M2)
     assert REVISION in script.get_revision("c8d2f6a4e1b9").down_revision
     assert set(script.get_revision(PARENT).down_revision) == {"ad01fc67ce44", "d7a3f1c9e5b2"}

@@ -25,6 +25,17 @@ assert.ok(pol.includes('data-testid="overtime-income-tax"') && pol.includes("rul
 assert.ok(pol.includes('data-testid="overtime-threshold"') && pol.includes("THRESHOLD_CHOICES") && pol.includes('"category_hours"') && pol.includes("onChange({ thresholdSource: c.value })"), "overtime starts after: standard day or each category's hours");
 assert.ok(pol.includes("Also count weekly overtime") && pol.includes("onChange({ weeklyOvertimeEnabled: v })") && pol.includes("never paid twice"), "weekly overtime switch, off by default");
 assert.ok(pol.includes('thresholdSource: thresholdSource === "category_hours" ? "category_hours" : "standard_day"') && pol.includes("weeklyOvertimeEnabled: weeklyOvertimeEnabled === true"), "both settings are saved");
+{
+  const sd = read("../src/modules/payroll/Attendance/ShortDaysReview.jsx");
+  const sum = readFileSync(new URL("../src/modules/payroll/Attendance/Summary/SummaryTab.jsx", import.meta.url), "utf8");
+  const runs = read("../src/modules/payroll/PayRollRuns/RunsTable.jsx") + read("../src/modules/payroll/PayRollRuns/RunDetailPage.jsx");
+  assert.ok(['value: "full"', 'value: "half"', 'value: "unpaid"'].every((c) => sd.includes(c)) && sd.includes("decideShortDays(") && sd.includes("No choice yet (paid as full day)"), "short days: full / half / unpaid per day, none = full day");
+  assert.ok(sd.includes("i.locked") && sd.includes("Reason (optional"), "locked days cannot change; the reason is optional");
+  assert.ok(sum.includes('data-testid="summary-review-short-days"') && att.includes("<ShortDaysReview"), "opened from Summary");
+  assert.ok(runs.includes('data-testid="short-days-note"') && runs.includes("shortDaysNote: e.shortDaysNote"), "the run review warns about short days without a choice");
+  assert.ok(pol.includes('data-testid="short-day-choice-required"') && pol.includes("shortDayChoiceRequired: policy.shortDayChoiceRequired !== true"), "policy switch: a choice required before approval");
+  assert.ok(svc.includes("/api/payroll/attendance/short-days") && svc.includes("/api/payroll/attendance/short-days/decisions"));
+}
 assert.ok(pol.includes("never include overtime") && pol.includes('data-testid="overtime-tax-warning"'), "contributions note and legal warning");
 assert.ok(!att.includes('id: "overtime"') && att.includes("<OvertimeReview") && att.includes("<OvertimeCard") && readFileSync(new URL("../src/modules/payroll/Attendance/Summary/SummaryTab.jsx", import.meta.url), "utf8").includes('data-testid="summary-review-overtime"'), "review opens from the Bulk card and from Summary, not from a tab");
 assert.ok(att.includes('data-testid="records-overtime"') && att.includes('"Overtime Hours": overtime'), "Records shows and exports overtime");

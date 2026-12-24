@@ -595,6 +595,7 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
 
     db.commit()
     db.info.pop("_overtime_ctx", None)      # overtime policy facts cached on this session are stale now
+    db.info.pop("_short_day_policy", None)  # and the category minimums the short days review reads
     db.refresh(policy)
     log_activity(db, organization_id, f"Payroll policy '{policy.name}' updated.", ActivityStatus.SUCCESS)
     policy.policy_locks = locks
@@ -641,7 +642,7 @@ def set_integration_enabled(
 _POLICY_CURATED_FIELDS = (
     "name", "description", "status", "effective_date", "calculation_mode",
     "basic_pct", "hra_pct", "bank_export_format", "attendance_required",
-    "ctc_includes_employer_contributions", "pf_on_full_basic", "standard_day_minutes",
+    "ctc_includes_employer_contributions", "pf_on_full_basic", "standard_day_minutes", "short_day_choice_required",
 )
 
 

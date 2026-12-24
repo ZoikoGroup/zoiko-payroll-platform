@@ -4182,3 +4182,13 @@ export const getOvertime = async (startDate, endDate) => {
 export const decideOvertime = async (decisions, note) => {
   return await api.post("/api/payroll/overtime/decisions", { decisions, ...(note ? { note } : {}) });
 };
+
+// Short days review (attendance phase 3): days worked below the category minimum hours, with the choice for each.
+export const getShortDays = async (startDate, endDate) => {
+  return await api.get("/api/payroll/attendance/short-days", { params: { startDate, endDate } });
+};
+
+// decisions: [{ employeeId, date: "YYYY-MM-DD", choice: "full"|"half"|"unpaid"|null }]; reason is optional.
+export const decideShortDays = async (decisions, reason) => {
+  return await api.post("/api/payroll/attendance/short-days/decisions", { decisions, ...(reason ? { reason } : {}) });
+};

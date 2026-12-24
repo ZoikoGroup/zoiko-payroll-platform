@@ -28,7 +28,7 @@ function saveBlob(content, type, name) {
 }
 
 // employees: active employees of the country chosen at the top of the page. saveRecord(record) resolves true once saved.
-export default function SummaryTab({ range, employees, country, countryLabel, countrySuffix, manualOn, refreshKey, saveRecord, addToast, onReviewOvertime, onOpenBulk }) {
+export default function SummaryTab({ range, employees, country, countryLabel, countrySuffix, manualOn, refreshKey, saveRecord, addToast, onReviewOvertime, onReviewShortDays, onOpenBulk }) {
   const [chosenIds, setChosenIds] = useState([]);
   const [picking, setPicking] = useState(false);
   const [department, setDepartment] = useState("");
@@ -122,6 +122,7 @@ export default function SummaryTab({ range, employees, country, countryLabel, co
           {filtered && <button type="button" onClick={clearFilters} className="text-[12px] font-semibold text-foreground-muted underline">Clear filters</button>}
           <span className="ml-auto flex flex-wrap items-center gap-2">
             <button type="button" data-testid="summary-review-overtime" onClick={() => onReviewOvertime(range.end)} className="text-[12px] font-semibold text-primary">Review overtime</button>
+            {onReviewShortDays && <button type="button" data-testid="summary-review-short-days" onClick={() => onReviewShortDays(range.end)} className="text-[12px] font-semibold text-primary">Review short days</button>}
             {["Excel", "CSV", "PDF"].map((kind) => <button key={kind} type="button" onClick={() => exportAs(kind)} disabled={Boolean(exporting || notice) || !grid?.total} className={button}><Download size={13} />{exporting === kind ? "Preparing…" : kind}</button>)}
           </span>
         </div>

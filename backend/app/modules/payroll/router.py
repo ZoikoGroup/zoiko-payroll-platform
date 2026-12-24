@@ -108,7 +108,7 @@ from app.modules.payroll.schemas import (
     GermanyElstamChangeListBatchResponse, GermanyElstamImportRequest, GermanyElstamImportAttemptResponse,
     GermanyElsterCertificateConfigSet, GermanyElsterTransmissionCreate,
     GermanyElsterCertificateConfigResponse, GermanyElsterTransmissionResponse,
-    AttendanceRecordCreate, BulkAttendanceRequest, AttendancePreviewRequest, AttendanceConflictRequest, OvertimeDecisionRequest, AttendanceRecordResponse,
+    AttendanceRecordCreate, BulkAttendanceRequest, AttendancePreviewRequest, AttendanceConflictRequest, OvertimeDecisionRequest, ShortDayDecisionRequest, AttendanceRecordResponse,
     AttendancePageResponse, EmployeeAttendanceSummaryPageResponse,
     AttendanceSummaryResponse, BulkAttendanceResponse,
     LeaveAllocationCreate, BulkLeaveRequest, LeaveAllocationResponse,
@@ -3176,6 +3176,39 @@ def decide_overtime(
     return overtime_service.decide_overtime(
         db, current_user.organization_id, getattr(current_user, "id", None),
         [d.model_dump(mode="json") for d in data.decisions], data.note)
+
+
+@payroll_router.get(
+    "/attendance/short-days",
+    summary="Days worked below the category minimum hours in a date range, with the choice made for each (read-only)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def list_short_days(
+    startDate: date = Query(...),
+    endDate: date = Query(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if endDate < startDate:
+        raise BadRequestException("endDate must not be before startDate")
+    from app.modules.payroll import short_days
+    return short_days.list_short_days(db, current_user.organization_id, startDate, endDate)
+
+
+@payroll_router.post(
+    "/attendance/short-days/decisions",
+    summary="Choose full day, half day or unpaid leave for short days (bulk)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def decide_short_days(
+    data: ShortDayDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import short_days
+    return short_days.decide_short_days(
+        db, current_user.organization_id, getattr(current_user, "id", None),
+        [d.model_dump(mode="json") for d in data.decisions], data.reason)
 
 
 @payroll_router.post(

@@ -128,6 +128,10 @@ class PayrollPolicy(Base):
     # unchanged): EPF = 12% of Basic up to the statutory ₹15,000 ceiling.
     # True: EPF = 12% of the full Basic, employee and employer share alike.
     pf_on_full_basic = Column(Boolean, default=False, server_default="false", nullable=False)
+    # Short days review (attendance phase 3, migration b5e2d7a9c4f1). False (default): a short day
+    # nobody has decided is paid as a full day and only warned about. True: Approve waits until
+    # every short day in the run has a choice.
+    short_day_choice_required = Column(Boolean, default=False, server_default="false", nullable=False)
 
     # Enterprise onboarding status — see app/modules/payroll/enterprise/.
     # Independent of `calculation_mode`: calculation_mode only flips to
@@ -312,6 +316,25 @@ class PolicyIntegration(Base):
     __table_args__ = (
         UniqueConstraint("policy_id", "category", "provider_key", name="uq_policy_integration"),
     )
+
+# ── Short days review (attendance phase 3) ────────────────────────────────
+
+class PayrollShortDayDecision(Base):
+    """The admin's choice for one short day: a present day with fewer hours worked than the employee's category minimum.
+    choice: "full" (pay the day), "half" (half a day unpaid) or "unpaid" (the whole day unpaid). No row = not decided yet
+    (paid as a full day). A choice counts only while the day is still short: raising the hours clears it."""
+    __tablename__ = "payroll_short_day_decisions"
+    __table_args__ = (UniqueConstraint("organization_id", "employee_id", "work_date", name="uq_payroll_short_day_decision"),)
+
+    id              = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    employee_id     = Column(Integer, ForeignKey("payroll_employees.id"), nullable=False, index=True)
+    work_date       = Column(Date, nullable=False)
+    choice          = Column(String(10), nullable=False)       # "full" | "half" | "unpaid"
+    reason          = Column(String(500), nullable=True)
+    decided_by_id   = Column(Integer, nullable=True)
+    decided_at      = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
 
 # ── Overtime approvals ────────────────────────────────────────────────────
 

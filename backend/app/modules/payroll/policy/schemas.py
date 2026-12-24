@@ -148,6 +148,8 @@ class PayrollPolicyResponse(BaseModel):
     ctc_includes_employer_contributions: bool = Field(False, alias="ctcIncludesEmployerContributions")
     # India: PF on the full Basic instead of Basic capped at ₹15,000? (default false)
     pf_on_full_basic: bool = Field(False, alias="pfOnFullBasic")
+    # Short days review: must every short day have a choice before Approve? (default false)
+    short_day_choice_required: bool = Field(False, alias="shortDayChoiceRequired")
     enterprise_status: str = Field("not_configured", alias="enterpriseStatus")
     enterprise_activated_at: Optional[datetime] = Field(None, alias="enterpriseActivatedAt")
     configured_at: Optional[datetime] = Field(None, alias="configuredAt")
@@ -230,6 +232,7 @@ class PayrollPolicyUpdate(BaseModel):
     ctc_includes_employer_contributions: Optional[bool] = Field(None, alias="ctcIncludesEmployerContributions")
     # India PF wage base: true = 12% of full Basic; false (default) = Basic capped at ₹15,000.
     pf_on_full_basic: Optional[bool] = Field(None, alias="pfOnFullBasic")
+    short_day_choice_required: Optional[bool] = Field(None, alias="shortDayChoiceRequired")
     employee_categories: Optional[List[EmployeeCategoryBase]] = Field(None, alias="employeeCategories")
     overtime_rule: Optional[OvertimeRuleUpdate] = Field(None, alias="overtimeRule")
     allowance_components: Optional[List[AllowanceComponentBase]] = Field(None, alias="allowanceComponents")
@@ -244,6 +247,8 @@ class PayrollPolicyUpdate(BaseModel):
             raise ValueError("ctcIncludesEmployerContributions must be true or false.")
         if "pf_on_full_basic" in self.model_fields_set and self.pf_on_full_basic is None:
             raise ValueError("pfOnFullBasic must be true or false.")
+        if "short_day_choice_required" in self.model_fields_set and self.short_day_choice_required is None:
+            raise ValueError("shortDayChoiceRequired must be true or false.")
         if self.attendance_weekly_off_days is not None:
             days = self.attendance_weekly_off_days
             if any(d < 0 or d > 6 for d in days) or len(set(days)) != len(days):

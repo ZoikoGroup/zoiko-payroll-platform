@@ -19,7 +19,7 @@ Python field names.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Optional, List, Dict, Annotated, ClassVar, Union
+from typing import Any, Optional, List, Dict, Annotated, ClassVar, Union, Literal
 from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, BeforeValidator, field_validator, model_validator
 from app.modules.payroll.models import PayrollStatus, PayslipStatus, ActivityStatus
@@ -6355,4 +6355,19 @@ class OvertimeDecision(BaseModel):
 class OvertimeDecisionRequest(BaseModel):
     decisions: List[OvertimeDecision] = Field(..., min_length=1, max_length=2000)
     note: Optional[str] = Field(None, max_length=500)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class ShortDayDecision(BaseModel):
+    """Short days review: the choice for one day worked below the category minimum hours. choice null clears it."""
+    employeeId: int
+    date: date
+    choice: Optional[Literal["full", "half", "unpaid"]] = None
+    reason: Optional[str] = Field(None, max_length=500)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class ShortDayDecisionRequest(BaseModel):
+    decisions: List[ShortDayDecision] = Field(..., min_length=1, max_length=2000)
+    reason: Optional[str] = Field(None, max_length=500)
     model_config = ConfigDict(populate_by_name=True)

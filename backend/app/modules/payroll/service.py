@@ -27273,7 +27273,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             unpaid_leave_days = (
                 _count_unpaid_leave_days(
                     db, organization_id, emp.id, period_start, period_end,
-                    records=attendance_by_employee.get(emp.id, []),
+                    records=attendance_by_employee.get(emp.id, []), employee=emp,
                 )
                 if period_start and period_end else 0
             )
@@ -27330,6 +27330,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             if is_active and period_start and period_end:
                 from app.modules.payroll.overtime_service import overtime_unpaid_note as _overtime_unpaid_note
                 _ot_note = _overtime_unpaid_note(db, organization_id, emp, emp_country, emp_rate_map, period_start, period_end, _ot_facts)
+            # Short days review (attendance phase 3): days below the category minimum that have no choice yet are paid in full; say so.
+            _short_note = None
+            if is_active and period_start and period_end:
+                from app.modules.payroll import short_days as _short_days
+                _short_note = _short_days.run_note(*_short_days.pending_count(
+                    db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end))
 
             work_state = getattr(emp, "work_state", None)
             # Phase 7 fix (Germany) + Canada filing-status caching (main) both
@@ -27822,6 +27828,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "warnings": [w for attr in ("ie_warnings", "it_warnings", "ch_warnings", "nz_warnings", "calculation_warnings")
                              for w in (getattr(calc, attr, None) or [])],
                 "overtimeNote": _ot_note,
+                "shortDaysNote": _short_note,
                 # Components skipped and set to 0 (EMPLOYER_ONLY / OPTIONAL / CHECK), each with its reason.
                 "skippedComponents": list(getattr(calc, "skipped_components", None) or []),
                 # Japan TEST mode: set only when this result came from the synthetic JP-TEST-SYNTHETIC pack (test organizations).
@@ -28551,7 +28558,7 @@ def _scale_allowance_components_to_period(components: list, frequency: Optional[
 
 
 def _count_unpaid_leave_days(db: Session, organization_id: int, employee_id: int,
-                             period_start, period_end, records: List["PayrollAttendanceRecord"] = None) -> int:
+                             period_start, period_end, records: List["PayrollAttendanceRecord"] = None, employee=None) -> int:
     """Count unpaid leave days for this employee within the pay period.
 
     Uses the Fixed 30-Day Payroll Model:
@@ -28589,6 +28596,11 @@ def _count_unpaid_leave_days(db: Session, organization_id: int, employee_id: int
     for r in records:
         if r.status == "absent" or (r.status == "leave" and r.leave_type in ("unpaid", None)):
             halves += 1 if getattr(r, "is_half_day", False) else 2
+    if employee is not None:
+        # Short days review (attendance phase 3): the admin's choice on a day worked below the category minimum hours -
+        # half a day or a whole day unpaid. No choice (or "full") deducts nothing.
+        from app.modules.payroll.short_days import unpaid_halves
+        halves += unpaid_halves(db, organization_id, employee, records, period_start, period_end)
     return _unpaid_days_number(halves)
 
 
@@ -33810,7 +33822,7 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
 
     # Fixed 30-Day: count unpaid leave days only (no weekday/holiday logic)
     unpaid_leave_days = _count_unpaid_leave_days(
-        db, run.organization_id, employee.id, run.period_start, run.period_end, records=attendance_records
+        db, run.organization_id, employee.id, run.period_start, run.period_end, records=attendance_records, employee=employee,
     )
 
     # Full period salary split — no proration in the 30-day model
@@ -41587,6 +41599,22 @@ def advance_payroll_run_status(
                 detail=f"{len(failed)} payslip(s) in this run failed and must be fixed before approval - {listed}. "
                        "Fix the cause, then Recalculate those employees in the run.",
             )
+        # Short days review (attendance phase 3): with the policy switch on, every short day needs a choice first.
+        from app.modules.payroll.policy.service import get_active_policy as _active_policy
+        try:
+            _require_short = bool(getattr(_active_policy(db, run.organization_id), "short_day_choice_required", False))
+        except Exception:  # noqa: BLE001 - no policy: nothing to require
+            _require_short = False
+        if _require_short:
+            from app.modules.payroll.short_days import pending_for_run
+            waiting = pending_for_run(db, run)
+            if waiting:
+                listed = "; ".join(f"{name}: {n}" for name, n in waiting[:10])
+                raise HTTPException(
+                    http_status.HTTP_409_CONFLICT,
+                    detail=f"{sum(n for _, n in waiting)} short day(s) below the category minimum hours need a choice before approval - {listed}. "
+                           "Choose full day, half day or unpaid leave in Attendance > Review short days, then Recalculate the run.",
+                )
     # Approval history (Payslips › Review & Approval): written in the same
     # transaction as the change, so a status and its event never diverge.
     db.add(PayrollRunStatusEvent(

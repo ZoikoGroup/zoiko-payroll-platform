@@ -15,6 +15,7 @@ import EmployeeMultiSelect from "./EmployeeMultiSelect";
 import UploadSheet from "./UploadSheet";
 import OvertimeCard from "./OvertimeCard";
 import OvertimeReview from "./OvertimeReview";
+import ShortDaysReview from "./ShortDaysReview";
 import BulkPreview, { BulkTotals } from "./BulkPreview";
 import SummaryTab from "./Summary/SummaryTab";
 import { overtimeCardView, overtimeOverride, previewInBatches, waitingMinutes } from "./attendancePreview";
@@ -227,6 +228,8 @@ export default function AttendancePage() {
   const [overtimeReviewMonth, setOvertimeReviewMonth] = useState(null); // "YYYY-MM" while the review list is open
   const [overtimeTick, setOvertimeTick] = useState(0); // decisions may have changed what Records shows
   const closeOvertimeReview = useCallback(() => { setOvertimeReviewMonth(null); setOvertimeTick((n) => n + 1); }, []);
+  const [shortDaysMonth, setShortDaysMonth] = useState(null);   // "YYYY-MM" while the short days review is open
+  const closeShortDays = useCallback(() => { setShortDaysMonth(null); setOvertimeTick((n) => n + 1); }, []);
   const [excludeWeekends, setExcludeWeekends] = useState(true);
   const [excludeHolidays, setExcludeHolidays] = useState(true);
 
@@ -1065,6 +1068,7 @@ export default function AttendancePage() {
     <div className="bg-background min-h-screen p-6 lg:p-8 space-y-6">
       <OverwriteDialog state={overwritePrompt} />
       {overtimeReviewMonth && <OvertimeReview addToast={addToast} startMonth={overtimeReviewMonth} onClose={closeOvertimeReview} />}
+      {shortDaysMonth && <ShortDaysReview addToast={addToast} startMonth={shortDaysMonth} onClose={closeShortDays} />}
       {recalcNotice && (
         <div role="status" className="rounded-[12px] bg-warning/10 border border-warning/30 px-4 py-3 text-[13px] text-foreground flex items-center justify-between gap-3">
           <span>{recalcNotice}</span>
@@ -1641,7 +1645,8 @@ export default function AttendancePage() {
           <PeriodSelector testId="summary-period-selector" maxDate={todayStr()} range={periodRange} onChange={applyPeriod} summary={null} />
           <SummaryTab range={periodRange} employees={visibleRecords} country={countryParam} countryLabel={scope.label} countrySuffix={countrySuffix} manualOn={sourceFlags.manual}
             refreshKey={`${recordedScrollKey}|${overtimeTick}`} saveRecord={saveSummaryDay} addToast={addToast}
-            onReviewOvertime={(day) => setOvertimeReviewMonth(day.slice(0, 7))} onOpenBulk={() => setActiveTab("bulk")} />
+            onReviewOvertime={(day) => setOvertimeReviewMonth(day.slice(0, 7))} onReviewShortDays={(day) => setShortDaysMonth(day.slice(0, 7))}
+            onOpenBulk={() => setActiveTab("bulk")} />
         </div>
       )}
     </div>
