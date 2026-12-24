@@ -172,6 +172,7 @@ function toRowObject(rawRow, importCountry, mapping) {
   row.email = String(row.email ?? "").trim().toLowerCase();
   row.phone = String(row.phone ?? "").trim();
   row.dateOfJoining = normalizeDateValue(row.dateOfJoining, importCountry);
+  row.dateOfBirth = normalizeDateValue(row.dateOfBirth, importCountry);
   // Department is free text — the uploaded value is used as-is (no whitelist).
   row.department = row.department || DEPARTMENTS[0];
   // "FT" / "Permanent" -> Full-time, "Resigned" -> Inactive, ... (employeeImportValues.js)
@@ -227,6 +228,17 @@ function isRowCountryNotEntitled(row, entitlement) {
   );
 }
 
+// Date of birth is optional; a value given must be a real date, in the past, for someone aged 14 to 100.
+function dateOfBirthError(value) {
+  if (!value) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return `Date of birth "${value}" was not understood — e.g. 1990-05-20 or 20/05/1990`;
+  const today = new Date().toISOString().slice(0, 10);
+  if (value >= today) return `Date of birth ${value} is not in the past`;
+  const age = Number(today.slice(0, 4)) - Number(value.slice(0, 4)) - (today.slice(5) < value.slice(5) ? 1 : 0);
+  if (age < 14 || age > 100) return `Date of birth ${value} gives an age of ${age} — check the year (14 to 100 is accepted)`;
+  return null;
+}
+
 function validateRow(row, entitlement, importCountry) {
   const errors = [];
   if (importCountry && row.countryCode && row.countryCode !== importCountry) {
@@ -254,6 +266,8 @@ function validateRow(row, entitlement, importCountry) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(row.dateOfJoining || "")) {
     errors.push(row.dateOfJoining ? `Date of joining "${row.dateOfJoining}" was not understood — e.g. 2026-01-15 or 15/01/2026` : "Date of joining is missing or invalid");
   }
+  const dobProblem = dateOfBirthError(row.dateOfBirth);
+  if (dobProblem) errors.push(dobProblem);
   if (typeof row.ctc !== "number" || !(row.ctc > 0)) {
     errors.push(row.ctc === "" ? "CTC must be a positive number" : `CTC "${row.ctc}" is not a number — e.g. 1200000, 12,00,000 or 12 lakh`);
   }

@@ -231,6 +231,7 @@ export default function EmployeeListPage() {
         "Employment Type": emp.employmentType || "",
         "Status": emp.status || "",
         "Date of Joining (YYYY-MM-DD)": emp.dateOfJoining || "",
+        "Date of Birth (YYYY-MM-DD)": emp.dateOfBirth || "",
         "CTC": emp.ctc || "",
         "Bank Name": emp.bankName || "",
         "Bank Account Number": emp.bankAccountNumber || "",
@@ -242,6 +243,9 @@ export default function EmployeeListPage() {
         "UAN": emp.uan || "",
       };
       for (const spec of specs) {
+        // Date of birth is the employee's own column ("Date of Birth" above); HK / ZA declare it as a statutory column
+        // too, so it is not written twice (a re-import would fill it from two columns).
+        if (spec.key === "date_of_birth") continue;
         row[complianceColumnHeader(spec)] = (emp.complianceFields || {})[spec.key] || "";
       }
       return row;

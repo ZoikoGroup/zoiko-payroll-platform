@@ -373,7 +373,7 @@ def qualifying_earnings(pay, limits: dict) -> Decimal:
 
 def fps_sections(run, rows: list, employer_ids: dict, tax_year: str, tax_month: Optional[int], frequency: Optional[str]) -> dict:
     """The FPS page (specimen page 7): employer header and one line per employee. `rows` are dicts already worked out by the
-    caller: nino (masked), name, payThisPeriod, taxablePayYtd, taxYtd, niEmployee, niEmployer, studentLoan, leavingDate.
+    caller: nino (masked), name, dateOfBirth, payThisPeriod, taxablePayYtd, taxYtd, niEmployee, niEmployer, studentLoan, leavingDate.
     Zoiko produces the figures; it does not send the FPS to HMRC."""
     from app.modules.payroll.service import employer_reference_value
     money = lambda key, label: [key, label, "currency"]
@@ -391,7 +391,8 @@ def fps_sections(run, rows: list, employer_ids: dict, tax_year: str, tax_month: 
         ],
         "formSections": [{
             "key": "employees", "title": "Employee payment details", "kind": "table",
-            "columns": [["nino", "NI no.", "text"], ["name", "Name", "text"], money("payThisPeriod", "Pay this period"),
+            "columns": [["nino", "NI no.", "text"], ["name", "Name", "text"], ["dateOfBirth", "Date of birth", "date"],
+                        money("payThisPeriod", "Pay this period"),
                         money("taxablePayYtd", "Taxable pay YTD"), money("taxYtd", "Tax YTD"), money("niEmployee", "Employee NIC"),
                         money("niEmployer", "Employer NIC"), money("studentLoan", "Student loan"), ["leavingDate", "Leaving date", "date"]],
             "rows": rows,

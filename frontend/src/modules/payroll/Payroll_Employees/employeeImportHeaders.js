@@ -73,6 +73,11 @@ export const FIELD_ALIASES = {
     "Status", "Employee Status", "Emp Status", "Employment Status",
     "Current Status", "Active Status", "Working Status", "Employee Active Status", "Active/Inactive",
   ],
+  // Date of birth (2026-12-24): optional, but several countries need it for age bands and age-based relief.
+  dateOfBirth: [
+    "Date of Birth (YYYY-MM-DD)", "Date of Birth", "DOB", "D.O.B.", "Birth Date", "Birthdate", "Date Of Birth",
+    "Birth Day", "Birthday", "Born On", "Born", "Dt of Birth", "Date of Brith",
+  ],
   dateOfJoining: [
     "Date of Joining (YYYY-MM-DD)", "Date of Joining", "Joining Date", "DOJ", "Start Date", "Hire Date",
     "Date Joined", "Joined On",
@@ -241,7 +246,7 @@ export function isIgnoredHeading(header) {
 // Names shown in the column-matching step.
 export const FIELD_LABELS = {
   name: "Employee Name", email: "Email", phone: "Phone", department: "Department", designation: "Designation",
-  employmentType: "Employment Type", status: "Status", dateOfJoining: "Date of Joining", ctc: "CTC (annual)",
+  employmentType: "Employment Type", status: "Status", dateOfJoining: "Date of Joining", dateOfBirth: "Date of Birth", ctc: "CTC (annual)",
   bankName: "Bank Name", bankAccountNumber: "Bank Account Number", accountHolderName: "Account Holder Name",
   bankBranch: "Bank Branch", countryCode: "Country",
   ifscCode: "IFSC Code", panNumber: "PAN Number", uan: "UAN", employeeCode: "Employee ID",

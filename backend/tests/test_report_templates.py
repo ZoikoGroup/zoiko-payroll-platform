@@ -4067,6 +4067,8 @@ def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
     templates = {t: _seed_uk_template(db, t, creator, approver) for t in ("FPS", "UK_PENSION_AE")}
     a = _uk_employee(db, organization.id, "UKSP2", "Oliver Smith", pay_frequency="Monthly")
     b = _uk_employee(db, organization.id, "UKSP3", "Amelia Jones", pay_frequency="Monthly")
+    a.date_of_birth = date(1988, 4, 9)
+    db.commit()
     _uk_payslip(db, organization.id, a, date(2026, 7, 31))
     run, _ = _uk_payslip(db, organization.id, a, date(2026, 8, 31), employee_pension=124, employer_pension=74.4)
     from app.modules.payroll.models import PayslipItem
@@ -4081,6 +4083,8 @@ def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
     assert rows["Oliver Smith"]["nino"] != "QQ123456C" and rows["Oliver Smith"]["nino"].endswith("6C")
     assert (rows["Oliver Smith"]["taxablePayYtd"], rows["Oliver Smith"]["taxYtd"]) == (6000.0, 800.0)
     assert rows["Oliver Smith"]["studentLoan"] == 20.0 and rows["Oliver Smith"]["niEmployer"] == 280.0
+    # Date of birth (2026-12-24): the FPS carries it; blank when it isn't recorded.
+    assert rows["Oliver Smith"]["dateOfBirth"] == "1988-04-09" and rows["Amelia Jones"]["dateOfBirth"] is None
     details = {d["key"]: d["value"] for d in fps.rendered_data["formDetails"]}
     assert details["payeReference"] == "123/AB45678" and details["taxMonth"] == "Month 5" and details["employees"] == 2
 

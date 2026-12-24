@@ -76,6 +76,7 @@ def stp_pay_event(event_rows: list, year_rows: list, liabilities: dict, employee
             payee_ids.append(item.employee_id)
 
     payees, totals = [], {"grossYtd": 0.0, "paygYtd": 0.0, "superYtd": 0.0, "qeYtd": 0.0}
+    no_dob = []
     qe_complete = True
     for employee_id in payee_ids:
         items = [i for i, _r, _w in year_rows if i.employee_id == employee_id]
@@ -104,10 +105,19 @@ def stp_pay_event(event_rows: list, year_rows: list, liabilities: dict, employee
         totals["grossYtd"] += gross
         totals["paygYtd"] += payg
         totals["superYtd"] += super_ytd
+        dob = getattr(employee, "date_of_birth", None)
+        if not dob:
+            no_dob.append(name)
         payees.append({"employeeId": employee_id, "payee": name, "tfn": tfn_masked(tfn),
+                       "dateOfBirth": dob.isoformat() if dob else NOT_RECORDED,
                        "incomeType": "Salary and wages", "grossYtd": gross, "paygYtd": payg,
                        "superYtd": super_ytd, "qeYtd": qe})
 
+    if no_dob:
+        warnings.append({"level": "WARNING", "code": "DOB_MISSING",
+                         "message": f"No date of birth for {', '.join(no_dob)}, so it is shown as "
+                                    f"{NOT_RECORDED.lower()}. STP reports carry each payee's date of birth: add it "
+                                    "under Employees → edit employee → Date of birth, or the Employees import."})
     totals = {k: _money(v) for k, v in totals.items()}
     if not qe_complete:
         totals["qeYtd"] = NOT_RECORDED
@@ -133,12 +143,12 @@ def stp_pay_event(event_rows: list, year_rows: list, liabilities: dict, employee
                                                       "when you lodge it."},
     ]
     rows = [dict(p) for p in payees]
-    rows.append({"payee": "Total", "tfn": None, "incomeType": None, **totals, "total_row": True})
+    rows.append({"payee": "Total", "tfn": None, "dateOfBirth": None, "incomeType": None, **totals, "total_row": True})
     sections = [
         {"key": "payees", "title": f"Payee amounts (year to date, after {pay_events} pay event"
                                    f"{'' if pay_events == 1 else 's'})", "kind": "table",
-         "columns": [["payee", "Payee", "text"], ["tfn", "TFN", "text"], ["incomeType", "Income type", "text"],
-                     ["grossYtd", "Gross YTD", "currency"], ["paygYtd", "PAYG YTD", "currency"],
+         "columns": [["payee", "Payee", "text"], ["tfn", "TFN", "text"], ["dateOfBirth", "Date of birth", "text"],
+                     ["incomeType", "Income type", "text"], ["grossYtd", "Gross YTD", "currency"], ["paygYtd", "PAYG YTD", "currency"],
                      ["superYtd", "Super liability YTD", "currency"], ["qeYtd", "Qualifying earnings YTD", "currency"]],
          "rows": rows,
          "note": "From 1 July 2026 every pay event carries year-to-date qualifying earnings and super liability, which "
@@ -563,7 +573,7 @@ def stp_update_sections(payees: list, previous: dict, version: int, as_at: date,
     rows, changed = [], 0
     for p in payees:
         before = previous.get(p["employeeId"])
-        row = {"payee": p["payee"], "tfn": p["tfn"]}
+        row = {"payee": p["payee"], "tfn": p["tfn"], "dateOfBirth": p.get("dateOfBirth")}
         differs = before is None
         for key, _label in _YTD_KEYS:
             old = before.get(key) if before else None
@@ -580,7 +590,7 @@ def stp_update_sections(payees: list, previous: dict, version: int, as_at: date,
         warnings.append({"level": "INFO", "code": "STP_UPDATE_NO_CHANGE",
                          "message": "Every payee's year-to-date figures match the last STP report, so an Update Event "
                                     "is not needed unless you are correcting something else."})
-    columns = [["payee", "Payee", "text"], ["tfn", "TFN", "text"]]
+    columns = [["payee", "Payee", "text"], ["tfn", "TFN", "text"], ["dateOfBirth", "Date of birth", "text"]]
     for key, label in _YTD_KEYS:
         columns += [[f"{key}Before", f"{label} (last sent)", "currency"], [key, f"{label} (now)", "currency"]]
     columns.append(["result", "Result", "text"])
@@ -619,7 +629,8 @@ def finalisation_sections(payees: list, totals: dict, income_year: str, signator
         warnings.append({"level": "INFO", "code": "YEAR_NOT_ENDED",
                          "message": f"The {income_year} financial year ends on {end.isoformat()}. Finalise after its "
                                     "last pay event; generating now gives the figures so far."})
-    rows = [{**{k: p[k] for k in ("payee", "tfn", "incomeType", "grossYtd", "paygYtd", "superYtd")}, "final": "Yes"}
+    rows = [{**{k: p.get(k) for k in ("payee", "tfn", "dateOfBirth", "incomeType", "grossYtd", "paygYtd", "superYtd")},
+             "final": "Yes"}
             for p in payees]
     rows.append({"payee": "Total", "grossYtd": totals["grossYtd"], "paygYtd": totals["paygYtd"],
                  "superYtd": totals["superYtd"], "total_row": True})
@@ -637,6 +648,7 @@ def finalisation_sections(payees: list, totals: dict, income_year: str, signator
         ],
         "formSections": [{"key": "payees", "title": "Final year-to-date figures", "kind": "table",
                           "columns": [["payee", "Payee", "text"], ["tfn", "TFN", "text"],
+                                      ["dateOfBirth", "Date of birth", "text"],
                                       ["incomeType", "Income type", "text"], ["grossYtd", "Gross", "currency"],
                                       ["paygYtd", "PAYG withheld", "currency"],
                                       ["superYtd", "Super liability", "currency"], ["final", "Final", "text"]],

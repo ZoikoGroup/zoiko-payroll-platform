@@ -15168,6 +15168,7 @@ def _uk_run_form_sections(db: Session, organization_id: int, template, run, item
             acc = ytd.get(item.employee_id) or {"pay": Decimal(str(_income_tax_pay(item))), "tax": Decimal(str(item.tds or 0))}
             rows.append({
                 "employeeId": item.employee_id, "nino": nino(e), "name": e.name if e else f"Employee #{item.employee_id}",
+                "dateOfBirth": e.date_of_birth.isoformat() if e and getattr(e, "date_of_birth", None) else None,
                 "payThisPeriod": float(item.gross_pay or 0), "taxablePayYtd": uk_reports._round(acc["pay"]),
                 "taxYtd": uk_reports._round(acc["tax"]), "niEmployee": float(getattr(item, "ni_employee", 0) or 0),
                 "niEmployer": float(getattr(item, "employer_ni", 0) or 0),

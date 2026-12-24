@@ -254,11 +254,22 @@ def test_au_stp_pay_event_reports_year_to_date_qualifying_earnings_and_masked_tf
     # The v1.0 template's own fields still fill in (this pay event's figures).
     assert data["employer"]["gross_pay"] == 3500.0 and data["employer"]["sg_amount"] == 420.0
     assert any(w["code"] == "BMS_ID_MISSING" for w in data["validation"])
+    # Date of birth (2026-12-24): carried for each payee; none recorded -> "Not recorded" plus a warning with the fix.
+    payee_row = data["formSections"][0]["rows"][0]
+    assert payee_row["dateOfBirth"] == "Not recorded"
+    assert any(c[0] == "dateOfBirth" for c in data["formSections"][0]["columns"])
+    assert any(w["code"] == "DOB_MISSING" and "Olivia Thompson" in w["message"] for w in data["validation"])
 
     # Regenerating the same run supersedes the first report.
     again = service.generate_au_stp_pay_event(db, organization.id, template.id, run.id, actor_id=creator.id)
     db.refresh(report)
     assert report.status == "Superseded" and again.status == "Generated"
+
+    employee.date_of_birth = date(1991, 3, 14)
+    db.commit()
+    third = service.generate_au_stp_pay_event(db, organization.id, template.id, run.id, actor_id=creator.id)
+    assert third.rendered_data["formSections"][0]["rows"][0]["dateOfBirth"] == "1991-03-14"
+    assert not any(w["code"] == "DOB_MISSING" for w in third.rendered_data["validation"])
 
 
 def test_au_stp_pay_event_refuses_an_unfinalized_run_or_a_missing_abn(db, organization):

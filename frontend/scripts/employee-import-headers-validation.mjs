@@ -533,6 +533,13 @@ check("import page reads hidden rows and offers 'Include hidden rows'",
   }
 }
 
+// Date of birth (2026-12-24): optional column, read like the joining date, checked for a sensible age.
+check("date of birth headings map to dateOfBirth",
+  ["Date of Birth (YYYY-MM-DD)", "DOB", "D.O.B.", "Birth Date", "Date_of_Birth"].every((x) => field(x) === "dateOfBirth"));
+check("date of birth is optional", !h.REQUIRED_FIELDS.includes("dateOfBirth"));
+check("import modal normalises and checks the date of birth",
+  modal.includes("normalizeDateValue(row.dateOfBirth, importCountry)") && modal.includes("dateOfBirthError(row.dateOfBirth)"));
+
 if (failures.length) {
   console.error(`employee-import-headers validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);
