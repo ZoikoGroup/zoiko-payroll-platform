@@ -59,7 +59,7 @@ def test_demo_payslip_pdf_is_watermarked_on_every_page_shows_s11_and_no_niss(db,
             flat = rotated.replace(" ", "")                                   # the diagonal watermark, every page
             assert flat.startswith("DEMO") and flat.endswith("NOTFORPAYROLL")
         body = "\n".join(text for text, _ in pages)
-        assert "BE-PAYSLIP-1" in body and "Net pay" in body and "Employee ONSS" in body
+        assert "BE-PAYSLIP-1" in body and "NET PAY" in body and "Employee ONSS" in body
         assert not re.search(r"\d{2}\.?\d{2}\.?\d{2}-?\d{3}\.?\d{2}", body.replace(" ", ""))   # no NISS shape
 
 
@@ -135,16 +135,17 @@ def test_download_routes_serve_the_belgian_pdf(db, demo_month, monkeypatch):
 
     t, out = demo_month
     calls = []
-    real = bpdf.be_payslip_pdf_bytes
-    monkeypatch.setattr(bpdf, "be_payslip_pdf_bytes", lambda *a, **k: calls.append(a) or real(*a, **k))
+    real = bpdf.draw_be_details_page                                             # Bug 24: the Belgian page 2
+    monkeypatch.setattr(bpdf, "draw_be_details_page", lambda *a, **k: calls.append(a) or real(*a, **k))
     for payslip_id in out["payslips"]:
         service.generate_payslip_pdf_bytes(db, payslip_id, t.org.id)            # single download / ZIP / e-mail
     assert len(calls) == len(out["payslips"])
 
 
 def test_the_pdf_uses_the_standard_layout_and_the_deductions_add_up(db, demo_month):
-    """Bug 12 (2026-12-16): Earnings + Gross pay, only the deducted lines (ONSS after the social work bonus,
-    the withholding) adding up to Total deductions, the net-pay box, and plain base labels."""
+    """Bug 24 (2026-12-24): page 1 is the standard payslip (Earnings and Deductions side by side, the summary, net pay
+    in words, payment) with only the deducted lines (ONSS after the social work bonus, the withholding) adding up to
+    Total deductions; page 2 has the Belgian detail (reductions, employer contributions, bases), plain labels."""
     from decimal import Decimal
 
     from app.modules.payroll import belgium_payslip_pdf as bpdf
@@ -155,10 +156,13 @@ def test_the_pdf_uses_the_standard_layout_and_the_deductions_add_up(db, demo_mon
     for payslip_id in out["payslips"]:
         item = db.get(PayslipItem, payslip_id)
         body = "\n".join(text for text, _ in _pdf_pages(service.generate_payslip_pdf_bytes(db, payslip_id, t.org.id)))
-        for words in ("Earnings", "Gross pay", "Employee contributions and withholding", "Total deductions",
-                      "Employee ONSS (after social work bonus)", "Professional withholding", "Net pay",
-                      "Employer contributions (not deducted)", "Bases"):
-            assert words in body, words
+        pages = [text for text, _ in _pdf_pages(service.generate_payslip_pdf_bytes(db, payslip_id, t.org.id))]
+        for words in ("Earnings", "Deductions", "Gross Salary", "Total Deductions", "NET PAY", "Net Salary in Words",
+                      "Payment Mode", "Employee ONSS (after social work bonus)", "Professional withholding", "NISS / BIS"):
+            assert words in pages[0], words
+        for words in ("Belgium - payslip details", "Employee contributions and withholding", "Total deductions",
+                      "Employer contributions (not deducted)", "Bases", "BE-PAYSLIP-1"):
+            assert words in pages[1], words
         assert "onss employee" not in body and "withholding regular" not in body      # no raw snapshot keys
         rows = bpdf.be_deduction_rows(item.be_calculation_snapshot, item.total_deductions)
         assert sum((amount for _l, _n, amount in rows), Decimal(0)) == Decimal(str(item.total_deductions)).quantize(

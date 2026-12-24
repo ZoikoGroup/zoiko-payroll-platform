@@ -45089,26 +45089,27 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # payslip a template can't represent, or any template failure -> None,
     # and the standard statutory PDF below is produced exactly as before.
     # Belgium (ZP-BE-ENG-001 Block H1): a Belgian payslip is never rendered
-    # through a template or the generic layout — only the Belgian §11 PDF
-    # (masked NISS, DEMO watermark), or a clear refusal.
+    # through an organisation template, and one without its frozen Belgian
+    # calculation is refused. Bug 24 (2026-12-24): page 1 is the standard
+    # layout below, like every other country (masked NISS, the deducted ONSS
+    # and withholding lines); page 2 carries the Belgian detail; a DEMO
+    # payslip is watermarked on every page.
     from app.modules.payroll import belgium_payslip_pdf as _be_payslip_pdf
     _be_query = db.query(PayslipItem.country_code).filter(PayslipItem.id == payslip_id)
     if organization_id:
         _be_query = _be_query.filter(PayslipItem.organization_id == organization_id)
     _be_row = _be_query.first()
-    if _be_row is not None and (_be_row[0] or "").strip().upper() == "BE":
-        data, item, run = get_payslip_by_id(db, payslip_id, organization_id)
-        company = db.query(CompanyComplianceDetails).filter(
-            CompanyComplianceDetails.organization_id == organization_id).first() if organization_id else None
-        _be_name, _be_address = _payslip_company_identity(db, organization_id, company)
-        return _be_payslip_pdf.be_payslip_pdf_bytes(data, item, run, _be_name, _be_address, item.organization_id)
+    _is_be = _be_row is not None and (_be_row[0] or "").strip().upper() == "BE"
 
-    from app.modules.payroll import payslip_template_service as _payslip_templates
-    templated = _payslip_templates.template_pdf_or_none(db, payslip_id, organization_id)
-    if templated is not None:
-        return templated
+    if not _is_be:
+        from app.modules.payroll import payslip_template_service as _payslip_templates
+        templated = _payslip_templates.template_pdf_or_none(db, payslip_id, organization_id)
+        if templated is not None:
+            return templated
 
     data, item, run = get_payslip_by_id(db, payslip_id, organization_id)
+    _be_snapshot = _be_payslip_pdf.be_payslip_snapshot(item) if _is_be else None
+    _be_demo = _be_snapshot is not None and _be_payslip_pdf.be_payslip_is_demo(_be_snapshot, item.organization_id)
 
     # ── Company info for header ──
     company = db.query(CompanyComplianceDetails).filter(
@@ -45206,6 +45207,11 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
 
     # ── Build earnings & deduction items (pre-computed for layout) ──
     earnings_items, deduction_items = payslip_line_items(data, country)
+    if _be_snapshot is not None:
+        # Only the deducted lines (ONSS after the social work bonus, the withholding), adding up to Total deductions;
+        # the reductions behind them are on page 2.
+        deduction_items = [(label, float(amount)) for label, _note, amount in _be_payslip_pdf.be_deduction_rows(
+            _be_snapshot, data["totalDeductions"], data.get("attendanceDeduction"))]
     earnings_total = float(data["salary"] or 0)
     deductions_total = float(data["totalDeductions"] or 0)
 
@@ -45263,7 +45269,8 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # Employee-details grid. India keeps its five fixed rows; every other country shows only the cells it has a
     # value for (QA BUG-004: no blank "-" rows).
     from app.modules.payroll import payslip_profile as _payslip_profile
-    _id_rows = _payslip_identity_rows(country, data)
+    _id_rows = (_be_payslip_pdf.be_identity_rows(_be_snapshot) if _be_snapshot is not None
+                else _payslip_identity_rows(country, data))
     if country == "IN":
         emp_rows = [
             [("Employee Name", data["employee"]), ("Employee ID", str(data.get("employeeCode") or "-"))],
@@ -45593,6 +45600,12 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         from app.modules.payroll.mexico_pilot_service import PILOT_WATERMARK
 
         _draw_evaluation_watermark(c, width, height, F, text=PILOT_WATERMARK)
+
+    if _be_snapshot is not None:
+        if _be_demo:
+            _draw_evaluation_watermark(c, width, height, text=_be_payslip_pdf.belgium_demo.DEMO_LABEL)
+        c.showPage()
+        _be_payslip_pdf.draw_be_details_page(c, _be_snapshot, data, data["totalDeductions"], width, height, _be_demo)
 
     if _fr_details is not None:
         from app.modules.payroll import france_payslip_pdf as _fr
