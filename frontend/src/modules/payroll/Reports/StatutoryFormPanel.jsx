@@ -76,6 +76,10 @@ import {
   generatePrW3pr,
   generatePrWithholdingCertificate,
   generateReport,
+  generateUs940,
+  generateUs941,
+  generateUs941ScheduleB,
+  generateUs944943Check,
   getApplicableReportTemplate,
 } from "../../../service/payrollService";
 import INForm138Panel from "./INForm138Panel";
@@ -120,6 +124,7 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
+//   us_quarter / us_year      one employer-wide US return per calendar quarter (941, Schedule B) or year (940, 944 / 943 check)
 //   pr_employee_year          one W-2PR per employee and calendar year
 //   pr_certificate            one 499 R-4 / R-4.1 certificate statement per employee
 //   generic_run / au_superstream / au_stp  one finalized payroll run of this country
@@ -440,6 +445,12 @@ const PERIOD_GENERATORS = {
   PR_940: ["year", generatePr940],
   PR_499R3: ["year", generatePr499r3],
   PR_W3PR: ["year", generatePrW3pr],
+  // United States (US reports P2, 2026-12-24): Form 941 and Schedule B per quarter; Form 940 and the Forms 944 / 943
+  // check per calendar year.
+  "941": ["quarter", generateUs941],
+  US_941_SCHEDULE_B: ["quarter", generateUs941ScheduleB],
+  "940": ["year", generateUs940],
+  US_944_943_CHECK: ["year", generateUs944943Check],
 };
 // Australia BAS (PAYG withholding): months and quarters of the financial year (1 July - 30 June).
 const AU_FY_MONTHS = ["July", "August", "September", "October", "November", "December", "January", "February", "March", "April", "May", "June"];
@@ -687,7 +698,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year", "ca_month"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

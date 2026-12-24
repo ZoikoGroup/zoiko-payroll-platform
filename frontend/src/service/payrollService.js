@@ -2391,6 +2391,22 @@ export const generateUs941 = async (payload) => {
   });
 };
 
+// US reports P2 (2026-12-24): Schedule B (Form 941) per quarter; the Forms 944 / 943 applicability test per year.
+export const generateUs941ScheduleB = async (payload) => {
+  return await api.post("/api/payroll/us/reports/941-schedule-b", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generateUs944943Check = async (payload) => {
+  return await api.post("/api/payroll/us/reports/944-943-check", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
 export const generateUs940 = async (payload) => {
   return await api.post("/api/payroll/us/reports/940", {
     report_template_id: payload.reportTemplateId,

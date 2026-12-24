@@ -26352,7 +26352,50 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/941-schedule-b",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "941-schedule-b",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/944-943-check",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "944-943-check",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports"
    ],
    "overridden": false
   },

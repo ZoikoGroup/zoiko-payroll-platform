@@ -43,8 +43,8 @@ const BASE_TAB_IDS = new Set([REGISTER_TAB.id, HISTORY_TAB.id]);
 const BUILTIN_TOOLS = {
   IN: [{ id: "in-form-138", label: "Form 138", icon: FileText, reportType: "FORM_138" }],
   US: [
-    { id: "us-941", label: "Form 941", icon: Landmark },
-    { id: "us-940", label: "Form 940", icon: Landmark },
+    { id: "us-941", label: "Form 941", icon: Landmark, reportType: "941" },
+    { id: "us-940", label: "Form 940", icon: Landmark, reportType: "940" },
     { id: "us-new-hire", label: "New Hire Reporting", icon: FileText },
     { id: "us-statutory-records", label: "Statutory records", icon: FileText },
   ],

@@ -11914,6 +11914,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"),
         ("futa", "FUTA Wages & Tax"),
     ],
+    # US reports P2 (2026-12-24): Schedule B (Form 941) per quarter; the Forms 944 / 943 applicability test per year.
+    "US_941_SCHEDULE_B": [("employer_info", "Employer Information"), ("liabilities", "Tax Liability by Payday")],
+    "US_944_943_CHECK": [("employer_info", "Employer Information"), ("applicability", "Applicability")],
     # Puerto Rico Form 499 R-1B — per QUARTER, employer-level only,
     # cross-run aggregation via generate_pr_499r1b (bespoke, independent
     # from every US report_type above — see that function's own docstring).
@@ -14023,6 +14026,10 @@ _CATALOG_GENERATORS = {
     ("AU", "AU_STP_FINALISATION"): "au_fy",
     ("AU", "AU_INCOME_STATEMENT"): "au_employee_year",
     ("AU", "AU_TFN_DECLARATION"): "au_employee",
+    # United States (US reports P2, 2026-12-24): one employer-wide return per calendar quarter or year, each with its
+    # own generator (before this the catalog sent them to the generic run generator).
+    **{("US", t): "us_quarter" for t in ("941", "US_941_SCHEDULE_B")},
+    **{("US", t): "us_year" for t in ("940", "US_944_943_CHECK")},
 }
 
 
@@ -17384,36 +17391,11 @@ def generate_us_w2(
 
 
 # ── US: Form 941 (Employer's Quarterly Federal Tax Return) ──────────────
-# (Production-Readiness Plan Phase 5). Aggregate, employer-level, period-
-# based (a fixed IRS calendar quarter, NOT a variable remittance period
-# like PD7A) — summed directly from every FINALIZED US payslip whose
-# run's pay_date falls within the quarter. Walks the template's real
-# ReportTemplateComponent/Field rows the same way generate_us_w2 does
-# (for consistent field labels in the JSON/CSV view — this report type
-# has no per-employee PDF certificate, since it's AGGREGATE, not
-# PER_EMPLOYEE), with bespoke box computation (not generic SUM_RUN)
-# for the same reason generate_us_w2 is bespoke.
-#
-# Disclosed simplifications (see "knownGaps" in the rendered output):
-#   - Lines 5c/5d (regular Medicare vs. the Additional Medicare surtax)
-#     are combined into one figure — us.py adds both into the same
-#     `medicare` column with no way to isolate them after the fact (same
-#     gap generate_us_w2's Box 6 already discloses).
-#   - No deposits-made ledger exists anywhere in this platform — Line 13
-#     ("total deposits") and any balance-due figure are NOT computed;
-#     calculate_us_federal_deposit_schedule (a separate, existing
-#     depositor-STATUS classifier) takes deposit totals as caller-supplied
-#     inputs, it does not store or derive them.
-#   - No adjustments (Lines 7-9) or credits (e.g. Line 11) are modeled —
-#     Line 12 mirrors Line 6.
-#   - Line 5a's wages figure is DERIVED from the tax actually withheld
-#     (tax / rate) rather than independently re-summed and re-capped —
-#     deliberate: the engine's own YTD accumulator already correctly caps
-#     the Social Security wage base per employee at calculation time, so
-#     the tax it produced is the authoritative, already-correct figure;
-#     dividing back out recovers the exact capped wage without this
-#     function re-implementing that cap logic (and risking getting it
-#     wrong) a second time.
+# Aggregate, employer-level, one calendar quarter by pay date (finalized US runs only). Since US reports P2
+# (2026-12-24) the bespoke figures come from us_reports.form_941: Social Security wages capped per employee at the
+# yearly wage base, Additional Medicare wages over the threshold (line 5d), the fractions-of-cents adjustment
+# (line 7 = tax actually withheld - lines 3 + 5e) and the deposits recorded as US_FEDERAL_DEPOSIT (line 13/14).
+# Credits (line 11) are not modeled; line 12 = line 10.
 
 def _us_federal_quarter_date_range(year: int, quarter: int) -> tuple:
     """Standard IRS calendar quarters — Q1 Jan-Mar, Q2 Apr-Jun, Q3 Jul-Sep,
@@ -17461,109 +17443,196 @@ def _walk_us_aggregate_report_components(db: Session, template: "ReportTemplate"
     return component_snapshots, values
 
 
+def _us_fica_rates(db: Session, organization_id: int) -> dict:
+    """Combined Social Security and Medicare rates (%), the Additional Medicare rate, the Social Security wage base
+    and the Additional Medicare threshold - the same configured values the engine calculates with."""
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
+    from app.modules.payroll.hardcoded_defaults import (
+        _US_MEDICARE_ADDITIONAL_RATE, _US_MEDICARE_ADDITIONAL_THRESHOLD, _US_MEDICARE_RATE, _US_SOCIAL_SECURITY_RATE,
+        _US_SOCIAL_SECURITY_WAGE_BASE,
+    )
+    rate_map = {_normalize_engine_component_key(r.component_key): r
+                for r in get_contribution_rates(db, organization_id, country="US")}
+    ss = resolve_jurisdiction_parameter(rate_map, "social-security", _US_SOCIAL_SECURITY_RATE, side="employee", country="US")
+    medicare = resolve_jurisdiction_parameter(rate_map, "medicare", _US_MEDICARE_RATE, side="employee", country="US")
+    return {"ss": float(ss) * 2, "medicare": float(medicare) * 2, "addl": float(_US_MEDICARE_ADDITIONAL_RATE),
+            "ssWageBase": float(resolve_jurisdiction_parameter(rate_map, "ss_wage_base", _US_SOCIAL_SECURITY_WAGE_BASE,
+                                                               country="US")),
+            "addlThreshold": float(_US_MEDICARE_ADDITIONAL_THRESHOLD)}
+
+
+def _us_941_figures(db: Session, organization_id: int, year: int, quarter: int, settings: dict) -> tuple:
+    """(quarter rows, Form 941 figures) for one quarter, from finalized US payslips and the 941 deposits recorded."""
+    from app.modules.payroll import statutory_records, us_reports
+
+    start, end = us_reports.quarter_range(year, quarter)
+    year_rows = report_finalized_payslips(db, organization_id, date(year, 1, 1), end,
+                                          country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    quarter_rows = [r for r in year_rows if start <= r[2] <= end]
+    rates = _us_fica_rates(db, organization_id)
+    splits = us_reports.fica_wage_splits(year_rows, start, end, _contribution_pay, rates["ssWageBase"],
+                                         rates["addlThreshold"])
+    twelfth = date(year, 3 * quarter, 12)
+    on_twelfth = len({i.employee_id for i, run, _w in quarter_rows
+                      if run.period_start and run.period_end and run.period_start <= twelfth <= run.period_end})
+    deposits = us_reports.federal_deposits(statutory_records.active_records(
+        db, organization_id, "US_FEDERAL_DEPOSIT", us_reports.quarter_key(year, quarter)), "941")
+    built = us_reports.form_941(quarter_rows, splits, year=year, quarter=quarter, tax_pay=_income_tax_pay, rates=rates,
+                                employees_on_twelfth=on_twelfth, deposits=deposits, settings=settings)
+    return quarter_rows, built, deposits
+
+
 def generate_us_941(
     db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
     actor_id: Optional[int] = None,
 ) -> GeneratedReport:
-    template = get_report_template(db, report_template_id)
-    if template.report_type != "941":
-        raise BadRequestException(f"generate_us_941 is only for 941 templates, not {template.report_type!r}.")
-    if template.status != "Active":
-        raise BadRequestException(template_not_active_message(template))
-    period_start, period_end = _us_federal_quarter_date_range(year, quarter)
+    """Form 941 for one calendar quarter (US reports P2, 2026-12-24; specimen page 5): lines 1-15 and Part 2 from
+    finalized US payroll by pay date, with Social Security wages capped per employee at the yearly wage base, the
+    Additional Medicare wages over the threshold, the fractions-of-cents adjustment and the deposits recorded under
+    Statutory records. Refuses only this report when the EIN is missing; payroll is not affected."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "941", "generate_us_941")
+    period_start, period_end = us_reports.quarter_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-
-    period_items = (
-        db.query(PayslipItem)
-        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
-        .filter(
-            PayslipItem.organization_id == organization_id,
-            PayslipItem.country_code == "US",
-            PayrollRun.pay_date >= period_start, PayrollRun.pay_date <= period_end,
-            PayrollRun.status.in_(_US_REPORT_FINALIZED_STATUSES),
-        )
-        .all()
-    )
-
-    z = Decimal("0")
-    total_wages = sum((_income_tax_pay(i) for i in period_items), z)
-    total_federal_tax = sum((i.federal_income_tax or z for i in period_items), z)
-    total_ss_tax_employee = sum((i.social_security or z for i in period_items), z)
-    total_ss_tax_employer = sum((i.employer_social_security or z for i in period_items), z)
-    total_medicare_tax_employee = sum((i.medicare or z for i in period_items), z)
-    total_medicare_tax_employer = sum((i.employer_medicare or z for i in period_items), z)
-
-    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
-    from app.modules.payroll.hardcoded_defaults import _US_SOCIAL_SECURITY_RATE
-    rate_map = {
-        _normalize_engine_component_key(r.component_key): r
-        for r in get_contribution_rates(db, organization_id, country="US")
-    }
-    ss_rate_employee = resolve_jurisdiction_parameter(rate_map, "social-security", _US_SOCIAL_SECURITY_RATE, side="employee", country="US")
-    ss_wages = (total_ss_tax_employee / (ss_rate_employee / Decimal("100"))) if ss_rate_employee else z
-    medicare_wages = total_wages  # Medicare has no wage cap.
-
-    total_ss_tax = total_ss_tax_employee + total_ss_tax_employer
-    total_medicare_tax = total_medicare_tax_employee + total_medicare_tax_employer
-    total_taxes_before_adjustments = total_federal_tax + total_ss_tax + total_medicare_tax
-    employee_count = len({i.employee_id for i in period_items})
-
+    ids = employer_registration_ids(db, organization_id, company)
+    ein = us_reports.require_ein("Form 941", ids, company)
+    settings = us_reports.employer_settings(ids)
+    quarter_rows, built, _deposits = _us_941_figures(db, organization_id, year, quarter, settings)
+    employee_count = len({i.employee_id for i, _r, _w in quarter_rows})
+    due = us_reports.form_941_due_date(year, quarter)
     box_values = {
-        "employer_name": company.name if company else None,
-        "employer_ein": company.employer_id if company else None,
-        "line1_employee_count": employee_count,
-        "line2_wages": float(total_wages),
-        "line3_federal_tax_withheld": float(total_federal_tax),
-        "line5a_ss_wages": float(ss_wages),
-        "line5a_ss_tax": float(total_ss_tax),
-        "line5c_medicare_wages": float(medicare_wages),
-        "line5c_medicare_tax": float(total_medicare_tax),
-        "line6_total_taxes_before_adjustments": float(total_taxes_before_adjustments),
-        "line12_total_taxes_after_adjustments_and_credits": float(total_taxes_before_adjustments),
+        "employer_name": company.name if company else _report_employer_name(db, organization_id),
+        "employer_ein": ein,
+        "line1_employee_count": built["line1"],
+        "line2_wages": built["line2"],
+        "line3_federal_tax_withheld": built["line3"],
+        "line5a_ss_wages": built["ssWages"],
+        "line5a_ss_tax": built["ssTax"],
+        "line5c_medicare_wages": built["medicareWages"],
+        "line5c_medicare_tax": built["medicareTax"],
+        "line5d_addl_medicare_wages": built["addlWages"],
+        "line5d_addl_medicare_tax": built["addlTax"],
+        "line6_total_taxes_before_adjustments": built["line6"],
+        "line7_fractions_of_cents": built["line7"],
+        "line10_total_taxes_after_adjustments": built["line10"],
+        "line12_total_taxes_after_adjustments_and_credits": built["line12"],
+        "line13_total_deposits": built["line13"],
+        "line14_balance_due": built["line14"],
+        "line15_overpayment": built["line15"],
     }
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
-
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
-        "employer": values,
+        "employer": values, "employerTotals": box_values,
         "period": {"year": year, "quarter": quarter, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeCount": employee_count,
-        "knownGaps": [
-            "Lines 5c/5d (regular Medicare vs. the Additional Medicare surtax) are combined into one figure — "
-            "not tracked in separate columns anywhere in this platform.",
-            "Line 13 (total deposits) and any balance-due figure are NOT computed — no deposits-made ledger "
-            "exists anywhere in this platform; calculate_us_federal_deposit_schedule is a separate depositor-"
-            "status classifier that takes deposit totals as caller-supplied inputs, not a source of them.",
-            "No adjustments (Lines 7-9) or credits (e.g. Line 11) are modeled — line 12 mirrors line 6.",
+        "dueDate": due.isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+            {"key": "ein", "label": "EIN", "value": ein},
+            {"key": "quarter", "label": "Quarter", "value": f"Q{quarter} {year} ({period_start.strftime('%B')} to "
+                                                            f"{period_end.strftime('%B')})"},
+            {"key": "dueDate", "label": "Due date", "value": due.isoformat()},
+            {"key": "depositSchedule", "label": "Deposit schedule",
+             "value": (settings["depositSchedule"] or us_reports.NOT_RECORDED).title()},
+            {"key": "signatory", "label": "Return signed by", "value": us_reports.signatory_line(settings)},
+            {"key": "status", "label": "Status", "value": "Generated - not filed from here. File it through your IRS "
+                                                          "e-file provider and record the acknowledgement."},
         ],
+        "formSections": built["formSections"],
+        "validation": built["warnings"] + us_reports.signatory_warning("Form 941", settings),
     }
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), f"Q{quarter}",
+                               rendered_data, actor_id)
 
-    scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
-    existing = (
-        db.query(GeneratedReport)
-        .filter(
-            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
-            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
-        )
-        .first()
-    )
-    if existing:
-        existing.status = "Superseded"
-        db.add(existing)
 
-    row = GeneratedReport(
-        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
-        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
-        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=str(year), reporting_period=f"Q{quarter}",
-        status="Generated", generated_by_id=actor_id,
-        rendered_data=rendered_data, reconciliation=None,
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    row.document_scope = template.document_scope
-    return row
+def generate_us_941_schedule_b(
+    db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Schedule B (Form 941) for one quarter (US reports P2; specimen page 6): each payday's liability, its
+    semiweekly deposit due date and the deposit recorded for it, reconciled to Form 941 line 12. A monthly depositor
+    gets it with a note that it isn't required."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_941_SCHEDULE_B", "generate_us_941_schedule_b")
+    period_start, period_end = us_reports.quarter_range(year, quarter)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = employer_registration_ids(db, organization_id, company)
+    ein = us_reports.require_ein("Schedule B (Form 941)", ids, company)
+    settings = us_reports.employer_settings(ids)
+    quarter_rows, figures, deposits = _us_941_figures(db, organization_id, year, quarter, settings)
+    built = us_reports.schedule_b(quarter_rows, deposits, date.today())
+    warnings = list(built["warnings"])
+    if settings["depositSchedule"] == "MONTHLY":
+        warnings.append({"level": "INFO", "code": "MONTHLY_DEPOSITOR",
+                         "message": "You are recorded as a monthly schedule depositor, so Schedule B isn't filed; "
+                                    "Form 941 Part 2 shows the monthly liability instead."})
+    difference = round(built["totals"]["liability"] - figures["line12"], 2)
+    reconciliation = [
+        {"check": "Schedule B total = Form 941 line 12", "scheduleB": built["totals"]["liability"],
+         "form941": figures["line12"], "result": "Matched" if abs(difference) < 0.005 else f"Differs by {difference:,.2f}"},
+        {"check": "Deposits recorded for the quarter", "scheduleB": us_reports.deposits_total(deposits),
+         "form941": figures["line13"], "result": "Matched"},
+    ]
+    box_values = {"employer_name": company.name if company else _report_employer_name(db, organization_id),
+                  "employer_ein": ein, "total_liability": built["totals"]["liability"],
+                  "total_deposits": figures["line13"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "quarter": quarter, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
+        "dueDate": us_reports.form_941_due_date(year, quarter).isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+            {"key": "ein", "label": "EIN", "value": ein},
+            {"key": "quarter", "label": "Quarter", "value": f"Q{quarter} {year} – attached to Form 941"},
+            {"key": "paydays", "label": "Paydays", "value": str(len(built["rows"]))},
+        ],
+        "formSections": built["formSections"] + [
+            {"key": "reconciliation", "title": "Reconciliation", "kind": "table",
+             "columns": [["check", "Check", "text"], ["scheduleB", "Schedule B", "currency"],
+                         ["form941", "Form 941", "currency"], ["result", "Result", "text"]], "rows": reconciliation}],
+        "validation": warnings,
+    }
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), f"Q{quarter}",
+                               rendered_data, actor_id)
+
+
+def generate_us_944_943_check(
+    db: Session, organization_id: int, report_template_id: int, year: int, actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Forms 944 / 943 applicability test for a calendar year (US reports P2; specimen page 8). It produces no 944
+    or 943: it says whether either applies, from the IRS notice date and the agricultural setting."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_944_943_CHECK", "generate_us_944_943_check")
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = employer_registration_ids(db, organization_id, company)
+    settings = us_reports.employer_settings(ids)
+    built = us_reports.form_944_943_check(settings)
+    ein = us_reports.ein_value(ids, company)
+    box_values = {"employer_name": company.name if company else _report_employer_name(db, organization_id),
+                  "employer_ein": ein, "form_944_applies": built["form944"], "form_943_applies": built["form943"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": date(year, 1, 1).isoformat(), "periodEnd": date(year, 12, 31).isoformat()},
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+            {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+            {"key": "year", "label": "Tax year", "value": str(year)},
+            {"key": "returnFiled", "label": "Federal employment tax return",
+             "value": "Form 944 (annual)" if built["form944"] else "Form 941 (quarterly)"},
+        ],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, date(year, 1, 1), date(year, 12, 31), str(year), str(year),
+                               rendered_data, actor_id)
 
 
 # ── US: Form 940 (Employer's Annual Federal Unemployment (FUTA) Tax
