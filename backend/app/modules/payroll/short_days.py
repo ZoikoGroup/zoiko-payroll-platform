@@ -53,12 +53,27 @@ def short_records(records: Iterable, minimum: Optional[int]) -> list:
 
 
 def _policy(db: Session, organization_id: int):
-    """The org's active policy, cached on the session for one request (cleared by a policy save, like the overtime context)."""
+    """The org's active policy, cached on the session for one request (cleared by a policy save, like the overtime context).
+
+    Read-only (2026-12-24): a preview must never write, so an organisation with no policy row yet does NOT get one created
+    here (get_active_policy would). It is read with the categories a new default policy would get, so the minimum hours -
+    and so which days are short - are the same before and after the policy row exists."""
     cache = db.info.setdefault("_short_day_policy", {})
     if organization_id not in cache:
-        from app.modules.payroll.policy.service import get_active_policy
+        from types import SimpleNamespace
+
+        from app.modules.payroll.policy import service as policy_service
+        from app.modules.payroll.policy.models import PayrollPolicy
         try:
-            cache[organization_id] = get_active_policy(db, organization_id)
+            policy = (policy_service._policy_query(db)
+                      .filter(PayrollPolicy.organization_id == organization_id,
+                              PayrollPolicy.is_default == True)  # noqa: E712
+                      .first())
+            if policy is None:
+                policy = SimpleNamespace(employee_categories=[
+                    SimpleNamespace(category=category, **defaults)
+                    for category, defaults in policy_service.DEFAULT_CATEGORY_DEFAULTS.items()])
+            cache[organization_id] = policy
         except Exception:  # noqa: BLE001 - no policy: no category minimum, nothing is short
             cache[organization_id] = None
     return cache[organization_id]
