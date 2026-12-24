@@ -287,3 +287,62 @@ def test_au_stp_pay_event_refuses_an_unfinalized_run_or_a_missing_abn(db, organi
     db.commit()
     with pytest.raises(BadRequestException, match="ABN"):
         service.generate_au_stp_pay_event(db, organization.id, template.id, approved.id)
+
+
+def _build_au_bas_template(db, creator, approver):
+    template = service.upsert_report_template(
+        db, ReportTemplateUpsert(
+            templateKey="AU-BAS-PAYG", name="BAS PAYG Withholding (W1 / W2)", reportType="AU_BAS",
+            jurisdictionCountry="AU", reportingYear="2026-27", documentScope="AGGREGATE",
+        ), actor_id=creator.id,
+    )
+    template = service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    template = service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    return service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+
+
+def test_au_bas_payg_w1_w2_for_a_quarter_reconciles_to_stp_and_shows_the_ato_payment(db, organization):
+    """Australia reports P2: BAS W1/W2 for Q1 2026-27 (Jul-Sep by pay date) from finalized pay only, each run checked
+    against its STP Pay Event, the ATO payment recorded for 2026-27-Q1, and the quarterly due date (28 Oct)."""
+    from app.modules.payroll import au_reports, statutory_records
+    from app.modules.payroll.models import PayrollEmployee
+
+    creator = _make_user(db, "au-bas-creator@test.example.com")
+    approver = _make_user(db, "au-bas-approver@test.example.com")
+    _make_au_company(db, organization.id)
+    employee = PayrollEmployee(organization_id=organization.id, employee_code="AU-E201", name="Jack Wilson",
+                               country_code="AU", compliance_fields={"tfn": "123456782"})
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    jul, _ = _au_payslip_with_liability(db, organization.id, employee, "Jul 2026", date(2026, 7, 31), 4000, 800, 480, 4000)
+    _au_payslip_with_liability(db, organization.id, employee, "Aug 2026", date(2026, 8, 28), 4000, 800, 480, 4000)
+    _au_payslip_with_liability(db, organization.id, employee, "Sep 2026", date(2026, 9, 25), 4000, 800, 480, 4000,
+                               status="Draft")  # not finalized: left out
+    _au_payslip_with_liability(db, organization.id, employee, "Oct 2026", date(2026, 10, 30), 4000, 800, 480, 4000)
+    service.generate_au_stp_pay_event(db, organization.id, _build_au_stp_template(db, creator, approver).id, jul.id)
+    statutory_records.record(db, organization.id, record_type="AU_BAS_PAYMENT", period_key="2026-27-q1",
+                             data={"amount": "1000", "paidDate": date.today().isoformat(), "reference": "PRN-1"})
+    template = _build_au_bas_template(db, creator, approver)
+
+    report = service.generate_au_bas_payg(db, organization.id, template.id, "2026-27", "QUARTERLY", 1,
+                                          actor_id=creator.id)
+
+    data = report.rendered_data
+    assert report.report_type == "AU_BAS" and report.reporting_period == "2026-27-Q1"
+    assert data["employerTotals"]["w1"] == 8000.0 and data["employerTotals"]["w2"] == 1600.0
+    assert data["employerTotals"]["paid_to_ato"] == 1000.0
+    assert data["dueDate"] == "2026-10-28"
+    summary = {r["key"]: r["value"] for r in data["formSections"][0]["rows"]}
+    assert summary["balance"] == 600.0
+    recon = {r["run"]: r["result"] for r in data["formSections"][1]["rows"]}
+    assert recon == {"Jul 2026": "Matches", "Aug 2026": "No STP Pay Event"}
+    codes = {w["code"] for w in data["validation"]}
+    assert "STP_NOT_GENERATED" in codes and "BAS_CYCLE_NOT_SET" in codes
+
+    # Monthly: October 2026 is month 4 of the financial year, due 21 November; nothing paid yet.
+    monthly = service.generate_au_bas_payg(db, organization.id, template.id, "2026-27", "MONTHLY", 4)
+    assert monthly.rendered_data["employerTotals"]["w1"] == 4000.0
+    assert monthly.rendered_data["dueDate"] == "2026-11-23"  # 21 Nov 2026 is a Saturday
+    assert "BAS_PAYMENT_NOT_RECORDED" in {w["code"] for w in monthly.rendered_data["validation"]}
+    assert au_reports.bas_period("2026-27", "QUARTERLY", 2)["dueDate"] == date(2027, 3, 1)  # 28 Feb 2027 is a Sunday

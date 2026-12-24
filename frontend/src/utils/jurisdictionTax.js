@@ -91,6 +91,11 @@ export const JURISDICTION_TAX_SCHEMAS = {
       { key: "bms_id", label: "STP software / BMS ID", pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$", example: "SCT-PAY-2026", primary: false, complianceOnly: true },
       { key: "signatory_name", label: "Authorised signatory (STP finalisation)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "K. Doyle", primary: false, complianceOnly: true },
       { key: "signatory_title", label: "Signatory title", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Payroll Manager", primary: false, complianceOnly: true },
+      { key: "bas_cycle", label: "BAS reporting cycle (PAYG withholding)", pattern: "^(MONTHLY|QUARTERLY)$", example: "QUARTERLY", primary: false, complianceOnly: true, options: ["MONTHLY", "QUARTERLY"] },
+      ...["NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT"].map((state) => ({
+        key: `payroll_tax_reg_${state.toLowerCase()}`, label: `${state} payroll tax registration number`,
+        pattern: "^[A-Za-z0-9][A-Za-z0-9 /-]{2,29}$", example: "PT-1234567", primary: false, complianceOnly: true,
+      })),
     ],
   },
   // Hong Kong — mirrors backend core/jurisdiction.py JURISDICTION_TAX_SCHEMAS.HK

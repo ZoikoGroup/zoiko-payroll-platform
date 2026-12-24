@@ -6,7 +6,7 @@ import {
   useCountryEmployees, useLoadState,
 } from "./reportsUi";
 
-// UK / Canada statutory records (reports Phase 3). Facts the P45 / P60 / P11D /
+// UK / Canada / Australia statutory records (reports Phase 3; Australia P2). Facts the P45 / P60 / P11D /
 // ROE / T4 Summary need that payroll does not produce, typed in from your own
 // documents. Optional — payroll never waits for them; a report without one
 // says "Not recorded". A wrong entry is reversed, never edited.
@@ -85,6 +85,15 @@ const TYPES = {
                ["box048", "Fees for services (box 048)", "money"], ["box020", "Self-employed commissions (box 020)", "money"],
                ["box028", "Other income (box 028)", "money"], ["box022", "Income tax deducted (box 022)", "money"]],
       summary: (d) => `${d.recipientName}${d.province ? ` (${d.province})` : ""} — fees ${d.box048 ?? 0}${d.box020 ? ` · commissions ${d.box020}` : ""}${d.box028 ? ` · other ${d.box028}` : ""}`,
+    },
+  ],
+  AU: [
+    {
+      type: "AU_BAS_PAYMENT", label: "ATO BAS payment", employee: false,
+      period: ["BAS period", () => "", "2026-27-Q1 or 2026-07"],
+      help: "A payment you made to the ATO for a BAS period's PAYG withholding: 2026-27-Q1 for a quarterly BAS, 2026-07 for a monthly one. The BAS PAYG withholding report shows it.",
+      fields: [["amount", "Amount paid", "money"], ["paidDate", "Date paid", "date"], ["reference", "Payment reference", "text"]],
+      summary: (d) => `${d.amount} paid ${d.paidDate}${d.reference ? ` · ${d.reference}` : ""}`,
     },
   ],
 };

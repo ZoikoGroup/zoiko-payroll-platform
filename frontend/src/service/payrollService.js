@@ -1552,6 +1552,16 @@ export const generateAuStp = async ({ reportTemplateId, payrollRunId }) => {
   });
 };
 
+// Australia reports P2: BAS PAYG withholding (W1 / W2) for a month or quarter of a financial year.
+export const generateAuBas = async ({ reportTemplateId, financialYear, cycle, period }) => {
+  return await api.post("/api/payroll/au/reports/bas", {
+    report_template_id: reportTemplateId,
+    financial_year: financialYear,
+    cycle,
+    period,
+  });
+};
+
 export const generateReport = async (payload) => {
   // { reportTemplateId, payrollRunId, reportingPeriod? }
   return await api.post("/api/payroll/generated-reports", payload);

@@ -1,4 +1,4 @@
-"""UK / Canada statutory records (reports Phase 3, 2026-12-18).
+"""UK / Canada / Australia statutory records (reports Phase 3, 2026-12-18).
 
 Facts the P45 / P60 / P11D / ROE / T4 Summary need that payroll does not
 produce, typed in by the payroll operator from the source document:
@@ -10,6 +10,8 @@ produce, typed in by the payroll operator from the source document:
 - UK_PAYE_PAYMENT         a payment made to HMRC for a tax month's PAYE / NIC (period = tax year, taxMonth in data)
 - CA_RQ_REMITTANCE_PAYMENT a payment made to Revenu Québec for a month's source deductions (2026-12-22)
 - CA_T4A_PAYMENT          fees / commissions / other income paid to a contractor in a calendar year (T4A, 2026-12-22)
+- AU_BAS_PAYMENT          a payment made to the ATO for a BAS period's PAYG withholding (period = 2026-07 for a
+                          monthly BAS, 2026-27-Q1 for a quarterly one; Australia reports P2, 2026-12-24)
 
 Recorded only: a wrong entry is corrected by a reversal row (reverses_id),
 never edited or deleted. Nothing here is read by the tax calculation, and a
@@ -54,8 +56,9 @@ RECORD_TYPES = {
     "UK_PAYE_PAYMENT": ("UK", False, "UK tax year, e.g. 2026-27"),
     "CA_RQ_REMITTANCE_PAYMENT": ("CA", False, "remittance month, e.g. 2026-11"),
     "CA_T4A_PAYMENT": ("CA", False, "calendar year, e.g. 2026"),
+    "AU_BAS_PAYMENT": ("AU", False, "BAS period, e.g. 2026-27-Q1 (quarterly) or 2026-07 (monthly)"),
 }
-PAYMENT_RECORD_TYPES = ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT", "CA_RQ_REMITTANCE_PAYMENT")
+PAYMENT_RECORD_TYPES = ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT", "CA_RQ_REMITTANCE_PAYMENT", "AU_BAS_PAYMENT")
 # T4A boxes a contractor payment can carry (CRA T4A): fees for services, self-employed commissions, other income,
 # income tax deducted.
 T4A_BOXES = {"048": "Fees for services", "020": "Self-employed commissions", "028": "Other income",
@@ -113,6 +116,12 @@ def _check_period(record_type: str, period_key: str) -> str:
     elif record_type in ("CA_REMITTANCE_PAYMENT", "CA_RQ_REMITTANCE_PAYMENT"):
         if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", key):
             raise BadRequestException("The remittance month must be written like 2026-11.")
+    elif record_type == "AU_BAS_PAYMENT":
+        quarter = re.fullmatch(r"(\d{4})-(\d{2})-Q[1-4]", key.upper())
+        if quarter and (int(quarter.group(1)) + 1) % 100 == int(quarter.group(2)):
+            key = key.upper()
+        elif not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", key):
+            raise BadRequestException("The BAS period must be written like 2026-27-Q1 (quarterly) or 2026-07 (monthly).")
     elif record_type == "CA_T4A_PAYMENT":
         if not re.fullmatch(r"20\d{2}", key):
             raise BadRequestException("The year must be written like 2026.")
@@ -155,6 +164,9 @@ def _clean_data(record_type: str, data: dict) -> dict:
         if month not in UK_TAX_MONTHS:
             raise BadRequestException("Choose the tax month this payment was for (M01 to M12).")
         return {"taxMonth": int(month), "amount": _amount(data, "amount", "Amount paid to HMRC", positive=True),
+                "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40)}
+    if record_type == "AU_BAS_PAYMENT":
+        return {"amount": _amount(data, "amount", "Amount paid to the ATO", positive=True),
                 "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40)}
     if record_type == "CA_T4A_PAYMENT":
         province = str(data.get("province") or "").strip().upper() or None

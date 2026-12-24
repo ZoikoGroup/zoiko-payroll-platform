@@ -131,7 +131,7 @@ from app.modules.payroll.schemas import (
     HongKongBir56aGenerateRequest, HongKongIr56bGenerateRequest,
     HongKongIr56NotificationGenerateRequest, HongKongEmpfRemittanceGenerateRequest,
     HongKongMpfContributionRecordGenerateRequest, HongKongTerminationStatementGenerateRequest,
-    AUSuperstreamGenerateRequest, AUPayrollTaxReturnGenerateRequest,
+    AUSuperstreamGenerateRequest, AUPayrollTaxReturnGenerateRequest, AUBasGenerateRequest,
     NewHireReportCreate, NewHireReportMarkFiledRequest, NewHireReportResponse,
     SalaryTdsDeclarationCreate, SalaryTdsDeclarationResponse,
     PRWithholdingCertificateCreate, PRWithholdingCertificateResponse,
@@ -4539,6 +4539,22 @@ def generate_au_stp_pay_event(
 ):
     return service.generate_au_stp_pay_event(
         db, current_user.organization_id, data.report_template_id, data.payroll_run_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/bas", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia BAS PAYG withholding report (W1 / W2) for a month or quarter, reconciled to STP and the ATO payments recorded",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_bas_payg(
+    data: AUBasGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_bas_payg(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, data.cycle, data.period,
+        actor_id=current_user.id,
     )
 
 

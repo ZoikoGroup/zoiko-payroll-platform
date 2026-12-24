@@ -389,6 +389,28 @@ JURISDICTION_TAX_SCHEMAS = {
                 "primary": False,
                 "compliance_only": True,
             },
+            # Australia reports P2 (2026-12-24): how often the BAS reports PAYG withholding (W1/W2), and the
+            # payroll-tax registration number in each state the employer is registered in.
+            {
+                "key": "bas_cycle",
+                "label": "BAS reporting cycle (PAYG withholding)",
+                "pattern": r"^(MONTHLY|QUARTERLY)$",
+                "example": "QUARTERLY",
+                "primary": False,
+                "compliance_only": True,
+                "options": ["MONTHLY", "QUARTERLY"],
+            },
+            *[
+                {
+                    "key": f"payroll_tax_reg_{state.lower()}",
+                    "label": f"{state} payroll tax registration number",
+                    "pattern": r"^[A-Za-z0-9][A-Za-z0-9 /-]{2,29}$",
+                    "example": "PT-1234567",
+                    "primary": False,
+                    "compliance_only": True,
+                }
+                for state in ("NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT")
+            ],
         ],
     },
     # ── Caribbean production jurisdictions (2026-09-21) ──────────────────

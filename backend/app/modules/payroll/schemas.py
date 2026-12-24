@@ -3310,6 +3310,15 @@ class AUSuperstreamGenerateRequest(BaseModel):
     payroll_run_id: int
 
 
+class AUBasGenerateRequest(BaseModel):
+    """Australia reports P2: BAS PAYG withholding for one month (period 1 = July ... 12 = June) or quarter (1-4) of a
+    financial year ("2026-27")."""
+    report_template_id: int
+    financial_year: str
+    cycle: str  # "MONTHLY" | "QUARTERLY"
+    period: int
+
+
 class AUPayrollTaxReturnGenerateRequest(BaseModel):
     report_template_id: int
     work_state: str  # "NSW" | "VIC" | "QLD" | "WA" | "SA" | "TAS" | "ACT" | "NT"

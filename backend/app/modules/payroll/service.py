@@ -12145,6 +12145,8 @@ _REPORT_COMPONENTS_BY_TYPE = {
         # Australia reports P1 (2026-12-24): the pay event's own totals (specimen page 5).
         ("pay_event", "Pay Event"),
     ],
+    # Australia reports P2 (2026-12-24): BAS PAYG withholding W1 / W2 for a month or quarter.
+    "AU_BAS": [("employer_info", "Employer Information"), ("bas", "PAYG Withholding")],
     # Caribbean 7 (2026-09-22, Group D gap-closure) — each is a per
     # EMPLOYEE, per PAYROLL RUN itemized statutory pay-component
     # statement generated via the generic field mapper (no bespoke
@@ -14005,6 +14007,7 @@ _CATALOG_GENERATORS = {
     ("AU", "SUPERSTREAM"): "au_superstream",
     # Australia reports P1 (2026-12-24): the STP Pay Event has its own generator (year-to-date figures).
     ("AU", "STP"): "au_stp",
+    ("AU", "AU_BAS"): "au_bas",
 }
 
 
@@ -30979,6 +30982,76 @@ def generate_au_stp_pay_event(
     return row
 
 
+def generate_au_bas_payg(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, cycle: str, period: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """BAS PAYG withholding, W1 and W2, for one month or quarter of an Australian financial year (Australia reports
+    P2, 2026-12-24): finalized Australian payroll by pay date, reconciled to the STP Pay Events generated for the same
+    runs, with the ATO payments recorded under Statutory records. A period with no Australian pay is a nil BAS, not a
+    refusal. Refuses only this report when the ABN is missing; payroll is not affected."""
+    from app.modules.payroll import au_reports, statutory_records
+
+    template = _do_month_template(db, report_template_id, "AU_BAS", "generate_au_bas_payg")
+    ids = employer_registration_ids(db, organization_id)
+    abn = au_reports.require_abn("The BAS (PAYG withholding)", ids)
+    bas = au_reports.bas_period(financial_year, cycle, period)
+    rows = report_finalized_payslips(db, organization_id, bas["start"], bas["end"],
+                                     country_codes=au_reports.AU_PAYSLIP_COUNTRY_CODES)
+    run_ids = list({run.id for _i, run, _w in rows})
+    stp_by_run = {}
+    for report in (db.query(GeneratedReport)
+                   .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "STP",
+                           GeneratedReport.status == "Generated", GeneratedReport.payroll_run_id.in_(run_ids or [-1]))
+                   .order_by(GeneratedReport.id).all()):
+        stp_by_run[report.payroll_run_id] = (report.rendered_data or {}).get("employerTotals") or {}
+    payments = statutory_records.active_records(db, organization_id, "AU_BAS_PAYMENT", bas["key"])
+    employer_cycle = (ids.get("bas_cycle") or "").strip().upper() or None
+    built = au_reports.bas_sections(rows, stp_by_run, payments, bas, employer_cycle)
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "employer_abn": abn,
+                  "w1": built["w1"], "w2": built["w2"], "stsl_component": built["stsl"],
+                  "paid_to_ato": built["paid"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"financialYear": financial_year, "cycle": bas["cycle"], "period": period, "key": bas["key"],
+                   "label": bas["label"], "periodStart": bas["start"].isoformat(), "periodEnd": bas["end"].isoformat()},
+        "employeeCount": built["employeeCount"],
+        "dueDate": bas["dueDate"].isoformat(),
+        "formDetails": [{"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "abn", "label": "ABN", "value": abn}, *built["formDetails"]],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, bas["start"], bas["end"], financial_year, bas["key"],
+                               rendered, actor_id)
+
+
+def _au_payroll_tax_annual_projection(db: Session, organization_id: int, state: str, projected_wages: float, as_of):
+    """The payroll tax a full year's projected taxable wages attract in `state`, with the payroll engine's own annual
+    formula and the state's configured threshold and rates. None when the state's rates aren't configured (a bracket
+    state with no brackets) or its schedule can't be computed - never a guess."""
+    from types import SimpleNamespace
+    from app.modules.payroll.engine.countries import australia
+
+    annual_fn = australia._AU_STATE_PAYROLL_TAX_ANNUAL_FN.get(state)
+    if annual_fn is None:
+        return None
+    rate_map, slabs = get_state_scoped_config(db, "AU", state, as_of=as_of)
+    if state in ("NSW", "TAS", "ACT") and not slabs:
+        return None
+    compliance = db.query(CompanyComplianceDetails).filter(
+        CompanyComplianceDetails.organization_id == organization_id).first()
+    ctx = SimpleNamespace(state_slabs=slabs, rate_map=rate_map,
+                          au_payroll_tax_regional_status=getattr(compliance, "au_payroll_tax_regional_status", None),
+                          au_national_taxable_wages_ytd_before=None)
+    try:
+        return float(annual_fn(Decimal(str(projected_wages)), ctx))
+    except australia.AuScheduleNotYetImplementedError:
+        return None
+
+
 def generate_au_state_payroll_tax_return(
     db: Session, organization_id: int, report_template_id: int,
     work_state: str, period_start, period_end, actor_id: Optional[int] = None,
@@ -31039,6 +31112,63 @@ def generate_au_state_payroll_tax_return(
             "payslip_count": len(items),
         },
     }
+
+    # Australia reports P2 (2026-12-24): the financial year so far in this state, projected to a full year, and
+    # whether that is above the state's threshold (specimen A5). Same payslips and statuses as the totals above.
+    from app.modules.payroll import au_reports
+
+    fy_start, _fy_end, fy_label = au_reports.financial_year(period_end)
+    year_items = (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(
+            PayslipItem.organization_id == organization_id,
+            PayslipItem.work_state == work_state,
+            PayrollRun.period_end >= fy_start,
+            PayrollRun.period_end <= period_end,
+            PayrollRun.status.in_(_INDIA_FORM_138_FINALIZED_STATUSES),
+        )
+        .all()
+    )
+    ytd_wages = float(sum((_contribution_pay(i) for i in year_items), Decimal("0")))
+    ytd_super = float(sum((Decimal(str(i.employer_pension or 0)) for i in year_items), Decimal("0")))
+    months_elapsed = (period_end.year * 12 + period_end.month) - (fy_start.year * 12 + fy_start.month) + 1
+    projected_wages = round((ytd_wages + ytd_super) / months_elapsed * 12, 2) if months_elapsed else 0.0
+    charity_exempt = bool(getattr(company, "au_payroll_tax_charity_exempt", False)) if company else False
+    annual_tax = 0.0 if charity_exempt else _au_payroll_tax_annual_projection(
+        db, organization_id, work_state, projected_wages, period_end)
+    ids = employer_registration_ids(db, organization_id)
+    registration = (ids.get(f"payroll_tax_reg_{work_state.lower()}") or "").strip() or None
+    projection = au_reports.payroll_tax_projection(
+        work_state, ytd_wages, ytd_super, months_elapsed, annual_tax, registration, float(total_employer_payroll_tax))
+    warnings = list(projection["warnings"])
+    if charity_exempt:
+        warnings.append({"level": "INFO", "code": "PAYROLL_TAX_EXEMPT",
+                         "message": "Your organisation is recorded as exempt from payroll tax (charity / public "
+                                    "benefit), so no payroll tax is projected."})
+    rendered_data.update({
+        "projection": {"financialYear": fy_label, "taxableWagesYtd": projection["taxableYtd"],
+                       "projectedTaxableWages": projection["projected"], "projectedTax": projection["projectedTax"],
+                       "status": projection["status"]},
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": company.name if company else au_reports.NOT_RECORDED},
+            {"key": "abn", "label": "ABN", "value": employer_reference_value("au_abn", ids) or au_reports.NOT_RECORDED},
+            {"key": "state", "label": "State or territory", "value": work_state},
+            {"key": "period", "label": "Return period", "value": f"{period_start.isoformat()} to {period_end.isoformat()}"},
+            {"key": "financialYear", "label": "Financial year", "value": fy_label},
+        ],
+        "formSections": [
+            {"key": "period", "title": "This return period", "kind": "list", "rows": [
+                {"key": "wages", "label": "Wages paid", "value": float(total_wages), "type": "currency"},
+                {"key": "employees", "label": "Employees", "value": str(len(distinct_employees))},
+                {"key": "tax", "label": "Payroll tax charged by payroll", "value": float(total_employer_payroll_tax),
+                 "type": "currency"},
+            ]},
+            {"key": "year", "title": "Financial year and threshold", "kind": "list", "rows": projection["rows"],
+             "note": "Projected at the same monthly rate as the year so far. Super guarantee counts as taxable wages."},
+        ],
+        "validation": warnings,
+    })
 
     scope_key = f"AU_PAYROLL_TAX:{work_state}:{period_start.isoformat()}:{period_end.isoformat()}"
     existing = (

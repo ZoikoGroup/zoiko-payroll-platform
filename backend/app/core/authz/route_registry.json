@@ -3529,6 +3529,28 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/au/reports/bas",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "bas",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/au/reports/payroll-tax-return",
    "data_class": "worker",
    "action": "create",

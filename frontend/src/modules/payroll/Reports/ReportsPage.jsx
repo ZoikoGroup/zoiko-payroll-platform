@@ -56,6 +56,7 @@ const BUILTIN_TOOLS = {
     { id: "ca-wsdrf", label: "Quebec WSDRF", icon: Landmark },
     { id: "ca-statutory-records", label: "Statutory records", icon: FileText },
   ],
+  AU: [{ id: "au-statutory-records", label: "Statutory records", icon: FileText }],
   PR: [{ id: "pr-asume", label: "ASUME Reporting", icon: FileText }],
   CH: [{ id: "ch-elm", label: "ELM submissions", icon: Landmark }],
   NL: [
@@ -71,6 +72,7 @@ const BUILTIN_PANELS = {
   "uk-employer-charges": () => <UKEmployerChargesPanel />,
   "uk-statutory-records": () => <StatutoryRecordsPanel country="UK" />,
   "ca-statutory-records": () => <StatutoryRecordsPanel country="CA" />,
+  "au-statutory-records": () => <StatutoryRecordsPanel country="AU" />,
   "in-form-138": (props) => <INForm138Panel {...props} />,
   "ca-pd7a": (props) => <CAPd7aPanel {...props} />,
   "ca-wsdrf": () => <CAWsdrfPanel />,

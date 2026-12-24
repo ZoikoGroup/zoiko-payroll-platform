@@ -153,3 +153,54 @@ def test_generate_au_state_payroll_tax_return_rejects_mismatched_state(db, organ
         assert False, "expected BadRequestException"
     except BadRequestException:
         pass
+
+
+def test_au_payroll_tax_return_projects_the_financial_year_against_the_threshold(db, organization):
+    """Australia reports P2 (specimen A5): the return adds the financial year so far in the state (wages + super
+    guarantee), projected to 12 months, and the payroll tax that projection attracts with the engine's own annual
+    formula: liable or below the threshold, and "not available" when the state's rates aren't configured."""
+    from app.modules.payroll.models import PayslipItem
+
+    creator = _make_user(db, "au-state-tax-proj-creator@test.example.com")
+    approver = _make_user(db, "au-state-tax-proj-approver@test.example.com")
+    _make_au_company(db, organization.id)
+    for month in (7, 8, 9):
+        _run, _employee, item = _make_au_run_with_payslip(
+            db, organization.id, period_label=f"WA {month}", period_start=date(2026, month, 1),
+            period_end=date(2026, month, 28), pay_date=date(2026, month, 28), employer_payroll_tax=0, work_state="WA",
+            employee_code="AU-STATE-WA",
+        )
+        db.query(PayslipItem).filter(PayslipItem.id == item.id).update({"employer_pension": 12000})
+    db.commit()
+
+    wa = service.upsert_report_template(
+        db, ReportTemplateUpsert(
+            templateKey="AU-PAYROLL-TAX-WA", name="Western Australia Payroll Tax Return", reportType="AU_PAYROLL_TAX_RETURN",
+            jurisdictionCountry="AU", jurisdictionState="WA", reportingYear="2026-27", documentScope="AGGREGATE",
+        ), actor_id=creator.id,
+    )
+    service.set_report_template_approver(db, wa.id, actor_id=approver.id)
+    service.set_report_template_status(db, wa.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, wa.id, "Active", actor_id=creator.id)
+
+    report = service.generate_au_state_payroll_tax_return(db, organization.id, wa.id, "WA", date(2026, 9, 1),
+                                                          date(2026, 9, 30))
+    data = report.rendered_data
+    assert data["totals"]["total_employer_payroll_tax"] == 0.0  # the existing totals are unchanged
+    projection = data["projection"]
+    assert projection["financialYear"] == "2026-27"
+    assert projection["taxableWagesYtd"] == 336000.0  # 3 x (100,000 wages + 12,000 super)
+    assert projection["projectedTaxableWages"] == 1344000.0  # 336,000 / 3 months x 12
+    assert projection["projectedTax"] > 0 and projection["status"].startswith("Liable")
+    assert "PAYROLL_TAX_NOT_REGISTERED" in {w["code"] for w in data["validation"]}
+
+    # NSW has no payroll-tax brackets configured in this database: projection not available, never a guess.
+    _make_au_run_with_payslip(
+        db, organization.id, period_label="NSW Jul", period_start=date(2026, 7, 1), period_end=date(2026, 7, 31),
+        pay_date=date(2026, 7, 31), employer_payroll_tax=0,
+    )
+    nsw = _build_au_nsw_template(db, creator, approver)
+    nsw_report = service.generate_au_state_payroll_tax_return(db, organization.id, nsw.id, "NSW", date(2026, 7, 1),
+                                                              date(2026, 7, 31))
+    assert nsw_report.rendered_data["projection"]["projectedTax"] is None
+    assert "PAYROLL_TAX_RATES_NOT_CONFIGURED" in {w["code"] for w in nsw_report.rendered_data["validation"]}
