@@ -2300,7 +2300,7 @@ def test_uk_ca_form_pdfs_read_the_stored_report_and_print_the_full_ni_number_or_
                      "not the CRA / Revenu Québec / Service Canada filing"):
         assert expected in text, expected
 
-    with pytest.raises(BadRequestException, match="not a UK or Canada form"):
+    with pytest.raises(BadRequestException, match="not a UK, Canada, Australia or United States form"):
         uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, SimpleNamespace(report_type="FORM_130"))
 
 
@@ -2599,7 +2599,7 @@ def test_generate_us_w2_computes_boxes_from_ytd_payslips(db, organization):
     assert values["box5_medicare_wages"] == 16000.0
     assert values["box6_medicare_tax"] == 232.0
     assert values["box17_state_tax"] == 400.0
-    assert values["stateLines"] == [{"state": "CA", "stateWages": 16000.0, "stateIncomeTax": 400.0}]
+    assert values["stateLines"] == [{"state": "CA", "employerStateId": None, "stateWages": 16000.0, "stateIncomeTax": 400.0}]
     assert values["localityLines"] == []
 
 
@@ -2634,8 +2634,8 @@ def test_generate_us_w2_handles_multiple_states_as_repeating_groups(db, organiza
     generated = service.generate_us_w2(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
     values = generated.rendered_data["employees"][0]["values"]
     assert values["stateLines"] == [
-        {"state": "CA", "stateWages": 6000.0, "stateIncomeTax": 300.0},
-        {"state": "NY", "stateWages": 7000.0, "stateIncomeTax": 350.0},
+        {"state": "CA", "employerStateId": None, "stateWages": 6000.0, "stateIncomeTax": 300.0},
+        {"state": "NY", "employerStateId": None, "stateWages": 7000.0, "stateIncomeTax": 350.0},
     ]
 
 
@@ -2653,7 +2653,8 @@ def test_generate_us_w2_includes_local_and_box14_lines(db, organization):
     template = _build_us_w2_template(db, creator, approver, key="US-W2-LOCAL-TEST")
     generated = service.generate_us_w2(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
     values = generated.rendered_data["employees"][0]["values"]
-    assert values["localityLines"] == [{"locality": "PHILADELPHIA", "localWages": 8000.0, "localIncomeTax": 50.0}]
+    assert values["localityLines"] == [{"locality": "PHILADELPHIA", "localityName": "PHILADELPHIA", "localWages": 8000.0,
+                                        "localIncomeTax": 50.0}]
     assert values["box14_sdi"] == 120.0
     assert values["box14_state_program"] == 30.0
 
@@ -2824,10 +2825,11 @@ def test_generate_us_941_sums_quarter_wages_and_taxes(db, organization):
     assert generated.reporting_period == "Q1"
     values = generated.rendered_data["employer"]
     assert values["employer_ein"] == "11-2223334"
-    assert values["line1_employee_count"] == 1
+    # Line 1 counts employees paid in the pay period that includes 12 March; these runs end in January and February.
+    assert values["line1_employee_count"] == 0
     assert values["line2_wages"] == 16000.0
     assert values["line3_federal_tax_withheld"] == 1600.0
-    assert values["line5a_ss_wages"] == 16000.0  # derived from tax/rate, well under the wage base
+    assert values["line5a_ss_wages"] == 16000.0  # the pay contributions were worked out on, under the wage base
     assert values["line5a_ss_tax"] == 992.0 + 992.0  # employee + employer (6.2% each on the same base)
     assert values["line5c_medicare_wages"] == 16000.0
     assert generated.rendered_data["employeeCount"] == 1
@@ -2836,7 +2838,7 @@ def test_generate_us_941_sums_quarter_wages_and_taxes(db, organization):
 def test_generate_us_941_excludes_other_quarters_and_unfinalized_runs(db, organization):
     creator = _make_user(db, "creator_941b@test.example.com")
     approver = _make_user(db, "approver_941b@test.example.com")
-    _make_company(db, organization.id, country="US")
+    _make_company(db, organization.id, country="US", employer_id="11-2223334")
     employee = _make_us_employee(db, organization.id, code="E941B")
 
     _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 2, 15), gross_pay=8000)
@@ -2868,10 +2870,113 @@ def test_generate_us_941_rejects_invalid_quarter(db, organization):
         service.generate_us_941(db, organization.id, template.id, 2026, 5)
 
 
+def _build_us_simple_template(db, creator, approver, report_type, key, components):
+    template = service.upsert_report_template(
+        db, ReportTemplateUpsert(templateKey=key, name=report_type, reportType=report_type, jurisdictionCountry="US",
+                                 reportingYear="2026", documentScope="AGGREGATE"), actor_id=creator.id)
+    for component_key, label in components:
+        component = service.upsert_report_component(
+            db, template.id, ReportTemplateComponentUpsert(componentKey=component_key, label=label), actor_id=creator.id)
+        service.upsert_report_field(db, component.id, ReportTemplateFieldUpsert(
+            fieldKey="employer_name" if component_key == "employer_info" else f"{component_key}_total", label=label,
+            fieldType="text", dataSourceKind="EMPLOYER_PROFILE", sourceColumn="name"), actor_id=creator.id)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_us_941_lines_additional_medicare_cents_and_deposits(db, organization):
+    """US reports P2: Social Security wages stop at the wage base, wages over $200,000 are line 5d, line 7 is the
+    rounding left between tax withheld and the statutory rates, line 13 is the recorded 941 deposits."""
+    from app.modules.payroll import statutory_records as sr
+
+    creator = _make_user(db, "creator_941f@test.example.com")
+    approver = _make_user(db, "approver_941f@test.example.com")
+    _make_company(db, organization.id, country="US", employer_id="23-4567890")
+    rich = _make_us_employee(db, organization.id, code="E941F")
+    # 180,000 in Q1-Q2, then 30,000 in Q3: 4,500 of it is under the 184,500 wage base, 10,000 is over 200,000.
+    _make_us_run_with_payslip(db, organization.id, rich.id, date(2026, 6, 30), gross_pay=180000, federal_income_tax=0,
+                              social_security=0, medicare=0, employer_social_security=0, employer_medicare=0)
+    run, _ = _make_us_run_with_payslip(db, organization.id, rich.id, date(2026, 9, 25), gross_pay=30000,
+                                       federal_income_tax=6000, social_security=279.0, medicare=525.0,
+                                       employer_social_security=279.0, employer_medicare=435.0)
+    run.period_start = date(2026, 9, 1)
+    db.commit()
+    sr.record(db, organization.id, record_type="US_FEDERAL_DEPOSIT", period_key="2026-Q3",
+              data={"form": "941", "amount": "7000", "paidDate": "2026-09-30", "liabilityDate": "2026-09-25"})
+    template = _build_us_941_template(db, creator, approver, key="US-941-P2-TEST")
+    generated = service.generate_us_941(db, organization.id, template.id, 2026, 3, actor_id=creator.id)
+
+    t = generated.rendered_data["employerTotals"]
+    assert t["line1_employee_count"] == 1                       # the September run covers 12 September
+    assert t["line5a_ss_wages"] == 4500.0 and t["line5a_ss_tax"] == 558.0
+    assert t["line5c_medicare_wages"] == 30000.0 and t["line5c_medicare_tax"] == 870.0
+    assert t["line5d_addl_medicare_wages"] == 10000.0 and t["line5d_addl_medicare_tax"] == 90.0
+    assert t["line6_total_taxes_before_adjustments"] == 7518.0  # 6,000 + 558 + 870 + 90
+    assert t["line7_fractions_of_cents"] == 0.0                 # withheld 6,000 + 558 + 960 = 7,518
+    assert t["line12_total_taxes_after_adjustments_and_credits"] == 7518.0
+    assert t["line13_total_deposits"] == 7000.0 and t["line14_balance_due"] == 518.0
+    assert generated.rendered_data["dueDate"] == "2026-11-02"
+    codes = {w["code"] for w in generated.rendered_data["validation"]}
+    assert {"DEPOSIT_SCHEDULE_MISSING", "SIGNATORY_MISSING"} <= codes
+
+
+def test_us_941_refuses_without_an_ein_and_schedule_b_matches_line_12(db, organization):
+    from app.modules.payroll import statutory_records as sr
+
+    creator = _make_user(db, "creator_941g@test.example.com")
+    approver = _make_user(db, "approver_941g@test.example.com")
+    company = _make_company(db, organization.id, country="US")
+    employee = _make_us_employee(db, organization.id, code="E941G")
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 7, 10))    # Friday
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 7, 24))    # Friday
+    template_941 = _build_us_941_template(db, creator, approver, key="US-941-P2-NOEIN")
+    with pytest.raises(BadRequestException, match="EIN"):
+        service.generate_us_941(db, organization.id, template_941.id, 2026, 3)
+
+    company.employer_id = "23-4567890"
+    company.tax_identifiers = {"deposit_schedule": "SEMIWEEKLY"}
+    db.commit()
+    sr.record(db, organization.id, record_type="US_FEDERAL_DEPOSIT", period_key="2026-Q3",
+              data={"form": "941", "amount": "2024", "paidDate": "2026-07-15", "liabilityDate": "2026-07-10"})
+    template_b = _build_us_simple_template(db, creator, approver, "US_941_SCHEDULE_B", "US-941B-P2-TEST",
+                                           [("employer_info", "Employer"), ("liabilities", "Liabilities")])
+    report = service.generate_us_941_schedule_b(db, organization.id, template_b.id, 2026, 3, actor_id=creator.id)
+    data = report.rendered_data
+    rows = data["formSections"][0]["rows"]
+    # Each payday: 800 income tax + 992 Social Security + 232 Medicare = 2,024.
+    assert [r["liability"] for r in rows[:2]] == [2024.0, 2024.0]
+    assert rows[0]["depositDue"] == "2026-07-15" and rows[0]["status"] == "Paid on time"
+    assert rows[1]["depositDue"] == "2026-07-29" and rows[1]["status"] == "Not recorded"
+    assert rows[2]["liability"] == 4048.0
+    recon = {r["check"]: r for r in data["formSections"][-1]["rows"]}
+    assert recon["Schedule B total = Form 941 line 12"]["result"] == "Matched"
+    assert any(w["code"] == "DEPOSIT_NOT_MATCHED" for w in data["validation"])
+
+
+def test_us_944_943_check_follows_the_irs_notice_and_agricultural_setting(db, organization):
+    creator = _make_user(db, "creator_944@test.example.com")
+    approver = _make_user(db, "approver_944@test.example.com")
+    company = _make_company(db, organization.id, country="US", employer_id="23-4567890")
+    template = _build_us_simple_template(db, creator, approver, "US_944_943_CHECK", "US-944-943-TEST",
+                                         [("employer_info", "Employer"), ("applicability", "Applicability")])
+    report = service.generate_us_944_943_check(db, organization.id, template.id, 2026)
+    rows = report.rendered_data["formSections"][0]["rows"]
+    assert [r["result"] for r in rows] == ["Not applicable", "Not applicable"]
+
+    company.tax_identifiers = {"form_944_notice_date": "2026-01-15", "agricultural_employer": "YES"}
+    db.commit()
+    report = service.generate_us_944_943_check(db, organization.id, template.id, 2026)
+    rows = report.rendered_data["formSections"][0]["rows"]
+    assert rows[0]["result"].startswith("Applies") and rows[1]["result"].startswith("Applies")
+    assert {d["key"]: d["value"] for d in report.rendered_data["formDetails"]}["returnFiled"] == "Form 944 (annual)"
+
+
 def test_generate_us_941_regenerating_supersedes_prior(db, organization):
     creator = _make_user(db, "creator_941e@test.example.com")
     approver = _make_user(db, "approver_941e@test.example.com")
-    _make_company(db, organization.id, country="US")
+    _make_company(db, organization.id, country="US", employer_id="11-2223334")
     employee = _make_us_employee(db, organization.id, code="E941E")
     _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 1, 15))
 
@@ -2960,12 +3065,15 @@ def test_generate_us_940_caps_futa_wages_per_employee(db, organization):
 def test_generate_us_940_sums_multiple_employees(db, organization):
     creator = _make_user(db, "creator_940b@test.example.com")
     approver = _make_user(db, "approver_940b@test.example.com")
-    _make_company(db, organization.id, country="US")
+    _make_company(db, organization.id, country="US", employer_id="22-3334445")
     emp1 = _make_us_employee(db, organization.id, code="E940B1")
     emp2 = _make_us_employee(db, organization.id, code="E940B2")
 
-    _make_us_run_with_payslip(db, organization.id, emp1.id, date(2026, 6, 30), gross_pay=5000, employer_futa=30)
-    _make_us_run_with_payslip(db, organization.id, emp2.id, date(2026, 6, 30), gross_pay=6000, employer_futa=36)
+    # State unemployment tax paid on both, so the 5.4% credit applies: 11,000 x 0.6% = 66.
+    _make_us_run_with_payslip(db, organization.id, emp1.id, date(2026, 6, 30), gross_pay=5000, employer_futa=30,
+                              employer_sui=100)
+    _make_us_run_with_payslip(db, organization.id, emp2.id, date(2026, 6, 30), gross_pay=6000, employer_futa=36,
+                              employer_sui=120)
 
     template = _build_us_940_template(db, creator, approver, key="US-940-MULTI-TEST")
     generated = service.generate_us_940(db, organization.id, template.id, 2026, actor_id=creator.id)
@@ -2987,7 +3095,7 @@ def test_generate_us_940_rejects_wrong_report_type(db, organization):
 def test_generate_us_940_regenerating_supersedes_prior(db, organization):
     creator = _make_user(db, "creator_940d@test.example.com")
     approver = _make_user(db, "approver_940d@test.example.com")
-    _make_company(db, organization.id, country="US")
+    _make_company(db, organization.id, country="US", employer_id="22-3334445")
     employee = _make_us_employee(db, organization.id, code="E940D")
     _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 5, 31), employer_futa=48)
 
@@ -2997,6 +3105,276 @@ def test_generate_us_940_regenerating_supersedes_prior(db, organization):
     db.refresh(first)
     assert first.status == "Superseded"
     assert second.status == "Generated"
+
+
+def test_us_940_lines_credit_and_deposits(db, organization):
+    """US reports P3: pay with no state unemployment tax gets no credit (line 9), the 940 deposits are line 13, and
+    Part 5 splits the year's FUTA tax by quarter."""
+    from app.modules.payroll import statutory_records as sr
+
+    creator = _make_user(db, "creator_940e@test.example.com")
+    approver = _make_user(db, "approver_940e@test.example.com")
+    _make_company(db, organization.id, country="US", employer_id="22-3334445")
+    employee = _make_us_employee(db, organization.id, code="E940E")
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 1, 31), gross_pay=5000, employer_futa=300)
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 4, 30), gross_pay=5000, employer_futa=120)
+    sr.record(db, organization.id, record_type="US_FEDERAL_DEPOSIT", period_key="2026-Q2",
+              data={"form": "940", "amount": "400", "paidDate": "2026-07-31"})
+    template = _build_us_940_template(db, creator, approver, key="US-940-P3-TEST")
+    generated = service.generate_us_940(db, organization.id, template.id, 2026, actor_id=creator.id)
+    t = generated.rendered_data["employerTotals"]
+    assert t["total_payments"] == 10000.0 and t["payments_over_wage_base"] == 3000.0
+    assert t["futa_taxable_wages"] == 7000.0
+    assert t["futa_tax_before_adjustments"] == 42.0 and t["line9_all_wages_excluded"] == 378.0
+    assert t["futa_tax_due"] == 420.0 and t["futa_deposits"] == 400.0 and t["balance_due"] == 20.0
+    part5 = generated.rendered_data["formSections"][1]["rows"]
+    assert [r["liability"] for r in part5] == [300.0, 120.0, 0.0, 0.0, 420.0]
+    assert generated.rendered_data["dueDate"] == "2027-02-01"
+    assert not any(w["code"] == "FUTA_DIFFERS" for w in generated.rendered_data["validation"])
+
+
+def test_us_940_credit_reduction_goes_to_schedule_a():
+    from types import SimpleNamespace as N
+    from app.modules.payroll import us_reports as u
+
+    rows = [(N(id=1, employee_id=1, gross_pay=9000, work_state="CA", employer_sui=50, employer_futa=63), None,
+             date(2026, 2, 27)),
+            (N(id=2, employee_id=2, gross_pay=4000, work_state="New York", employer_sui=20, employer_futa=36), None,
+             date(2026, 2, 27))]
+    built = u.form_940(rows, year=2026, futa_pay=lambda i: i.gross_pay, wage_base=7000.0,
+                       rates={"futa": 6.0, "credit": 5.4, "creditReduction": 0.9}, deposits=[])
+    assert built["line7"] == 11000.0 and built["line8"] == 66.0
+    assert built["line11"] == 99.0 and built["line12"] == 165.0
+    assert built["states"] == ["CA", "NY"]
+    schedule_a = next(s for s in built["formSections"] if s["key"] == "scheduleA")
+    assert [(r["state"], r["amount"]) for r in schedule_a["rows"]] == [("California", 63.0), ("New York", 36.0)]
+
+
+def test_us_state_withholding_return_and_annual_reconciliation(db, organization):
+    from app.modules.payroll import statutory_records as sr
+
+    creator = _make_user(db, "creator_stwh@test.example.com")
+    approver = _make_user(db, "approver_stwh@test.example.com")
+    company = _make_company(db, organization.id, country="US", employer_id="22-3334445")
+    company.jurisdiction_state = "PA"
+    company.tax_identifiers = {"state_tax_id": "12345678", "other_state_wh_accounts": "NJ=999"}
+    db.commit()
+    pa = _make_us_employee(db, organization.id, code="ESTWH1")
+    ny = _make_us_employee(db, organization.id, code="ESTWH2")
+    tx = _make_us_employee(db, organization.id, code="ESTWH3")
+    _make_us_run_with_payslip(db, organization.id, pa.id, date(2026, 7, 31), state_income_tax=245.6, work_state="PA")
+    _make_us_run_with_payslip(db, organization.id, pa.id, date(2026, 8, 31), state_income_tax=245.6, work_state="PA")
+    _make_us_run_with_payslip(db, organization.id, ny.id, date(2026, 8, 31), state_income_tax=400, work_state="New York")
+    _make_us_run_with_payslip(db, organization.id, tx.id, date(2026, 8, 31), state_income_tax=0, work_state="TX")
+    _make_us_run_with_payslip(db, organization.id, pa.id, date(2026, 2, 27), state_income_tax=245.6, work_state="PA")
+    sr.record(db, organization.id, record_type="US_STATE_WH_DEPOSIT", period_key="2026-07",
+              data={"state": "PA", "amount": "245.60", "paidDate": "2026-08-14"})
+    sr.record(db, organization.id, record_type="US_STATE_WH_DEPOSIT", period_key="2026-08",
+              data={"state": "PA", "amount": "245.60", "paidDate": "2026-09-15"})
+
+    quarterly = _build_us_simple_template(db, creator, approver, "US_STATE_WH_RETURN", "US-STWH-Q-TEST",
+                                          [("employer_info", "Employer"), ("states", "States")])
+    report = service.generate_us_state_wh_return(db, organization.id, quarterly.id, 2026, 3, actor_id=creator.id)
+    rows = {r["state"]: r for r in report.rendered_data["formSections"][0]["rows"]}
+    assert set(rows) == {"Pennsylvania", "New York", "Total"}           # Texas has no state income tax
+    assert rows["Pennsylvania"]["account"] == "12345678"
+    assert rows["Pennsylvania"]["withheld"] == 491.2 and rows["Pennsylvania"]["balance"] == 0.0
+    assert rows["New York"]["account"] == "Not recorded" and rows["New York"]["balance"] == 400.0
+    assert report.rendered_data["dueDate"] == "2026-11-02"            # 31 Oct is a Saturday
+    codes = {w["code"] for w in report.rendered_data["validation"]}
+    assert {"STATE_ACCOUNT_MISSING", "STATE_DEPOSITS_DIFFER"} <= codes
+
+    annual = _build_us_simple_template(db, creator, approver, "US_STATE_WH_ANNUAL", "US-STWH-Y-TEST",
+                                       [("employer_info", "Employer"), ("states", "States")])
+    annual.jurisdiction_state = "PA"                                 # a Pennsylvania-only REV-1667 template
+    db.commit()
+    report = service.generate_us_state_wh_annual(db, organization.id, annual.id, 2026, actor_id=creator.id)
+    rows = report.rendered_data["formSections"][0]["rows"]
+    assert len(rows) == 1 and rows[0]["state"] == "Pennsylvania" and rows[0]["w2Count"] == 1
+    assert (rows[0]["q1"], rows[0]["q3"], rows[0]["withheld"]) == (245.6, 491.2, 736.8)
+    assert rows[0]["deposited"] == 491.2 and rows[0]["difference"] == 245.6
+    assert "REV-1667" in report.rendered_data["formSections"][0]["note"]
+    assert report.rendered_data["dueDate"] == "2027-02-01"
+
+
+def test_us_pa_local_eit_return_splits_eit_and_lst_by_psd(db, organization):
+    """US reports P4: local tax on the payslip is split into earned income tax (pay x the higher of the work
+    non-resident and home resident rates) and the local services tax, grouped by the work PSD code."""
+    from app.modules.payroll import statutory_records as sr
+    from app.modules.payroll.models import LocalityDataset, LocalityRate
+
+    creator = _make_user(db, "creator_eit@test.example.com")
+    approver = _make_user(db, "approver_eit@test.example.com")
+    company = _make_company(db, organization.id, country="US", employer_id="22-3334445")
+    company.tax_identifiers = {"local_psd_code": "700101"}
+    db.commit()
+    dataset = LocalityDataset(jurisdiction_country="US", jurisdiction_state="PA", version="EIT-TEST", status="Active")
+    db.add(dataset)
+    db.commit()
+    db.add_all([
+        LocalityRate(locality_dataset_id=dataset.id, locality_code="700101", locality_type="PSD_EIT_LST",
+                     locality_name="Work Borough", resident_rate_pct=Decimal("3.0"), nonresident_rate_pct=Decimal("1.0"),
+                     flat_amount=Decimal("52"), tax_collector_id="Keystone Collections Group"),
+        LocalityRate(locality_dataset_id=dataset.id, locality_code="060101", locality_type="PSD_EIT_LST",
+                     locality_name="Home Township", resident_rate_pct=Decimal("1.5"), nonresident_rate_pct=Decimal("1.0")),
+    ])
+    db.commit()
+    commuter = _make_us_employee(db, organization.id, code="EEIT1")
+    commuter.residence_locality = "060101"
+    local = _make_us_employee(db, organization.id, code="EEIT2")
+    nj = _make_us_employee(db, organization.id, code="EEIT3")
+    db.commit()
+    _make_us_run_with_payslip(db, organization.id, commuter.id, date(2026, 7, 31), work_state="PA",
+                              work_locality="700101", local_tax=124.33)
+    _make_us_run_with_payslip(db, organization.id, local.id, date(2026, 7, 31), work_state="PA",
+                              work_locality=None, local_tax=244.33)          # falls back to the employer's PSD
+    _make_us_run_with_payslip(db, organization.id, nj.id, date(2026, 7, 31), work_state="NJ", local_tax=10)
+    sr.record(db, organization.id, record_type="US_LOCAL_TAX_PAYMENT", period_key="2026-Q3",
+              data={"psdCode": "700101", "taxType": "BOTH", "amount": "368.66", "paidDate": "2026-08-15"})
+
+    quarterly = _build_us_simple_template(db, creator, approver, "US_LOCAL_EIT_RETURN", "US-EIT-Q-TEST",
+                                          [("employer_info", "Employer"), ("psd", "PSD")])
+    report = service.generate_us_local_eit_return(db, organization.id, quarterly.id, 2026, 3, actor_id=creator.id)
+    data = report.rendered_data
+    psd = data["formSections"][0]["rows"][0]
+    assert (psd["psd"], psd["locality"], psd["collector"]) == ("700101", "Work Borough", "Keystone Collections Group")
+    assert (psd["employees"], psd["eit"], psd["lst"], psd["paid"], psd["balance"]) == (2, 360.0, 8.66, 368.66, 0.0)
+    people = {r["residencePsd"]: r for r in data["formSections"][1]["rows"]}
+    assert people["060101"]["eit"] == 120.0 and people["Not recorded"]["eit"] == 240.0
+    assert people["060101"]["ssn"] == "XXX-XX-6789"
+    codes = {w["code"] for w in data["validation"]}
+    assert {"OTHER_LOCAL_TAX", "RESIDENCE_PSD_MISSING"} <= codes and "LOCAL_PAYMENTS_DIFFER" not in codes
+    assert data["dueDate"] == "2026-11-02"
+
+    annual = _build_us_simple_template(db, creator, approver, "US_LOCAL_EIT_ANNUAL", "US-EIT-Y-TEST",
+                                       [("employer_info", "Employer"), ("psd", "PSD")])
+    report = service.generate_us_local_eit_annual(db, organization.id, annual.id, 2026, actor_id=creator.id)
+    row = report.rendered_data["formSections"][0]["rows"][0]
+    assert (row["w2Count"], row["q3"], row["total"], row["difference"]) == (2, 368.66, 368.66, 0.0)
+    assert report.rendered_data["dueDate"] == "2027-03-01"          # 28 Feb 2027 is a Sunday
+
+
+def test_us_w2_boxes_address_box13_and_pretax_warning(db, organization):
+    """US reports P5: the W-2 masks the SSN, prints the home address, box 13 retirement plan from the employee,
+    the employer's state ID in box 15, and warns that 401(k) elections are not applied by the pay calculation."""
+    from app.modules.payroll.models import EmployeePreTaxDeductionElection
+
+    creator = _make_user(db, "creator_w2p5@test.example.com")
+    approver = _make_user(db, "approver_w2p5@test.example.com")
+    company = _make_company(db, organization.id, country="US", employer_id="12-3456789")
+    company.jurisdiction_state = "CA"
+    company.tax_identifiers = {"state_tax_id": "123-4567-8"}
+    db.commit()
+    employee = _make_us_employee(db, organization.id, code="EUSW2P5")
+    employee.address_line1, employee.address_town, employee.address_postcode = "1 Main St", "Fresno", "93701"
+    employee.compliance_fields = {"ssn": "123-45-6789", "retirement_plan_participant": "true"}
+    db.add(EmployeePreTaxDeductionElection(employee_id=employee.id, earning_type="401K", amount=Decimal("500"),
+                                           effective_from=date(2026, 1, 1)))
+    db.commit()
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 3, 31))
+    template = _build_us_w2_template(db, creator, approver, key="US-W2-P5-TEST")
+    generated = service.generate_us_w2(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
+    data = generated.rendered_data
+    w2 = data["w2Values"]
+    assert w2["employee_ssn"] == "XXX-XX-6789" and w2["employee_address"] == "1 Main St, Fresno, 93701"
+    assert w2["box13_retirement_plan"] is True and w2["box1_wages"] == w2["box3_ss_wages"] == 8000.0
+    assert data["formSections"][1]["rows"][0]["employerStateId"] == "123-4567-8"
+    codes = {w["code"] for w in data["validation"]}
+    assert "PRETAX_NOT_APPLIED" in codes and "ADDRESS_MISSING" not in codes and "EIN_MISSING" not in codes
+    assert data["dueDate"] == "2027-02-01"
+
+
+def test_us_w3_reconciles_to_941s_and_lists_w2_status(db, organization):
+    creator = _make_user(db, "creator_w3@test.example.com")
+    approver = _make_user(db, "approver_w3@test.example.com")
+    _make_company(db, organization.id, country="US", employer_id="12-3456789")
+    first = _make_us_employee(db, organization.id, code="EUSW3A")
+    second = _make_us_employee(db, organization.id, code="EUSW3B")
+    _make_us_run_with_payslip(db, organization.id, first.id, date(2026, 2, 27))
+    _make_us_run_with_payslip(db, organization.id, second.id, date(2026, 8, 31))
+    w2_template = _build_us_w2_template(db, creator, approver, key="US-W2-FOR-W3")
+    service.generate_us_w2(db, organization.id, w2_template.id, first.id, "2026", actor_id=creator.id)
+    w3_template = _build_us_simple_template(db, creator, approver, "W3", "US-W3-TEST",
+                                            [("employer_info", "Employer"), ("totals", "Totals")])
+    report = service.generate_us_w3(db, organization.id, w3_template.id, 2026, actor_id=creator.id)
+    data = report.rendered_data
+    assert data["employerTotals"]["w2_count"] == 2 and data["employerTotals"]["box1_wages"] == 16000.0
+    recon = {r["check"]: r["result"] for r in data["formSections"][1]["rows"]}
+    assert all(v.startswith("Matched") for v in recon.values()), recon
+    assert sorted(r["status"] for r in data["formSections"][2]["rows"]) == ["Not produced yet", "Produced"]
+    assert any(w["code"] == "W2_NOT_PRODUCED" for w in data["validation"])
+
+    # Pay changes after the W-2 was produced: the W-3 asks for a W-2c, and the W-2c shows the changed boxes.
+    _make_us_run_with_payslip(db, organization.id, first.id, date(2026, 11, 30), gross_pay=1000, federal_income_tax=100,
+                              social_security=62, medicare=14.5)
+    report = service.generate_us_w3(db, organization.id, w3_template.id, 2026, actor_id=creator.id)
+    assert any(w["code"] == "W2C_NEEDED" for w in report.rendered_data["validation"])
+    w2c_template = _build_us_simple_template(db, creator, approver, "W2C", "US-W2C-TEST",
+                                             [("employer_info", "Employer"), ("corrections", "Corrections")])
+    w2c = service.generate_us_w2c(db, organization.id, w2c_template.id, first.id, "2026", actor_id=creator.id)
+    diffs = {c["key"]: (c["previous"], c["correct"]) for c in w2c.rendered_data["corrections"]}
+    assert diffs["box1_wages"] == (8000.0, 9000.0) and diffs["box2_federal_tax"] == (800.0, 900.0)
+    with pytest.raises(BadRequestException, match="No W-2 has been produced"):
+        service.generate_us_w2c(db, organization.id, w2c_template.id, second.id, "2026")
+
+    w3c_template = _build_us_simple_template(db, creator, approver, "W3C", "US-W3C-TEST",
+                                             [("employer_info", "Employer"), ("totals", "Totals")])
+    w3c = service.generate_us_w3c(db, organization.id, w3c_template.id, 2026, actor_id=creator.id)
+    totals = {r["box"]: r["difference"] for r in w3c.rendered_data["formSections"][0]["rows"]}
+    assert totals["Box 1 – Wages, tips, other compensation"] == 1000.0
+    assert w3c.rendered_data["employerTotals"]["w2c_count"] == 1
+
+
+def test_us_w4_record_shows_each_step_and_warns_when_missing(db, organization):
+    creator = _make_user(db, "creator_w4@test.example.com")
+    approver = _make_user(db, "approver_w4@test.example.com")
+    _make_company(db, organization.id, country="US", employer_id="12-3456789")
+    employee = _make_us_employee(db, organization.id, code="EUSW4")
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 4, 30))
+    template = _build_us_simple_template(db, creator, approver, "W4", "US-W4-TEST",
+                                         [("employee_info", "Employee"), ("w4", "W-4")])
+    report = service.generate_us_w4_record(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
+    codes = {w["code"] for w in report.rendered_data["validation"]}
+    assert {"W4_MISSING", "W4_SIGNED_DATE_MISSING"} <= codes
+
+    employee.w4_filing_status, employee.w4_form_vintage, employee.w4_step2_checkbox = "MARRIED_JOINTLY", "2020", True
+    employee.w4_dependents_credit_annual = Decimal("2000")
+    employee.compliance_fields = {"ssn": "123-45-6789", "w4_signed_date": "2026-01-05"}
+    db.commit()
+    report = service.generate_us_w4_record(db, organization.id, template.id, employee.id, "2026", actor_id=creator.id)
+    rows = {r["step"]: r["value"] for r in report.rendered_data["formSections"][0]["rows"]}
+    assert rows["Step 1(c) – Filing status"] == "Married Jointly" and rows["Step 2 – Multiple jobs or spouse works"] == "Checked"
+    assert rows["Step 3 – Dependents credit (yearly)"] == "2,000.00" and rows["Date signed"] == "2026-01-05"
+    assert report.rendered_data["formSections"][1]["rows"][1]["value"] == 800.0
+    assert report.rendered_data["validation"] == []
+
+
+def test_us_forms_print_as_form_pdfs_with_the_full_ssn_on_the_pdf_only(db, organization):
+    """US reports P6: every US Category A form has a form-style PDF; the SSN stays masked in the report and only the
+    PDF prints the full number."""
+    from app.modules.payroll import uk_ca_form_pdf
+
+    assert {"941", "US_941_SCHEDULE_B", "US_944_943_CHECK", "940", "US_STATE_WH_RETURN", "US_STATE_WH_ANNUAL",
+            "US_LOCAL_EIT_RETURN", "US_LOCAL_EIT_ANNUAL", "W2", "W3", "W2C", "W3C", "W4"} <= set(uk_ca_form_pdf.FORMS)
+    creator = _make_user(db, "creator_uspdf@test.example.com")
+    approver = _make_user(db, "approver_uspdf@test.example.com")
+    _make_company(db, organization.id, country="US", employer_id="12-3456789")
+    employee = _make_us_employee(db, organization.id, code="EUSPDF")
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 7, 31))
+    w2 = service.generate_us_w2(db, organization.id, _build_us_w2_template(db, creator, approver, key="US-W2-PDF2").id,
+                                employee.id, "2026", actor_id=creator.id)
+    assert w2.rendered_data["formDetails"][1]["value"] == "XXX-XX-6789"
+    assert uk_ca_form_pdf._full_ids(db, organization.id, [employee.id], "ssn") == {employee.id: "123-45-6789"}
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, w2)[:4] == b"%PDF"
+    f941 = service.generate_us_941(db, organization.id, _build_us_941_template(db, creator, approver, key="US-941-PDF").id,
+                                   2026, 3, actor_id=creator.id)
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, f941)[:4] == b"%PDF"
+    assert uk_ca_form_pdf.filename(f941) == "Form-941-2026.pdf"
+    w4 = service.generate_us_w4_record(
+        db, organization.id, _build_us_simple_template(db, creator, approver, "W4", "US-W4-PDF",
+                                                       [("employee_info", "Employee"), ("w4", "W-4")]).id,
+        employee.id, "2026", actor_id=creator.id)
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, w4)[:4] == b"%PDF"
 
 
 # ── UK Bugs 19 / 20 (2026-12-16): FPS / EPS / P45 seeded, PAYE / NIC payment, pension AE, statutory pay, calendar ──
@@ -4067,6 +4445,8 @@ def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
     templates = {t: _seed_uk_template(db, t, creator, approver) for t in ("FPS", "UK_PENSION_AE")}
     a = _uk_employee(db, organization.id, "UKSP2", "Oliver Smith", pay_frequency="Monthly")
     b = _uk_employee(db, organization.id, "UKSP3", "Amelia Jones", pay_frequency="Monthly")
+    a.date_of_birth = date(1988, 4, 9)
+    db.commit()
     _uk_payslip(db, organization.id, a, date(2026, 7, 31))
     run, _ = _uk_payslip(db, organization.id, a, date(2026, 8, 31), employee_pension=124, employer_pension=74.4)
     from app.modules.payroll.models import PayslipItem
@@ -4081,6 +4461,8 @@ def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
     assert rows["Oliver Smith"]["nino"] != "QQ123456C" and rows["Oliver Smith"]["nino"].endswith("6C")
     assert (rows["Oliver Smith"]["taxablePayYtd"], rows["Oliver Smith"]["taxYtd"]) == (6000.0, 800.0)
     assert rows["Oliver Smith"]["studentLoan"] == 20.0 and rows["Oliver Smith"]["niEmployer"] == 280.0
+    # Date of birth (2026-12-24): the FPS carries it; blank when it isn't recorded.
+    assert rows["Oliver Smith"]["dateOfBirth"] == "1988-04-09" and rows["Amelia Jones"]["dateOfBirth"] is None
     details = {d["key"]: d["value"] for d in fps.rendered_data["formDetails"]}
     assert details["payeReference"] == "123/AB45678" and details["taxMonth"] == "Month 5" and details["employees"] == 2
 

@@ -13,6 +13,7 @@ def reset_overtime_cache(db: Session) -> None:
     """Forget the cached policy facts: called when a preview or run starts and after the payroll policy is saved, so a calculation never
     uses an overtime switch or rate from before a change on the same session."""
     db.info.pop("_overtime_ctx", None)
+    db.info.pop("_short_day_policy", None)    # short days review: category minimums read from the policy
 
 
 def _rate_map_key(rate_map: dict) -> tuple:
@@ -50,11 +51,37 @@ def _payroll_currency(db: Session, organization_id: int, country: str) -> str:
     return (_country_currency_code(db, organization_id, country) or "").upper()
 
 
-def _weekly_days(ctx: dict, employment_type: Optional[str]) -> int:
+def _category(ctx: dict, employment_type: Optional[str]):
     key = (employment_type or "full_time").strip().lower().replace("-", "_").replace(" ", "_")
-    cat = next((c for c in (getattr(ctx["_policy"], "employee_categories", None) or []) if c.category == key), None)
-    d = int(getattr(cat, "working_days", 5) or 5)
+    return next((c for c in (getattr(ctx["_policy"], "employee_categories", None) or []) if c.category == key), None)
+
+
+def _weekly_days(ctx: dict, employment_type: Optional[str]) -> int:
+    d = int(getattr(_category(ctx, employment_type), "working_days", 5) or 5)
     return d if 1 <= d <= 7 else 5
+
+
+def _thresholds(ctx: dict, employment_type: Optional[str]) -> dict:
+    """The Payroll Policy's overtime threshold for one employee (attendance phase 2, 2026-12-24): {threshold_day_minutes,
+    threshold_label, weekly_threshold_minutes}. "standard_day" (default) leaves the day at the standard working day; "category_hours"
+    uses the employee's category expected hours. Weekly overtime (off by default) = the category's weekly hours (expected weekly
+    hours when set, else working days x the day threshold). A country pack with its own thresholds ignores all of this."""
+    row = ctx["_rule_row"]
+    cat = _category(ctx, employment_type)
+    out = {"threshold_day_minutes": None, "threshold_label": None, "weekly_threshold_minutes": None}
+    day = ctx["standardDayMinutes"]
+    if getattr(row, "threshold_source", None) == "category_hours" and cat is not None and getattr(cat, "expected_hours", None):
+        day = int(Decimal(str(cat.expected_hours)) * 60)
+        out["threshold_day_minutes"] = day
+        out["threshold_label"] = f"{_category_name(cat.category)} expected hours"
+    if getattr(row, "weekly_overtime_enabled", False):
+        weekly = getattr(cat, "expected_weekly_hours", None) if cat is not None else None
+        out["weekly_threshold_minutes"] = int(Decimal(str(weekly)) * 60) if weekly else int(day) * _weekly_days(ctx, employment_type)
+    return out
+
+
+def _category_name(key: str) -> str:
+    return str(key or "full_time").replace("_", " ").title()
 
 
 def rate_map_strings(rate_map: dict) -> dict:
@@ -67,7 +94,7 @@ def rule_for(db: Session, organization_id: int, country: str, rate_map: dict, em
     from app.modules.payroll import overtime as O
     ctx = _policy_context(db, organization_id, country, rate_map)
     return O.resolve_rule(country, rate_map, ctx["_rule_row"], ctx["standardDayMinutes"], _weekly_days(ctx, employment_type),
-                          currency=ctx["currency"])
+                          currency=ctx["currency"], **_thresholds(ctx, employment_type))
 
 
 _LOCKED = ("Approved", "Authorized", "Paid", "Closed")
@@ -271,7 +298,8 @@ def overtime_unpaid_note(db: Session, organization_id: int, employee, country: s
     no_rate = facts.get("status") == "RULE_NOT_CONFIGURED"
     if not no_rate and ctx["enabled"]:
         return None                       # on, with a rate: paid, or nothing beyond the minimum
-    unpaid = _beyond_standard_minutes(db, organization_id, employee, ctx["standardDayMinutes"], ctx["minimum"], period_start, period_end)
+    day = _thresholds(ctx, getattr(employee, "employment_type", None))["threshold_day_minutes"] or ctx["standardDayMinutes"]
+    unpaid = _beyond_standard_minutes(db, organization_id, employee, day, ctx["minimum"], period_start, period_end)
     if unpaid <= 0:
         return None
     if no_rate:

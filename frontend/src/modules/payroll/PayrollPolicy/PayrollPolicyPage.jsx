@@ -210,11 +210,13 @@ function draftPayload(draft) {
     }));
   }
   if (payload.overtimeRule) {
-    const { enabled, approvalRequired, minimumOvertimeMinutes, overtimeHourlyRates, overtimeIncomeTax } = payload.overtimeRule;
+    const { enabled, approvalRequired, minimumOvertimeMinutes, overtimeHourlyRates, overtimeIncomeTax, thresholdSource, weeklyOvertimeEnabled } = payload.overtimeRule;
     payload.overtimeRule = {
       enabled, approvalRequired, minimumOvertimeMinutes: Number(minimumOvertimeMinutes),
       overtimeHourlyRates: cleanOvertimeRates(overtimeHourlyRates),
       overtimeIncomeTax: overtimeIncomeTax !== false,
+      thresholdSource: thresholdSource === "category_hours" ? "category_hours" : "standard_day",
+      weeklyOvertimeEnabled: weeklyOvertimeEnabled === true,
     };
   }
   if (payload.employeeCategories) {
@@ -780,7 +782,8 @@ export default function PayrollPolicyPage() {
 
       {/* Employee Categories */}
       {activeTab === 1 && (
-        <EmployeeCategoriesTab categories={view.employeeCategories} errors={errors} onChange={handleCategoryChange} />
+        <EmployeeCategoriesTab categories={view.employeeCategories} errors={errors} onChange={handleCategoryChange}
+          weeklyOffDays={Array.isArray(view.attendanceWeeklyOffDays) ? view.attendanceWeeklyOffDays : null} />
       )}
 
       {/* Leave & Overtime */}
@@ -866,6 +869,19 @@ export default function PayrollPolicyPage() {
                         checked={policy.attendanceRequired !== false}
                         disabled={saving}
                         onChange={() => handleSaveGeneral({ attendanceRequired: policy.attendanceRequired === false })}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-3" data-testid="short-day-choice-required">
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-semibold text-foreground">Short days need a choice before approval</p>
+                        <p className="text-[11px] text-foreground-muted mt-0.5">
+                          A short day is a day worked below the employee category&apos;s minimum hours. In Attendance › Summary › Review short days you choose full day, half day (half that day&apos;s salary deducted) or unpaid leave. Off (default): a day without a choice is paid as a full day and shown as a warning on the run. On: the run cannot be approved until every short day has a choice.
+                        </p>
+                      </div>
+                      <Toggle
+                        checked={policy.shortDayChoiceRequired === true}
+                        disabled={saving}
+                        onChange={() => handleSaveGeneral({ shortDayChoiceRequired: policy.shortDayChoiceRequired !== true })}
                       />
                     </div>
                     <div className="flex items-center justify-between gap-3" data-testid="allow-before-period-end">

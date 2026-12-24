@@ -3408,6 +3408,49 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/attendance/short-days",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "short-days",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_attendance_records",
+    "payroll_employees",
+    "payroll_short_day_decisions",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/attendance/short-days/decisions",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "decisions",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_short_day_decisions",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/attendance/summary",
    "data_class": "worker",
    "action": "read",
@@ -3529,6 +3572,73 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/au/reports/bas",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "bas",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/income-statement",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "income-statement",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/payday-super",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "payday-super",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payroll_super_guarantee_liabilities",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/au/reports/payroll-tax-return",
    "data_class": "worker",
    "action": "create",
@@ -3549,6 +3659,98 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/au/reports/sg-exceptions",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "sg-exceptions",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payroll_super_guarantee_liabilities",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/stp",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "stp",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_super_guarantee_liabilities",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/stp-finalisation",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "stp-finalisation",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_super_guarantee_liabilities",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/stp-update",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "stp-update",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_super_guarantee_liabilities",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/au/reports/superstream",
    "data_class": "worker",
    "action": "create",
@@ -3562,8 +3764,31 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payroll_super_guarantee_liabilities"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/au/reports/tfn-declaration",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "tfn-declaration",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
    ],
    "overridden": false
   },
@@ -8825,6 +9050,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_access_links",
     "payslip_allowance_items",
@@ -9350,6 +9576,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
     "payslip_items"
@@ -9618,6 +9845,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
     "payslip_items"
@@ -13764,6 +13992,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_super_guarantee_liabilities",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
@@ -15979,6 +16208,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_super_guarantee_liabilities",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
@@ -16199,6 +16429,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_super_guarantee_liabilities",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
@@ -16464,6 +16695,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_super_guarantee_liabilities",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
@@ -17556,6 +17788,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_access_links",
     "payslip_allowance_items",
@@ -18755,6 +18988,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_super_guarantee_liabilities",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
@@ -19015,6 +19249,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_super_guarantee_liabilities",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
@@ -21931,6 +22166,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_super_guarantee_liabilities",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
@@ -21973,6 +22209,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_items"
    ],
@@ -22077,6 +22314,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_access_links",
     "payslip_allowance_items",
@@ -22196,6 +22434,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
     "payslip_items",
@@ -22239,6 +22478,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_super_guarantee_liabilities",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
@@ -23044,6 +23284,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
     "payslip_items",
@@ -23288,6 +23529,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
     "payslip_items"
@@ -23654,6 +23896,7 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
     "payslip_items",
@@ -26089,7 +26332,9 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -26109,7 +26354,140 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/941-schedule-b",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "941-schedule-b",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/944-943-check",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "944-943-check",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/local-eit-annual",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "local-eit-annual",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/local-eit-return",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "local-eit-return",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/state-withholding-annual",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "state-withholding-annual",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/state-withholding-return",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "state-withholding-return",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -26128,9 +26506,99 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_pretax_elections",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/w2c",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "w2c",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_pretax_elections",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/w3",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "w3",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_pretax_elections",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/w3c",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "w3c",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/us/reports/w4-record",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "w4-record",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },

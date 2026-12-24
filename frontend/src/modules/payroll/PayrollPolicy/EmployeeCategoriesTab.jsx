@@ -1,7 +1,7 @@
 // Policy > Employee Categories: expected days and hours per category. Paid leave per category is on the Leave & Overtime tab.
 import { Users } from "lucide-react";
 import { EMPLOYEE_CATEGORY_LABELS } from "../../../service/payrollService";
-import { categoryHelp, categorySummary, monthlyDays, monthlyHours, weeklyHours } from "./policyMath";
+import { categoryHelp, categorySummary, monthlyDays, monthlyHours, weeklyHours, workingDaysMismatch } from "./policyMath";
 import { ExpandableCard, NumberField } from "./policyUi";
 
 function Group({ title, children }) {
@@ -22,7 +22,7 @@ function Computed({ label, value }) {
   );
 }
 
-export default function EmployeeCategoriesTab({ categories, errors, onChange }) {
+export default function EmployeeCategoriesTab({ categories, errors, onChange, weeklyOffDays = null }) {
   if (!categories?.length) {
     return <p className="text-[13px] text-foreground-muted">This policy has no employee categories yet.</p>;
   }
@@ -32,6 +32,7 @@ export default function EmployeeCategoriesTab({ categories, errors, onChange }) 
         {categories.map((cat) => {
           const error = (field) => errors[`cat:${cat.category}:${field}`];
           const set = (field) => (value) => onChange(cat.category, field, value);
+          const mismatch = workingDaysMismatch(cat, weeklyOffDays);
           return (
             <ExpandableCard
               key={cat.category}
@@ -41,9 +42,10 @@ export default function EmployeeCategoriesTab({ categories, errors, onChange }) 
               badge={<Users size={16} className="text-foreground-muted" />}
             >
               <Group title="Daily">
-                <NumberField label="Expected hours" unit="h" max="24" value={cat.expectedHours} onChange={set("expectedHours")} error={error("expectedHours")} />
+                <NumberField label="Expected hours" unit="h" max="24" value={cat.expectedHours} onChange={set("expectedHours")} error={error("expectedHours")}
+                  help="Overtime starts after these hours when Leave & Overtime › Overtime starts after is set to each category's expected hours." />
                 <NumberField label="Minimum hours" unit="h" max="24" value={cat.minimumHours} onChange={set("minimumHours")} error={error("minimumHours")}
-                  help="A day with fewer hours is shown as a half day (HD) in Attendance. Pay is not cut by this alone." />
+                  help="A present day with fewer hours is a short day: you choose full day, half day or unpaid leave in Attendance › Summary › Review short days. Until then it is paid as a full day." />
                 <NumberField label="Grace time" unit="min" max="1440" value={cat.graceTimeMinutes} onChange={set("graceTimeMinutes")} error={error("graceTimeMinutes")}
                   help="A day short by no more than this still counts as a full day." />
               </Group>
@@ -52,7 +54,7 @@ export default function EmployeeCategoriesTab({ categories, errors, onChange }) 
                   help="Overtime counted per week starts after this many standard working days." />
                 <NumberField label="Expected hours" unit="h" max="168" step="0.5" value={cat.expectedWeeklyHours} onChange={set("expectedWeeklyHours")}
                   error={error("expectedWeeklyHours")} placeholder={`${Number(cat.workingDays || 0) * Number(cat.expectedHours || 0)}`}
-                  help="Leave empty to use days × daily hours. For display only; payroll does not use it." />
+                  help="Leave empty to use days × daily hours. Used as the weekly limit when weekly overtime is switched on (Leave & Overtime)." />
                 <Computed label="Total" value={`${Number(weeklyHours(cat).toFixed(2))}h / week`} />
               </Group>
               <Group title="Monthly (average month)">
@@ -60,6 +62,10 @@ export default function EmployeeCategoriesTab({ categories, errors, onChange }) 
                 <Computed label="Expected hours" value={`about ${Math.round(monthlyHours(cat))}h`} />
               </Group>
               <p className="text-[12px] font-semibold text-foreground" aria-live="polite" data-testid={`category-help-${cat.category}`}>{categoryHelp(cat)}</p>
+              {mismatch && (
+                <p role="status" data-testid={`category-days-mismatch-${cat.category}`}
+                  className="rounded-[10px] border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-foreground">{mismatch}</p>
+              )}
             </ExpandableCard>
           );
         })}

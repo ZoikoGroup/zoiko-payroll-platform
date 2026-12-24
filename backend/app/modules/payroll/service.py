@@ -11499,6 +11499,9 @@ _EMPLOYER_PROFILE_FIELD_CATALOG = {
     "ca_payroll_account_number": ("CRA Payroll Program Account (RP)", "text", False),
     "ca_rq_identification_number": ("Revenu Québec Identification Number", "text", False),
     "ca_neq": ("Québec Enterprise Number (NEQ)", "text", False),
+    # Australia (Australia reports P1, 2026-12-24): same registration-ID route as Canada.
+    "au_abn": ("Australian Business Number (ABN)", "text", False),
+    "au_bms_id": ("STP Software / BMS ID", "text", False),
 }
 
 # Real, already-computed columns on the linked PayrollEmployee a report
@@ -11911,6 +11914,21 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"),
         ("futa", "FUTA Wages & Tax"),
     ],
+    # US reports P2 (2026-12-24): Schedule B (Form 941) per quarter; the Forms 944 / 943 applicability test per year.
+    "US_941_SCHEDULE_B": [("employer_info", "Employer Information"), ("liabilities", "Tax Liability by Payday")],
+    "US_944_943_CHECK": [("employer_info", "Employer Information"), ("applicability", "Applicability")],
+    # US reports P3: the quarterly state withholding return and the annual state reconciliation (PA REV-1667).
+    "US_STATE_WH_RETURN": [("employer_info", "Employer Information"), ("states", "State Withholding")],
+    "US_STATE_WH_ANNUAL": [("employer_info", "Employer Information"), ("states", "State Withholding")],
+    # US reports P4: Pennsylvania Act 32 local earned income tax / local services tax, per quarter and per year.
+    "US_LOCAL_EIT_RETURN": [("employer_info", "Employer Information"), ("psd", "Local Tax by PSD Code")],
+    "US_LOCAL_EIT_ANNUAL": [("employer_info", "Employer Information"), ("psd", "Local Tax by PSD Code")],
+    # US reports P5: W-3 transmittal, W-2c / W-3c corrections and the W-4 record.
+    "W3": [("employer_info", "Employer Information"), ("totals", "Totals of the W-2s")],
+    "W2C": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+            ("corrections", "Corrections")],
+    "W3C": [("employer_info", "Employer Information"), ("totals", "Totals of the W-2c corrections")],
+    "W4": [("employee_info", "Employee Information"), ("w4", "Form W-4")],
     # Puerto Rico Form 499 R-1B — per QUARTER, employer-level only,
     # cross-run aggregation via generate_pr_499r1b (bespoke, independent
     # from every US report_type above — see that function's own docstring).
@@ -12139,7 +12157,20 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
         ("earnings", "Earnings"), ("payg", "PAYG Withholding"), ("super", "Superannuation"),
         ("ytd", "Year-to-Date"), ("rti_metadata", "Submission Metadata"),
+        # Australia reports P1 (2026-12-24): the pay event's own totals (specimen page 5).
+        ("pay_event", "Pay Event"),
     ],
+    # Australia reports P2 (2026-12-24): BAS PAYG withholding W1 / W2 for a month or quarter.
+    "AU_BAS": [("employer_info", "Employer Information"), ("bas", "PAYG Withholding")],
+    # Australia reports P3 (2026-12-24): Payday Super liability and SG charge exceptions for a month or quarter.
+    "AU_PAYDAY_SUPER": [("employer_info", "Employer Information"), ("super", "Payday Super")],
+    "AU_SG_EXCEPTIONS": [("employer_info", "Employer Information"), ("exceptions", "SG Charge Exceptions")],
+    # Australia reports P4/P5 (2026-12-24): STP Update Event and Finalisation (per financial year), income statement
+    # and TFN declaration (per employee).
+    "AU_STP_UPDATE": [("employer_info", "Employer Information"), ("ytd", "Year-to-Date")],
+    "AU_STP_FINALISATION": [("employer_info", "Employer Information"), ("ytd", "Final Year-to-Date")],
+    "AU_INCOME_STATEMENT": [("employer_info", "Employer Information"), ("amounts", "Income Statement")],
+    "AU_TFN_DECLARATION": [("employer_info", "Employer Information"), ("declaration", "Payee Declaration")],
     # Caribbean 7 (2026-09-22, Group D gap-closure) — each is a per
     # EMPLOYEE, per PAYROLL RUN itemized statutory pay-component
     # statement generated via the generic field mapper (no bespoke
@@ -13998,6 +14029,21 @@ _CATALOG_GENERATORS = {
     ("CH", "CH_QST_DECLARATION"): "ch_month",
     **{("CH", t): "ch_year" for t in ("CH_AHV_FAK_ANNUAL", "CH_UVG_KTG_ANNUAL")},
     ("AU", "SUPERSTREAM"): "au_superstream",
+    # Australia reports P1 (2026-12-24): the STP Pay Event has its own generator (year-to-date figures).
+    ("AU", "STP"): "au_stp",
+    ("AU", "AU_BAS"): "au_bas",
+    ("AU", "AU_PAYDAY_SUPER"): "au_fy_period",
+    ("AU", "AU_SG_EXCEPTIONS"): "au_fy_period",
+    ("AU", "AU_STP_UPDATE"): "au_fy",
+    ("AU", "AU_STP_FINALISATION"): "au_fy",
+    ("AU", "AU_INCOME_STATEMENT"): "au_employee_year",
+    ("AU", "AU_TFN_DECLARATION"): "au_employee",
+    # United States (US reports P2, 2026-12-24): one employer-wide return per calendar quarter or year, each with its
+    # own generator (before this the catalog sent them to the generic run generator).
+    **{("US", t): "us_quarter" for t in ("941", "US_941_SCHEDULE_B", "US_STATE_WH_RETURN", "US_LOCAL_EIT_RETURN")},
+    **{("US", t): "us_year" for t in ("940", "US_944_943_CHECK", "US_STATE_WH_ANNUAL", "US_LOCAL_EIT_ANNUAL", "W3", "W3C")},
+    # US reports P5: the W-2, W-2c and W-4 record per employee and calendar year.
+    ("US", "W2"): "us_w2", ("US", "W2C"): "us_w2c", ("US", "W4"): "us_w4",
 }
 
 
@@ -14245,6 +14291,7 @@ def _report_ytd_period_start(period_end, jurisdiction_country: Optional[str]) ->
 EMPLOYER_REFERENCE_KEYS = (
     "paye_reference", "accounts_office_reference",
     "ca_business_number", "ca_payroll_account_number", "ca_rq_identification_number", "ca_neq",
+    "au_abn", "au_bms_id",
 )
 
 
@@ -14298,6 +14345,14 @@ def employer_reference_value(key: str, ids: dict) -> Optional[str]:
         return legacy if _re.fullmatch(r"\d{10}RS\d{4}", legacy) else None
     if key == "ca_neq":
         return (ids.get("neq") or "").strip() or None
+    if key == "au_abn":
+        # 11 digits, printed in the ATO's 2-3-3-3 grouping ("51 824 753 556").
+        digits = "".join(ch for ch in (ids.get("abn") or "") if ch.isdigit())
+        if len(digits) != 11:
+            digits = legacy if _re.fullmatch(r"\d{11}", legacy) else ""
+        return f"{digits[:2]} {digits[2:5]} {digits[5:8]} {digits[8:]}" if digits else None
+    if key == "au_bms_id":
+        return (ids.get("bms_id") or "").strip() or None
     return None
 
 
@@ -15134,6 +15189,7 @@ def _uk_run_form_sections(db: Session, organization_id: int, template, run, item
             acc = ytd.get(item.employee_id) or {"pay": Decimal(str(_income_tax_pay(item))), "tax": Decimal(str(item.tds or 0))}
             rows.append({
                 "employeeId": item.employee_id, "nino": nino(e), "name": e.name if e else f"Employee #{item.employee_id}",
+                "dateOfBirth": e.date_of_birth.isoformat() if e and getattr(e, "date_of_birth", None) else None,
                 "payThisPeriod": float(item.gross_pay or 0), "taxablePayYtd": uk_reports._round(acc["pay"]),
                 "taxYtd": uk_reports._round(acc["tax"]), "niEmployee": float(getattr(item, "ni_employee", 0) or 0),
                 "niEmployer": float(getattr(item, "employer_ni", 0) or 0),
@@ -17116,33 +17172,10 @@ def mark_new_hire_report_filed(
     return row
 
 
-# ── US: Form W-2 (Production-Readiness Plan Phase 5, 2026-09-15) ────────
-# The highest-value item in the USA Forms & Reports gap: every US
-# employer's annual legal obligation, previously entirely unbuilt (near-
-# zero W-2/941/940/New-Hire-Reporting coverage). A bespoke generator, not
-# routed through generate_uk_employee_report's generic field-mapping
-# engine, for the same reason generate_ca_pd7a/generate_india_form_123
-# are bespoke: several boxes need real computation the generic
-# source_column+aggregation mapper cannot express (Box 3's wage-base cap,
-# per-state/per-locality repeating groups) — still built on the SAME
-# ReportTemplate/GeneratedReport plumbing (Active-template gate, scope_key
-# supersede pattern, document_scope) as every other report type.
-#
-# Disclosed, NOT silently absorbed, simplifications (see "knownGaps" in
-# the rendered output):
-#   - Box 1/3/5/16/18 use gross pay as taxable wages. No US pre-tax
-#     deduction (401k/HSA/Section 125) reduces wages anywhere in this
-#     platform's calculation today — EmployeePreTaxDeductionElection
-#     exists as a table but nothing populates or consumes it for US payroll
-#     yet, so there is nothing correct to subtract.
-#   - Box 6 combines regular Medicare withholding and the Additional
-#     Medicare 0.9% surtax — us.py adds both into the same `medicare`
-#     column with no way to isolate them after the fact.
-#   - Box 12 (deferred comp/benefits codes, e.g. D/DD/W) and Box 13
-#     (statutory employee / retirement plan / third-party sick pay) are
-#     not populated — no such data is modeled for a US employee today.
-#   - Box f (employee address) is blank — unlike UK's dedicated address
-#     columns, no address field exists for a US PayrollEmployee at all.
+# ── US: Forms W-2, W-3, W-2c / W-3c and the W-4 record (US reports P5, 2026-12-24) ───────────────────────────
+# Per-employee W-2 from finalized US payslips by pay date (us_reports.w2_figures), the W-3 transmittal reconciled to
+# the four Forms 941, corrections against the W-2 already produced, and the W-4 on file. Reports only; pay is not
+# changed (401(k) elections are not applied by the pay calculation, so box 12 code D stays empty with a warning).
 
 # Shared by every bespoke US report generator (W-2/941/940) — a legal
 # filing must only ever sum FINALIZED payroll, never Draft/Review.
@@ -17151,194 +17184,22 @@ _US_REPORT_FINALIZED_STATUSES = (
 )
 
 
-def generate_us_w2(
-    db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
-    actor_id: Optional[int] = None,
-) -> GeneratedReport:
-    template = get_report_template(db, report_template_id)
-    if template.report_type != "W2":
-        raise BadRequestException(f"generate_us_w2 is only for W2 templates, not {template.report_type!r}.")
-    if template.status != "Active":
-        raise BadRequestException(template_not_active_message(template))
-    employee = _get_employee_or_404(db, organization_id, employee_id)
-    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-
-    try:
-        year_int = int(tax_year)
-    except (TypeError, ValueError):
-        raise BadRequestException('tax_year must be a 4-digit year, e.g. "2026".')
-    year_start, year_end = date(year_int, 1, 1), date(year_int, 12, 31)
-
-    # Pay date (constructive receipt), not period_end, decides which
-    # calendar year a wage counts in for W-2 purposes — a payroll run
-    # whose period straddles Dec 31 is attributed to the year it was
-    # actually PAID.
-    items = (
-        db.query(PayslipItem)
-        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
-        .filter(
-            PayslipItem.organization_id == organization_id,
-            PayslipItem.employee_id == employee_id,
-            PayslipItem.country_code == "US",
-            PayrollRun.pay_date >= year_start, PayrollRun.pay_date <= year_end,
-            PayrollRun.status.in_(_US_REPORT_FINALIZED_STATUSES),
-        )
-        .all()
-    )
-
-    z = Decimal("0")
-    total_wages = sum((_income_tax_pay(i) for i in items), z)
-    total_federal_tax = sum((i.federal_income_tax or z for i in items), z)
-    total_ss_tax = sum((i.social_security or z for i in items), z)
-    total_medicare_tax = sum((i.medicare or z for i in items), z)
-    total_sdi = sum((i.state_disability_insurance or z for i in items), z)
-    total_state_program = sum((i.state_program_deductions or z for i in items), z)
-    total_state_tax = sum((i.state_income_tax or z for i in items), z)
-    total_local_tax = sum((i.local_tax or z for i in items), z)
-    total_local_wages = sum((_income_tax_pay(i) for i in items if i.work_locality), z)
-
-    # Box 3's wage-base cap reuses the SAME configured/canonical source of
-    # truth the engine itself resolves against at calculation time — never
-    # a second hardcoded copy of the number.
-    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
-    from app.modules.payroll.hardcoded_defaults import _US_SOCIAL_SECURITY_WAGE_BASE
-    rate_map = {
-        _normalize_engine_component_key(r.component_key): r
-        for r in get_contribution_rates(db, organization_id, country="US")
-    }
-    ss_wage_base = resolve_jurisdiction_parameter(rate_map, "ss_wage_base", _US_SOCIAL_SECURITY_WAGE_BASE, country="US")
-    ss_wages = min(total_wages, ss_wage_base)
-
-    # Boxes 15-17 and 18-20 are genuinely repeatable groups on the real
-    # form — an employee who worked in more than one state/locality during
-    # the year gets one row per state/locality, never a single blended
-    # figure across jurisdictions that don't share a rate. Kept alongside
-    # (not instead of) the single-number box17/box19 totals above — those
-    # feed the per-field certificate rendering below, this feeds the raw
-    # JSON/CSV view for anyone building a full multi-state W-2 packet.
-    state_totals: dict = {}
-    for i in items:
-        st = i.work_state or "—"
-        entry = state_totals.setdefault(st, {"wages": z, "stateTax": z})
-        entry["wages"] += _income_tax_pay(i)
-        entry["stateTax"] += i.state_income_tax or z
-    state_lines = [
-        {"state": st, "stateWages": float(v["wages"]), "stateIncomeTax": float(v["stateTax"])}
-        for st, v in sorted(state_totals.items()) if v["wages"] or v["stateTax"]
-    ]
-
-    locality_totals: dict = {}
-    for i in items:
-        if not i.work_locality:
-            continue
-        entry = locality_totals.setdefault(i.work_locality, {"wages": z, "localTax": z})
-        entry["wages"] += _income_tax_pay(i)
-        entry["localTax"] += i.local_tax or z
-    locality_lines = [
-        {"locality": loc, "localWages": float(v["wages"]), "localIncomeTax": float(v["localTax"])}
-        for loc, v in sorted(locality_totals.items()) if v["wages"] or v["localTax"]
-    ]
-
-    # field_key -> computed value, keyed to match this template's REAL
-    # ReportTemplateComponentField rows (see scripts/seed_statutory_report_
-    # templates.py's US-W2 entry) — walked below into component_snapshots
-    # the same way generate_india_form_123/generate_ca_pd7a do, so the
-    # shared per-employee certificate PDF renderer (generate_report_
-    # certificate_pdf_bytes) can actually find and label each box. A
-    # field_key a Super Admin adds that isn't in this map resolves to
-    # None (displayed blank), never a fabricated value.
-    box_values = {
-        "employer_name": company.name if company else None,
-        "employer_ein": company.employer_id if company else None,
-        "employer_address": company.address if company else None,
-        "employee_name": employee.name,
-        "employee_ssn": (employee.compliance_fields or {}).get("ssn"),
-        "box1_wages": float(total_wages),
-        "box2_federal_tax": float(total_federal_tax),
-        "box3_ss_wages": float(ss_wages),
-        "box4_ss_tax": float(total_ss_tax),
-        "box5_medicare_wages": float(total_wages),
-        "box6_medicare_tax": float(total_medicare_tax),
-        "box14_sdi": float(total_sdi),
-        "box14_state_program": float(total_state_program),
-        "box16_state_wages": float(total_wages),
-        "box17_state_tax": float(total_state_tax),
-        "box18_local_wages": float(total_local_wages),
-        "box19_local_tax": float(total_local_tax),
-    }
-
-    components = (
-        db.query(ReportTemplateComponent)
-        .filter(ReportTemplateComponent.report_template_id == template.id)
-        .order_by(ReportTemplateComponent.sort_order)
-        .all()
-    )
-    component_snapshots = []
-    values: dict = {}
-    for component in components:
-        fields = (
-            db.query(ReportTemplateComponentField)
-            .filter(ReportTemplateComponentField.component_id == component.id)
-            .order_by(ReportTemplateComponentField.sort_order)
-            .all()
-        )
-        field_snapshots = []
-        for field in fields:
-            field_snapshots.append({
-                "fieldKey": field.field_key, "label": field.label, "type": field.field_type,
-                "dataSourceKind": field.data_source_kind, "sourceColumn": field.source_column,
-                "aggregation": field.aggregation,
-            })
-            values[field.field_key] = box_values.get(field.field_key)
-        component_snapshots.append({"componentKey": component.component_key, "label": component.label, "fields": field_snapshots})
-
-    # Repeating per-state/per-locality breakdown and disclosed
-    # simplifications live alongside `values` (not as mapped fields the
-    # generic certificate PDF renders — it has no repeating-group
-    # support), visible in this report's raw JSON/CSV view.
-    values["stateLines"] = state_lines
-    values["localityLines"] = locality_lines
-
-    rendered_data = {
-        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
-        "employer": {
-            "name": company.name if company else None, "ein": company.employer_id if company else None,
-            "address": company.address if company else None,
-        },
-        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": values}],
-        "taxYear": tax_year,
-        "knownGaps": [
-            "Box 1/3/5/16/18 use gross pay — no US pre-tax deduction (401k/HSA/Section 125) reduces "
-            "federal/state/local taxable wages in this platform yet.",
-            "Box 6 combines regular Medicare withholding and the Additional Medicare surtax — they are "
-            "not tracked in separate columns.",
-            "Box 12 (deferred comp/benefit codes) and Box 13 (statutory employee/retirement plan/"
-            "third-party sick pay) are not populated — no such data is modeled for US employees today.",
-            "Box f (employee address) is blank — no address field exists for a US employee in this schema.",
-            "Box 15-20 are also summarized as single totals (box16-19 above) — the per-state/per-locality "
-            "breakdown for an employee who worked in more than one jurisdiction is in stateLines/localityLines.",
-        ],
-    }
-
-    scope_key = f"EMPLOYEE:{employee.id}:{tax_year}"
-    existing = (
-        db.query(GeneratedReport)
-        .filter(
-            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
-            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
-        )
-        .first()
-    )
+def _save_us_employee_report(db: Session, organization_id: int, template, employee_id: int, year: int,
+                             rendered_data: dict, actor_id: Optional[int]) -> GeneratedReport:
+    """Stores one per-employee US report for a calendar year; regenerating it supersedes the previous one."""
+    scope_key = f"EMPLOYEE:{employee_id}:{year}"
+    existing = (db.query(GeneratedReport)
+                .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
+                        GeneratedReport.report_template_id == template.id, GeneratedReport.status == "Generated")
+                .first())
     if existing:
         existing.status = "Superseded"
         db.add(existing)
-
     row = GeneratedReport(
         organization_id=organization_id, report_template_id=template.id, template_version=template.version,
-        report_type=template.report_type, payroll_run_id=None, employee_id=employee.id, scope_key=scope_key,
+        report_type=template.report_type, payroll_run_id=None, employee_id=employee_id, scope_key=scope_key,
         jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=tax_year, reporting_period=None,
-        status="Generated", generated_by_id=actor_id,
+        reporting_year=str(year), reporting_period=None, status="Generated", generated_by_id=actor_id,
         rendered_data=rendered_data, reconciliation=None,
     )
     db.add(row)
@@ -17348,37 +17209,329 @@ def generate_us_w2(
     return row
 
 
+def _us_tax_year(tax_year) -> int:
+    try:
+        year = int(str(tax_year).strip())
+    except (TypeError, ValueError):
+        raise BadRequestException('tax_year must be a 4-digit year, e.g. "2026".')
+    if not 2000 <= year <= 2100:
+        raise BadRequestException('tax_year must be a 4-digit year, e.g. "2026".')
+    return year
+
+
+def _us_w2_for(db: Session, organization_id: int, employee, year: int, company, ids: dict) -> tuple:
+    """(finalized payslip rows, us_reports.w2_figures) for one employee and calendar year."""
+    from app.modules.payroll import us_reports
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
+    from app.modules.payroll.hardcoded_defaults import _US_SOCIAL_SECURITY_WAGE_BASE
+    from app.modules.payroll.models import EmployeePreTaxDeductionElection
+
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    rows = report_finalized_payslips(db, organization_id, start, end, employee_id=employee.id,
+                                     country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    rate_map = {_normalize_engine_component_key(r.component_key): r
+                for r in get_contribution_rates(db, organization_id, country="US")}
+    ss_wage_base = float(resolve_jurisdiction_parameter(rate_map, "ss_wage_base", _US_SOCIAL_SECURITY_WAGE_BASE, country="US"))
+    home = us_reports.state_code(company.jurisdiction_state) if company else None
+    elections = (db.query(EmployeePreTaxDeductionElection)
+                 .filter(EmployeePreTaxDeductionElection.employee_id == employee.id,
+                         EmployeePreTaxDeductionElection.effective_from <= end,
+                         or_(EmployeePreTaxDeductionElection.effective_to.is_(None),
+                             EmployeePreTaxDeductionElection.effective_to >= start))
+                 .count())
+    names = {}
+    for item, _r, _w in rows:
+        if item.work_locality and item.work_locality not in names:
+            rate = get_locality_rate(db, "US", item.work_locality, as_of=end)
+            names[item.work_locality] = rate.locality_name if rate is not None and rate.locality_name else None
+    employer = {"name": company.name if company else _report_employer_name(db, organization_id),
+                "ein": us_reports.ein_value(ids, company), "address": company.address if company else None}
+    built = us_reports.w2_figures(rows, tax_pay=_income_tax_pay, fica_pay=_contribution_pay, ss_wage_base=ss_wage_base,
+                                  accounts=us_reports.state_withholding_accounts(ids, home), employee=employee,
+                                  employer=employer, pretax_elections=elections, locality_names=names)
+    return rows, built
+
+
+def generate_us_w2(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Form W-2 for one employee and calendar year (US reports P5; specimen page 9): boxes a-f, 1-6, 12-14 and the
+    state and local boxes 15-20 (one line per state / locality), with the SSN masked. A missing EIN, SSN or address
+    is a warning; payroll is not affected."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "W2", "generate_us_w2")
+    year = _us_tax_year(tax_year)
+    employee = _get_employee_or_404(db, organization_id, employee_id)
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    _rows, built = _us_w2_for(db, organization_id, employee, year, company, ids)
+    box_values = built["values"]
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    values["stateLines"] = box_values["stateLines"]
+    values["localityLines"] = box_values["localityLines"]
+    due = us_reports.annual_due_date(year)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": {"name": name, "ein": box_values["employer_ein"], "address": box_values["employer_address"]},
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": values}],
+        "taxYear": str(year),
+        "dueDate": due.isoformat(),
+        "w2Values": {k: v for k, v in box_values.items() if k not in ("stateLines", "localityLines")},
+        "formDetails": [
+            {"key": "employee", "label": "Employee", "value": employee.name},
+            {"key": "ssn", "label": "SSN", "value": box_values["employee_ssn"]},
+            {"key": "year", "label": "Tax year", "value": str(year)},
+            {"key": "dueDate", "label": "Furnish to the employee and file with the SSA by", "value": due.isoformat()},
+        ],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_us_employee_report(db, organization_id, template, employee.id, year, rendered_data, actor_id)
+
+
+def _latest_us_w2_values(db: Session, organization_id: int, year: int) -> dict:
+    """employee id -> the box values of the W-2 currently on file (status Generated) for the year."""
+    reports = (db.query(GeneratedReport)
+               .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "W2",
+                       GeneratedReport.reporting_year == str(year), GeneratedReport.status == "Generated")
+               .order_by(GeneratedReport.id).all())
+    out = {}
+    for r in reports:
+        data = r.rendered_data or {}
+        stored = data.get("w2Values") or ((data.get("employees") or [{}])[0].get("values") or {})
+        out[r.employee_id] = stored
+    return out
+
+
+def generate_us_w3(
+    db: Session, organization_id: int, report_template_id: int, year: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Form W-3 transmittal for one calendar year (US reports P5; specimen page 10): totals of every employee's W-2,
+    reconciled to the year's four Forms 941, and which W-2s are still to be produced or have changed since."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "W3", "generate_us_w3")
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    ein = us_reports.require_ein("Form W-3", ids, company)
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    rows = report_finalized_payslips(db, organization_id, start, end, country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    employee_ids = sorted({i.employee_id for i, _r, _w in rows})
+    on_file = _latest_us_w2_values(db, organization_id, year)
+    w2s, status_rows, missing, changed = [], [], [], []
+    for emp_id in employee_ids:
+        employee = _get_employee_or_404(db, organization_id, emp_id)
+        _r, built = _us_w2_for(db, organization_id, employee, year, company, ids)
+        w2s.append(built["values"])
+        if emp_id not in on_file:
+            missing.append(employee.name)
+            state = "Not produced yet"
+        elif us_reports.w2_differences(on_file[emp_id], built["values"]):
+            changed.append(employee.name)
+            state = "Changed since produced – produce a W-2c"
+        else:
+            state = "Produced"
+        status_rows.append({"employeeId": emp_id, "employee": employee.name, "ssn": built["values"]["employee_ssn"],
+                            "wages": built["values"]["box1_wages"], "status": state})
+    quarters = [_us_941_figures(db, organization_id, year, q, settings)[1] for q in (1, 2, 3, 4)]
+    totals, recon, warnings = us_reports.w3_reconciliation(w2s, quarters)
+    if missing:
+        warnings.append({"level": "WARNING", "code": "W2_NOT_PRODUCED",
+                         "message": f"{len(missing)} employee(s) paid in {year} have no W-2 produced yet: "
+                                    f"{', '.join(missing[:10])}{'…' if len(missing) > 10 else ''}."})
+    if changed:
+        warnings.append({"level": "WARNING", "code": "W2C_NEEDED",
+                         "message": f"The pay of {len(changed)} employee(s) changed after their W-2 was produced: "
+                                    f"{', '.join(changed[:10])}. Produce the W-2 again before filing, or a W-2c if it "
+                                    "was already filed."})
+    due = us_reports.annual_due_date(year)
+    box_values = {"employer_name": name, "employer_ein": ein, "w2_count": len(w2s), **totals}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    lines = [
+        ("a/b", "Kind of payer / kind of employer", "941 / None apply", "text"),
+        ("c", "Total number of Forms W-2", len(w2s), "number"),
+        ("e", "Employer identification number (EIN)", ein, "text"),
+        ("1", "Wages, tips, other compensation", totals["box1_wages"], "currency"),
+        ("2", "Federal income tax withheld", totals["box2_federal_tax"], "currency"),
+        ("3", "Social Security wages", totals["box3_ss_wages"], "currency"),
+        ("4", "Social Security tax withheld", totals["box4_ss_tax"], "currency"),
+        ("5", "Medicare wages and tips", totals["box5_medicare_wages"], "currency"),
+        ("6", "Medicare tax withheld", totals["box6_medicare_tax"], "currency"),
+        ("16", "State wages", totals["box16_state_wages"], "currency"),
+        ("17", "State income tax", totals["box17_state_tax"], "currency"),
+        ("18", "Local wages", totals["box18_local_wages"], "currency"),
+        ("19", "Local income tax", totals["box19_local_tax"], "currency"),
+    ]
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "employeeCount": len(w2s), "dueDate": due.isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": name},
+            {"key": "ein", "label": "EIN", "value": ein},
+            {"key": "year", "label": "Tax year", "value": str(year)},
+            {"key": "dueDate", "label": "File with the SSA by", "value": due.isoformat()},
+            {"key": "signatory", "label": "Signed by", "value": us_reports.signatory_line(settings)},
+        ],
+        "formSections": [
+            {"key": "w3", "title": "Form W-3 – Transmittal of Wage and Tax Statements", "kind": "table",
+             "columns": [["box", "Box", "text"], ["description", "Description", "text"], ["amount", "Amount", "mixed"]],
+             "rows": [{"box": b, "description": d, "amount": v, "type": t} for b, d, v, t in lines]},
+            {"key": "reconciliation", "title": "Reconciliation to the four Forms 941", "kind": "table",
+             "columns": [["check", "Check", "text"], ["w3", "W-3", "currency"], ["form941", "Forms 941", "currency"],
+                         ["result", "Result", "text"]], "rows": recon,
+             "note": "The SSA and the IRS compare the W-3 with the year's Forms 941; differences bring a notice."},
+            {"key": "w2s", "title": "Forms W-2 included", "kind": "table",
+             "columns": [["employee", "Employee", "text"], ["ssn", "SSN", "text"], ["wages", "Box 1", "currency"],
+                         ["status", "W-2", "text"]], "rows": status_rows},
+        ],
+        "validation": warnings + us_reports.signatory_warning("Form W-3", settings),
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered_data, actor_id)
+
+
+def generate_us_w2c(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Form W-2c for one employee and year (US reports P5; specimen page 11): each box whose amount changed since
+    the W-2 on file, as "previously reported" and "correct information". Refuses when no W-2 was produced."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "W2C", "generate_us_w2c")
+    year = _us_tax_year(tax_year)
+    employee = _get_employee_or_404(db, organization_id, employee_id)
+    on_file = _latest_us_w2_values(db, organization_id, year).get(employee.id)
+    if on_file is None:
+        raise BadRequestException(
+            f"No W-2 has been produced for {employee.name} for {year}. A W-2c corrects a W-2 already filed: produce "
+            "the W-2 first (Payroll → Reports → United States → W-2). Payroll is not affected.")
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    _r, built = _us_w2_for(db, organization_id, employee, year, company, ids)
+    diffs = us_reports.w2_differences(on_file, built["values"])
+    warnings = [] if diffs else [{"level": "INFO", "code": "NO_CHANGE",
+                                  "message": "Nothing changed since the W-2 on file, so no W-2c is needed."}]
+    box_values = {"employer_name": name, "employer_ein": built["values"]["employer_ein"],
+                  "employee_name": employee.name, "employee_ssn": built["values"]["employee_ssn"],
+                  "corrections": len(diffs),
+                  **{f"{d['key']}_difference": d["difference"] for d in diffs if d["difference"] is not None}}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values, "taxYear": str(year),
+        "corrections": diffs,
+        "formDetails": [
+            {"key": "employee", "label": "Employee", "value": employee.name},
+            {"key": "ssn", "label": "SSN", "value": built["values"]["employee_ssn"]},
+            {"key": "year", "label": "Tax year being corrected", "value": str(year)},
+            {"key": "ein", "label": "EIN", "value": built["values"]["employer_ein"] or us_reports.NOT_RECORDED},
+        ],
+        "formSections": [
+            {"key": "corrections", "title": "Form W-2c – Corrected Wage and Tax Statement", "kind": "table",
+             "columns": [["box", "Box", "text"], ["previous", "Previously reported", "mixed"],
+                         ["correct", "Correct information", "mixed"], ["difference", "Difference", "currency"]],
+             "rows": diffs,
+             "note": "Only changed boxes are shown. File the W-2c with the SSA (with a W-3c) and give the employee a "
+                     "copy; if Social Security or Medicare tax changed, correct the quarter on Form 941-X. Then "
+                     "produce the W-2 again so later checks compare against the corrected figures."},
+        ],
+        "validation": warnings + built["warnings"],
+    }
+    return _save_us_employee_report(db, organization_id, template, employee.id, year, rendered_data, actor_id)
+
+
+def generate_us_w3c(
+    db: Session, organization_id: int, report_template_id: int, year: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Form W-3c for one calendar year (US reports P5): the totals of the W-2c corrections produced for the year."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "W3C", "generate_us_w3c")
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    ein = us_reports.require_ein("Form W-3c", ids, company)
+    w2cs = (db.query(GeneratedReport)
+            .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "W2C",
+                    GeneratedReport.reporting_year == str(year), GeneratedReport.status == "Generated")
+            .order_by(GeneratedReport.id).all())
+    totals, count = {}, 0
+    for r in w2cs:
+        corrections = (r.rendered_data or {}).get("corrections") or []
+        if corrections:
+            count += 1
+        for c in corrections:
+            if c.get("difference") is None:
+                continue
+            t = totals.setdefault(c["box"], {"box": c["box"], "previous": 0.0, "correct": 0.0, "difference": 0.0})
+            for k in ("previous", "correct", "difference"):
+                t[k] = round(t[k] + float(c.get(k) or 0), 2)
+    order = [label for _k, label in us_reports.W2_COMPARED_BOXES]
+    rows = sorted(totals.values(), key=lambda t: order.index(t["box"]) if t["box"] in order else 99)
+    warnings = [] if count else [{"level": "INFO", "code": "NO_W2C",
+                                  "message": f"No W-2c with changes is produced for {year}, so no W-3c is needed."}]
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    box_values = {"employer_name": name, "employer_ein": ein, "w2c_count": count}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": name},
+            {"key": "ein", "label": "EIN", "value": ein},
+            {"key": "year", "label": "Tax year being corrected", "value": str(year)},
+            {"key": "count", "label": "Forms W-2c", "value": str(count)},
+        ],
+        "formSections": [{"key": "totals", "title": "Form W-3c – totals of the corrections", "kind": "table",
+                          "columns": [["box", "Box", "text"], ["previous", "Previously reported", "currency"],
+                                      ["correct", "Correct information", "currency"],
+                                      ["difference", "Difference", "currency"]], "rows": rows}],
+        "validation": warnings + us_reports.signatory_warning("Form W-3c", settings),
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered_data, actor_id)
+
+
+def generate_us_w4_record(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """The W-4 on file for one employee (US reports P5; specimen page 4): each step as recorded and how payroll uses
+    it, with the federal income tax withheld in the year."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "W4", "generate_us_w4_record")
+    year = _us_tax_year(tax_year)
+    employee = _get_employee_or_404(db, organization_id, employee_id)
+    rows = report_finalized_payslips(db, organization_id, date(year, 1, 1), date(year, 12, 31), employee_id=employee.id,
+                                     country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    withheld = sum(float(i.federal_income_tax or 0) for i, _r, _w in rows)
+    built = us_reports.w4_record(employee, year=year, federal_withheld=withheld, pay_count=len(rows))
+    box_values = {"employee_name": employee.name,
+                  "employee_ssn": us_reports.ssn_masked((employee.compliance_fields or {}).get("ssn")),
+                  "filing_status": employee.w4_filing_status, "federal_tax_withheld": round(withheld, 2)}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values, "taxYear": str(year),
+        "formDetails": [
+            {"key": "employee", "label": "Employee", "value": employee.name},
+            {"key": "ssn", "label": "SSN", "value": box_values["employee_ssn"]},
+            {"key": "year", "label": "Tax year", "value": str(year)},
+        ],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_us_employee_report(db, organization_id, template, employee.id, year, rendered_data, actor_id)
+
+
 # ── US: Form 941 (Employer's Quarterly Federal Tax Return) ──────────────
-# (Production-Readiness Plan Phase 5). Aggregate, employer-level, period-
-# based (a fixed IRS calendar quarter, NOT a variable remittance period
-# like PD7A) — summed directly from every FINALIZED US payslip whose
-# run's pay_date falls within the quarter. Walks the template's real
-# ReportTemplateComponent/Field rows the same way generate_us_w2 does
-# (for consistent field labels in the JSON/CSV view — this report type
-# has no per-employee PDF certificate, since it's AGGREGATE, not
-# PER_EMPLOYEE), with bespoke box computation (not generic SUM_RUN)
-# for the same reason generate_us_w2 is bespoke.
-#
-# Disclosed simplifications (see "knownGaps" in the rendered output):
-#   - Lines 5c/5d (regular Medicare vs. the Additional Medicare surtax)
-#     are combined into one figure — us.py adds both into the same
-#     `medicare` column with no way to isolate them after the fact (same
-#     gap generate_us_w2's Box 6 already discloses).
-#   - No deposits-made ledger exists anywhere in this platform — Line 13
-#     ("total deposits") and any balance-due figure are NOT computed;
-#     calculate_us_federal_deposit_schedule (a separate, existing
-#     depositor-STATUS classifier) takes deposit totals as caller-supplied
-#     inputs, it does not store or derive them.
-#   - No adjustments (Lines 7-9) or credits (e.g. Line 11) are modeled —
-#     Line 12 mirrors Line 6.
-#   - Line 5a's wages figure is DERIVED from the tax actually withheld
-#     (tax / rate) rather than independently re-summed and re-capped —
-#     deliberate: the engine's own YTD accumulator already correctly caps
-#     the Social Security wage base per employee at calculation time, so
-#     the tax it produced is the authoritative, already-correct figure;
-#     dividing back out recovers the exact capped wage without this
-#     function re-implementing that cap logic (and risking getting it
-#     wrong) a second time.
+# Aggregate, employer-level, one calendar quarter by pay date (finalized US runs only). Since US reports P2
+# (2026-12-24) the bespoke figures come from us_reports.form_941: Social Security wages capped per employee at the
+# yearly wage base, Additional Medicare wages over the threshold (line 5d), the fractions-of-cents adjustment
+# (line 7 = tax actually withheld - lines 3 + 5e) and the deposits recorded as US_FEDERAL_DEPOSIT (line 13/14).
+# Credits (line 11) are not modeled; line 12 = line 10.
 
 def _us_federal_quarter_date_range(year: int, quarter: int) -> tuple:
     """Standard IRS calendar quarters — Q1 Jan-Mar, Q2 Apr-Jun, Q3 Jul-Sep,
@@ -17426,220 +17579,520 @@ def _walk_us_aggregate_report_components(db: Session, template: "ReportTemplate"
     return component_snapshots, values
 
 
+def _us_fica_rates(db: Session, organization_id: int) -> dict:
+    """Combined Social Security and Medicare rates (%), the Additional Medicare rate, the Social Security wage base
+    and the Additional Medicare threshold - the same configured values the engine calculates with."""
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
+    from app.modules.payroll.hardcoded_defaults import (
+        _US_MEDICARE_ADDITIONAL_RATE, _US_MEDICARE_ADDITIONAL_THRESHOLD, _US_MEDICARE_RATE, _US_SOCIAL_SECURITY_RATE,
+        _US_SOCIAL_SECURITY_WAGE_BASE,
+    )
+    rate_map = {_normalize_engine_component_key(r.component_key): r
+                for r in get_contribution_rates(db, organization_id, country="US")}
+    ss = resolve_jurisdiction_parameter(rate_map, "social-security", _US_SOCIAL_SECURITY_RATE, side="employee", country="US")
+    medicare = resolve_jurisdiction_parameter(rate_map, "medicare", _US_MEDICARE_RATE, side="employee", country="US")
+    return {"ss": float(ss) * 2, "medicare": float(medicare) * 2, "addl": float(_US_MEDICARE_ADDITIONAL_RATE),
+            "ssWageBase": float(resolve_jurisdiction_parameter(rate_map, "ss_wage_base", _US_SOCIAL_SECURITY_WAGE_BASE,
+                                                               country="US")),
+            "addlThreshold": float(_US_MEDICARE_ADDITIONAL_THRESHOLD)}
+
+
+def _us_941_figures(db: Session, organization_id: int, year: int, quarter: int, settings: dict) -> tuple:
+    """(quarter rows, Form 941 figures) for one quarter, from finalized US payslips and the 941 deposits recorded."""
+    from app.modules.payroll import statutory_records, us_reports
+
+    start, end = us_reports.quarter_range(year, quarter)
+    year_rows = report_finalized_payslips(db, organization_id, date(year, 1, 1), end,
+                                          country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    quarter_rows = [r for r in year_rows if start <= r[2] <= end]
+    rates = _us_fica_rates(db, organization_id)
+    splits = us_reports.fica_wage_splits(year_rows, start, end, _contribution_pay, rates["ssWageBase"],
+                                         rates["addlThreshold"])
+    twelfth = date(year, 3 * quarter, 12)
+    on_twelfth = len({i.employee_id for i, run, _w in quarter_rows
+                      if run.period_start and run.period_end and run.period_start <= twelfth <= run.period_end})
+    deposits = us_reports.federal_deposits(statutory_records.active_records(
+        db, organization_id, "US_FEDERAL_DEPOSIT", us_reports.quarter_key(year, quarter)), "941")
+    built = us_reports.form_941(quarter_rows, splits, year=year, quarter=quarter, tax_pay=_income_tax_pay, rates=rates,
+                                employees_on_twelfth=on_twelfth, deposits=deposits, settings=settings)
+    return quarter_rows, built, deposits
+
+
 def generate_us_941(
     db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
     actor_id: Optional[int] = None,
 ) -> GeneratedReport:
-    template = get_report_template(db, report_template_id)
-    if template.report_type != "941":
-        raise BadRequestException(f"generate_us_941 is only for 941 templates, not {template.report_type!r}.")
-    if template.status != "Active":
-        raise BadRequestException(template_not_active_message(template))
-    period_start, period_end = _us_federal_quarter_date_range(year, quarter)
+    """Form 941 for one calendar quarter (US reports P2, 2026-12-24; specimen page 5): lines 1-15 and Part 2 from
+    finalized US payroll by pay date, with Social Security wages capped per employee at the yearly wage base, the
+    Additional Medicare wages over the threshold, the fractions-of-cents adjustment and the deposits recorded under
+    Statutory records. Refuses only this report when the EIN is missing; payroll is not affected."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "941", "generate_us_941")
+    period_start, period_end = us_reports.quarter_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-
-    period_items = (
-        db.query(PayslipItem)
-        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
-        .filter(
-            PayslipItem.organization_id == organization_id,
-            PayslipItem.country_code == "US",
-            PayrollRun.pay_date >= period_start, PayrollRun.pay_date <= period_end,
-            PayrollRun.status.in_(_US_REPORT_FINALIZED_STATUSES),
-        )
-        .all()
-    )
-
-    z = Decimal("0")
-    total_wages = sum((_income_tax_pay(i) for i in period_items), z)
-    total_federal_tax = sum((i.federal_income_tax or z for i in period_items), z)
-    total_ss_tax_employee = sum((i.social_security or z for i in period_items), z)
-    total_ss_tax_employer = sum((i.employer_social_security or z for i in period_items), z)
-    total_medicare_tax_employee = sum((i.medicare or z for i in period_items), z)
-    total_medicare_tax_employer = sum((i.employer_medicare or z for i in period_items), z)
-
-    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
-    from app.modules.payroll.hardcoded_defaults import _US_SOCIAL_SECURITY_RATE
-    rate_map = {
-        _normalize_engine_component_key(r.component_key): r
-        for r in get_contribution_rates(db, organization_id, country="US")
-    }
-    ss_rate_employee = resolve_jurisdiction_parameter(rate_map, "social-security", _US_SOCIAL_SECURITY_RATE, side="employee", country="US")
-    ss_wages = (total_ss_tax_employee / (ss_rate_employee / Decimal("100"))) if ss_rate_employee else z
-    medicare_wages = total_wages  # Medicare has no wage cap.
-
-    total_ss_tax = total_ss_tax_employee + total_ss_tax_employer
-    total_medicare_tax = total_medicare_tax_employee + total_medicare_tax_employer
-    total_taxes_before_adjustments = total_federal_tax + total_ss_tax + total_medicare_tax
-    employee_count = len({i.employee_id for i in period_items})
-
+    ids = employer_registration_ids(db, organization_id, company)
+    ein = us_reports.require_ein("Form 941", ids, company)
+    settings = us_reports.employer_settings(ids)
+    quarter_rows, built, _deposits = _us_941_figures(db, organization_id, year, quarter, settings)
+    employee_count = len({i.employee_id for i, _r, _w in quarter_rows})
+    due = us_reports.form_941_due_date(year, quarter)
     box_values = {
-        "employer_name": company.name if company else None,
-        "employer_ein": company.employer_id if company else None,
-        "line1_employee_count": employee_count,
-        "line2_wages": float(total_wages),
-        "line3_federal_tax_withheld": float(total_federal_tax),
-        "line5a_ss_wages": float(ss_wages),
-        "line5a_ss_tax": float(total_ss_tax),
-        "line5c_medicare_wages": float(medicare_wages),
-        "line5c_medicare_tax": float(total_medicare_tax),
-        "line6_total_taxes_before_adjustments": float(total_taxes_before_adjustments),
-        "line12_total_taxes_after_adjustments_and_credits": float(total_taxes_before_adjustments),
+        "employer_name": company.name if company else _report_employer_name(db, organization_id),
+        "employer_ein": ein,
+        "line1_employee_count": built["line1"],
+        "line2_wages": built["line2"],
+        "line3_federal_tax_withheld": built["line3"],
+        "line5a_ss_wages": built["ssWages"],
+        "line5a_ss_tax": built["ssTax"],
+        "line5c_medicare_wages": built["medicareWages"],
+        "line5c_medicare_tax": built["medicareTax"],
+        "line5d_addl_medicare_wages": built["addlWages"],
+        "line5d_addl_medicare_tax": built["addlTax"],
+        "line6_total_taxes_before_adjustments": built["line6"],
+        "line7_fractions_of_cents": built["line7"],
+        "line10_total_taxes_after_adjustments": built["line10"],
+        "line12_total_taxes_after_adjustments_and_credits": built["line12"],
+        "line13_total_deposits": built["line13"],
+        "line14_balance_due": built["line14"],
+        "line15_overpayment": built["line15"],
     }
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
-
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
-        "employer": values,
+        "employer": values, "employerTotals": box_values,
         "period": {"year": year, "quarter": quarter, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeCount": employee_count,
-        "knownGaps": [
-            "Lines 5c/5d (regular Medicare vs. the Additional Medicare surtax) are combined into one figure — "
-            "not tracked in separate columns anywhere in this platform.",
-            "Line 13 (total deposits) and any balance-due figure are NOT computed — no deposits-made ledger "
-            "exists anywhere in this platform; calculate_us_federal_deposit_schedule is a separate depositor-"
-            "status classifier that takes deposit totals as caller-supplied inputs, not a source of them.",
-            "No adjustments (Lines 7-9) or credits (e.g. Line 11) are modeled — line 12 mirrors line 6.",
+        "dueDate": due.isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+            {"key": "ein", "label": "EIN", "value": ein},
+            {"key": "quarter", "label": "Quarter", "value": f"Q{quarter} {year} ({period_start.strftime('%B')} to "
+                                                            f"{period_end.strftime('%B')})"},
+            {"key": "dueDate", "label": "Due date", "value": due.isoformat()},
+            {"key": "depositSchedule", "label": "Deposit schedule",
+             "value": (settings["depositSchedule"] or us_reports.NOT_RECORDED).title()},
+            {"key": "signatory", "label": "Return signed by", "value": us_reports.signatory_line(settings)},
+            {"key": "status", "label": "Status", "value": "Generated - not filed from here. File it through your IRS "
+                                                          "e-file provider and record the acknowledgement."},
         ],
+        "formSections": built["formSections"],
+        "validation": built["warnings"] + us_reports.signatory_warning("Form 941", settings),
+    }
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), f"Q{quarter}",
+                               rendered_data, actor_id)
+
+
+def generate_us_941_schedule_b(
+    db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Schedule B (Form 941) for one quarter (US reports P2; specimen page 6): each payday's liability, its
+    semiweekly deposit due date and the deposit recorded for it, reconciled to Form 941 line 12. A monthly depositor
+    gets it with a note that it isn't required."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_941_SCHEDULE_B", "generate_us_941_schedule_b")
+    period_start, period_end = us_reports.quarter_range(year, quarter)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = employer_registration_ids(db, organization_id, company)
+    ein = us_reports.require_ein("Schedule B (Form 941)", ids, company)
+    settings = us_reports.employer_settings(ids)
+    quarter_rows, figures, deposits = _us_941_figures(db, organization_id, year, quarter, settings)
+    built = us_reports.schedule_b(quarter_rows, deposits, date.today())
+    warnings = list(built["warnings"])
+    if settings["depositSchedule"] == "MONTHLY":
+        warnings.append({"level": "INFO", "code": "MONTHLY_DEPOSITOR",
+                         "message": "You are recorded as a monthly schedule depositor, so Schedule B isn't filed; "
+                                    "Form 941 Part 2 shows the monthly liability instead."})
+    difference = round(built["totals"]["liability"] - figures["line12"], 2)
+    reconciliation = [
+        {"check": "Schedule B total = Form 941 line 12", "scheduleB": built["totals"]["liability"],
+         "form941": figures["line12"], "result": "Matched" if abs(difference) < 0.005 else f"Differs by {difference:,.2f}"},
+        {"check": "Deposits recorded for the quarter", "scheduleB": us_reports.deposits_total(deposits),
+         "form941": figures["line13"], "result": "Matched"},
+    ]
+    box_values = {"employer_name": company.name if company else _report_employer_name(db, organization_id),
+                  "employer_ein": ein, "total_liability": built["totals"]["liability"],
+                  "total_deposits": figures["line13"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "quarter": quarter, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
+        "dueDate": us_reports.form_941_due_date(year, quarter).isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+            {"key": "ein", "label": "EIN", "value": ein},
+            {"key": "quarter", "label": "Quarter", "value": f"Q{quarter} {year} – attached to Form 941"},
+            {"key": "paydays", "label": "Paydays", "value": str(len(built["rows"]))},
+        ],
+        "formSections": built["formSections"] + [
+            {"key": "reconciliation", "title": "Reconciliation", "kind": "table",
+             "columns": [["check", "Check", "text"], ["scheduleB", "Schedule B", "currency"],
+                         ["form941", "Form 941", "currency"], ["result", "Result", "text"]], "rows": reconciliation}],
+        "validation": warnings,
+    }
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), f"Q{quarter}",
+                               rendered_data, actor_id)
+
+
+def generate_us_944_943_check(
+    db: Session, organization_id: int, report_template_id: int, year: int, actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Forms 944 / 943 applicability test for a calendar year (US reports P2; specimen page 8). It produces no 944
+    or 943: it says whether either applies, from the IRS notice date and the agricultural setting."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_944_943_CHECK", "generate_us_944_943_check")
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = employer_registration_ids(db, organization_id, company)
+    settings = us_reports.employer_settings(ids)
+    built = us_reports.form_944_943_check(settings)
+    ein = us_reports.ein_value(ids, company)
+    box_values = {"employer_name": company.name if company else _report_employer_name(db, organization_id),
+                  "employer_ein": ein, "form_944_applies": built["form944"], "form_943_applies": built["form943"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": date(year, 1, 1).isoformat(), "periodEnd": date(year, 12, 31).isoformat()},
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+            {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+            {"key": "year", "label": "Tax year", "value": str(year)},
+            {"key": "returnFiled", "label": "Federal employment tax return",
+             "value": "Form 944 (annual)" if built["form944"] else "Form 941 (quarterly)"},
+        ],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, date(year, 1, 1), date(year, 12, 31), str(year), str(year),
+                               rendered_data, actor_id)
+
+
+# ── US: Form 940, state withholding return and annual reconciliation (US reports P3, 2026-12-24) ───────────
+# Form 940 lines 1-17 and Schedule A from finalized US payslips; the state returns read state_income_tax by the
+# payslip's work state and the state deposits recorded under Statutory records. Reports only: pay is unchanged.
+
+def _us_futa_rates(db: Session, organization_id: int) -> tuple:
+    """(FUTA wage base, {futa, credit, creditReduction} %) - the same configured values the engine uses."""
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
+    from app.modules.payroll.hardcoded_defaults import _US_FUTA_CREDIT_PCT, _US_FUTA_RATE, _US_FUTA_WAGE_BASE
+
+    rate_map = {_normalize_engine_component_key(r.component_key): r
+                for r in get_contribution_rates(db, organization_id, country="US")}
+    base = float(resolve_jurisdiction_parameter(rate_map, "futa_wage_base", _US_FUTA_WAGE_BASE, country="US"))
+    return base, {
+        "futa": float(resolve_jurisdiction_parameter(rate_map, "futa", _US_FUTA_RATE, side="employer", country="US")),
+        "credit": float(resolve_jurisdiction_parameter(rate_map, "futa_credit_pct", _US_FUTA_CREDIT_PCT, country="US")),
+        "creditReduction": float(resolve_jurisdiction_parameter(rate_map, "futa_credit_red_pct", Decimal("0"),
+                                                                country="US")),
     }
 
-    scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
-    existing = (
-        db.query(GeneratedReport)
-        .filter(
-            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
-            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
-        )
-        .first()
-    )
-    if existing:
-        existing.status = "Superseded"
-        db.add(existing)
 
-    row = GeneratedReport(
-        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
-        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
-        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=str(year), reporting_period=f"Q{quarter}",
-        status="Generated", generated_by_id=actor_id,
-        rendered_data=rendered_data, reconciliation=None,
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    row.document_scope = template.document_scope
-    return row
+def _us_employer_context(db: Session, organization_id: int) -> tuple:
+    from app.modules.payroll import us_reports
 
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = employer_registration_ids(db, organization_id, company)
+    name = company.name if company else _report_employer_name(db, organization_id)
+    return company, ids, us_reports.employer_settings(ids), name
 
-# ── US: Form 940 (Employer's Annual Federal Unemployment (FUTA) Tax
-# Return) ─────────────────────────────────────────────────────────────
-# (Production-Readiness Plan Phase 5). Aggregate, employer-level, annual
-# (calendar year) — no per-employee breakdown on the real form either.
-#
-# Disclosed simplifications (see "knownGaps"):
-#   - "Payments exempt from FUTA tax" is not modeled — no PayslipItem
-#     column distinguishes a FUTA-exempt earning type from a taxable one.
-#   - Credit-reduction states are not flagged or auto-detected anywhere —
-#     us.py's own docstring is explicit that the list changes yearly and
-#     must come from Tax Operations (a per-state rate_map override), not
-#     a guess baked into application code. Whatever effective_futa_rate
-#     was actually configured (or the 0.6% full-credit default) is what
-#     employer_futa already reflects.
 
 def generate_us_940(
     db: Session, organization_id: int, report_template_id: int, year: int,
     actor_id: Optional[int] = None,
 ) -> GeneratedReport:
-    template = get_report_template(db, report_template_id)
-    if template.report_type != "940":
-        raise BadRequestException(f"generate_us_940 is only for 940 templates, not {template.report_type!r}.")
-    if template.status != "Active":
-        raise BadRequestException(template_not_active_message(template))
+    """Form 940 for one calendar year (US reports P3; specimen page 7): total payments, FUTA wages capped at the
+    wage base per employee, the credit for state unemployment tax paid (lines 9/10 when none was), the
+    credit-reduction (Schedule A), the 940 deposits recorded and Part 5 by quarter. Refuses only this report when
+    the EIN is missing; payroll is not affected."""
+    from app.modules.payroll import statutory_records, us_reports
+
+    template = _do_month_template(db, report_template_id, "940", "generate_us_940")
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
-    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-
-    year_items = (
-        db.query(PayslipItem)
-        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
-        .filter(
-            PayslipItem.organization_id == organization_id,
-            PayslipItem.country_code == "US",
-            PayrollRun.pay_date >= year_start, PayrollRun.pay_date <= year_end,
-            PayrollRun.status.in_(_US_REPORT_FINALIZED_STATUSES),
-        )
-        .all()
-    )
-
-    z = Decimal("0")
-    total_payments = sum((_contribution_pay(i) for i in year_items), z)
-    total_futa_tax = sum((i.employer_futa or z for i in year_items), z)
-
-    # Per-employee $7,000/year cap — the SAME wage base the engine's own
-    # YTD accumulator already enforces at calculation time, independently
-    # recomputed here (not derived from tax, since the effective rate can
-    # vary by state/config) to produce a genuinely verifiable wages figure.
-    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
-    from app.modules.payroll.hardcoded_defaults import _US_FUTA_WAGE_BASE
-    rate_map = {
-        _normalize_engine_component_key(r.component_key): r
-        for r in get_contribution_rates(db, organization_id, country="US")
-    }
-    futa_wage_base = resolve_jurisdiction_parameter(rate_map, "futa_wage_base", _US_FUTA_WAGE_BASE, country="US")
-    per_employee_gross: dict = {}
-    for i in year_items:
-        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (_contribution_pay(i))
-    futa_taxable_wages = sum((min(g, futa_wage_base) for g in per_employee_gross.values()), z)
-    employee_count = len(per_employee_gross)
-
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    ein = us_reports.require_ein("Form 940", ids, company)
+    rows = report_finalized_payslips(db, organization_id, year_start, year_end,
+                                     country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    wage_base, rates = _us_futa_rates(db, organization_id)
+    records = []
+    for q in (1, 2, 3, 4):
+        records += statutory_records.active_records(db, organization_id, "US_FEDERAL_DEPOSIT",
+                                                    us_reports.quarter_key(year, q))
+    deposits = us_reports.federal_deposits(records, "940")
+    built = us_reports.form_940(rows, year=year, futa_pay=_contribution_pay, wage_base=wage_base, rates=rates,
+                                deposits=deposits)
+    employee_count = len({i.employee_id for i, _r, _w in rows})
+    due = us_reports.annual_due_date(year)
     box_values = {
-        "employer_name": company.name if company else None,
-        "employer_ein": company.employer_id if company else None,
-        "total_payments": float(total_payments),
-        "futa_taxable_wages": float(futa_taxable_wages),
-        "futa_tax_due": float(total_futa_tax),
-        "employee_count": employee_count,
+        "employer_name": name, "employer_ein": ein,
+        "total_payments": built["line3"], "exempt_payments": built["line4"],
+        "payments_over_wage_base": built["line5"], "futa_taxable_wages": built["line7"],
+        "futa_tax_before_adjustments": built["line8"], "line9_all_wages_excluded": built["line9"],
+        "line10_some_wages_excluded": built["line10"], "credit_reduction": built["line11"],
+        "futa_tax_due": built["line12"], "futa_deposits": built["line13"], "balance_due": built["line14"],
+        "overpayment": built["line15"], "employee_count": employee_count,
     }
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
-
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
-        "employer": values,
-        "period": {"year": year},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": year_start.isoformat(), "periodEnd": year_end.isoformat()},
         "employeeCount": employee_count,
-        "knownGaps": [
-            "\"Payments exempt from FUTA tax\" is not modeled — no PayslipItem column distinguishes a "
-            "FUTA-exempt earning type from a taxable one.",
-            "Credit-reduction states are not flagged or auto-detected — whatever effective FUTA rate was "
-            "actually configured (or the 0.6% full-credit default) is what futa_tax_due already reflects.",
+        "dueDate": due.isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": name},
+            {"key": "ein", "label": "EIN", "value": ein},
+            {"key": "year", "label": "Tax year", "value": str(year)},
+            {"key": "dueDate", "label": "Due date", "value": due.isoformat()},
+            {"key": "signatory", "label": "Return signed by", "value": us_reports.signatory_line(settings)},
+            {"key": "status", "label": "Status", "value": "Generated - not filed from here. File it through your IRS "
+                                                          "e-file provider and record the acknowledgement."},
         ],
+        "formSections": built["formSections"],
+        "validation": built["warnings"] + us_reports.signatory_warning("Form 940", settings),
+    }
+    return _save_period_report(db, organization_id, template, year_start, year_end, str(year), str(year),
+                               rendered_data, actor_id)
+
+
+def _us_state_return_context(db: Session, organization_id: int, template, start: date, end: date, months: list):
+    from app.modules.payroll import statutory_records, us_reports
+
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    state_filter = us_reports.state_code(template.jurisdiction_state) if template.jurisdiction_state else None
+    rows = report_finalized_payslips(db, organization_id, start, end, country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    records = []
+    for m in months:
+        records += statutory_records.active_records(db, organization_id, "US_STATE_WH_DEPOSIT", m)
+    home = us_reports.state_code(company.jurisdiction_state) if company else None
+    accounts = us_reports.state_withholding_accounts(ids, home)
+    ein = us_reports.ein_value(ids, company)
+    warnings = [] if ein else [{"level": "WARNING", "code": "EIN_MISSING",
+                                "message": "Your EIN isn't set; state returns ask for it. Add it under "
+                                           + us_reports._FIX.format(label="EIN") + "."}]
+    return rows, records, accounts, state_filter, name, ein, warnings
+
+
+def generate_us_state_wh_return(
+    db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Quarterly state income tax withholding return (US reports P3): each state the quarter's payslips withheld
+    for, with its withholding account, wages, tax withheld and the state deposits recorded. A template with a
+    state set covers only that state."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_STATE_WH_RETURN", "generate_us_state_wh_return")
+    start, end = us_reports.quarter_range(year, quarter)
+    months = [f"{year}-{m:02d}" for m in range(3 * quarter - 2, 3 * quarter + 1)]
+    rows, records, accounts, state_filter, name, ein, warnings = _us_state_return_context(
+        db, organization_id, template, start, end, months)
+    built = us_reports.state_withholding_return(rows, year=year, quarter=quarter, tax_pay=_income_tax_pay,
+                                                accounts=accounts, deposit_records=records, state_filter=state_filter)
+    total = next((r for r in built["rows"] if r.get("total_row")), {})
+    box_values = {"employer_name": name, "employer_ein": ein, "states": ", ".join(built["states"]) or None,
+                  "state_wages": total.get("wages", 0.0), "state_tax_withheld": total.get("withheld", 0.0),
+                  "state_deposits": total.get("deposited", 0.0), "balance": total.get("balance", 0.0)}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "quarter": quarter, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "dueDate": built["dueDate"].isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": name},
+            {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+            {"key": "quarter", "label": "Quarter", "value": f"Q{quarter} {year}"},
+            {"key": "states", "label": "States", "value": ", ".join(us_reports.state_name(s) for s in built["states"])
+             or "No state income tax withheld"},
+            {"key": "dueDate", "label": "Usual due date", "value": f"{built['dueDate'].isoformat()} (check each state's own date)"},
+        ],
+        "formSections": built["formSections"],
+        "validation": warnings + built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), f"Q{quarter}", rendered_data,
+                               actor_id)
+
+
+def generate_us_state_wh_annual(
+    db: Session, organization_id: int, report_template_id: int, year: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Annual state withholding reconciliation (US reports P3; Pennsylvania REV-1667, specimen page 13): per state,
+    W-2 count, wages and tax withheld by quarter against the deposits recorded for the year."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_STATE_WH_ANNUAL", "generate_us_state_wh_annual")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    months = [f"{year}-{m:02d}" for m in range(1, 13)]
+    rows, records, accounts, state_filter, name, ein, warnings = _us_state_return_context(
+        db, organization_id, template, start, end, months)
+    built = us_reports.state_annual_reconciliation(rows, year=year, tax_pay=_income_tax_pay, accounts=accounts,
+                                                   deposit_records=records, state_filter=state_filter)
+    box_values = {"employer_name": name, "employer_ein": ein, "states": ", ".join(built["states"]) or None,
+                  "w2_count": sum(r["w2Count"] for r in built["rows"]),
+                  "state_wages": round(sum(r["wages"] for r in built["rows"]), 2),
+                  "state_tax_withheld": round(sum(r["withheld"] for r in built["rows"]), 2),
+                  "state_deposits": round(sum(r["deposited"] for r in built["rows"]), 2)}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "dueDate": built["dueDate"].isoformat(),
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": name},
+            {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+            {"key": "year", "label": "Tax year", "value": str(year)},
+            {"key": "states", "label": "States", "value": ", ".join(us_reports.state_name(s) for s in built["states"])
+             or "No state income tax withheld"},
+            {"key": "dueDate", "label": "Due date", "value": built["dueDate"].isoformat()},
+        ],
+        "formSections": built["formSections"],
+        "validation": warnings + built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered_data,
+                               actor_id)
+
+
+def _us_local_tax_entries(db: Session, organization_id: int, rows: list, settings: dict) -> tuple:
+    """One entry per finalized payslip with Pennsylvania local tax: work and home PSD codes and the payslip's local
+    tax split into earned income tax (pay x the higher of the work non-resident and home resident rates) and the
+    local services tax (the rest). (entries, number of non-Pennsylvania payslips with local tax left out)."""
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll import us_reports
+
+    ids = {i.employee_id for i, _r, _w in rows}
+    employees = ({e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id)
+                  .filter(PayrollEmployee.id.in_(ids)).all()} if ids else {})
+    entries, other = [], 0
+    for item, _run, when in rows:
+        local = float(item.local_tax or 0)
+        if local <= 0:
+            continue
+        emp = employees.get(item.employee_id)
+        own_psd = str(item.work_locality or "").strip() or (str(emp.work_locality or "").strip() if emp else "")
+        own = get_locality_rate(db, "US", own_psd, as_of=when) if own_psd else None
+        if us_reports.state_code(item.work_state) != "PA" and (own is None or own.locality_type != "PSD_EIT_LST"):
+            other += 1          # local tax of another state; the employer's PA PSD code is never borrowed for it
+            continue
+        psd = own_psd or settings.get("localPsdCode") or ""
+        work = own if own_psd else (get_locality_rate(db, "US", psd, as_of=when) if psd else None)
+        home_psd = str(getattr(emp, "residence_locality", None) or "").strip() if emp else ""
+        eit, rate_missing = local, True
+        if work is not None and work.locality_type == "PSD_EIT_LST":
+            rate_missing = False
+            home = get_locality_rate(db, "US", home_psd, as_of=when) if home_psd else None
+            if home is not None and home.locality_type == "PSD_EIT_LST":
+                rate = max(float(work.nonresident_rate_pct or 0), float(home.resident_rate_pct or 0))
+            else:
+                rate = float(work.resident_rate_pct if work.resident_rate_pct is not None else work.nonresident_rate_pct or 0)
+            eit = min(local, round(float(item.gross_pay or 0) * rate / 100, 2))
+        entries.append({
+            "employeeId": item.employee_id, "name": (emp.name if emp else None) or item.employee_name,
+            "ssn": us_reports.ssn_masked(((emp.compliance_fields or {}) if emp else {}).get("ssn")),
+            "residencePsd": home_psd or us_reports.NOT_RECORDED, "workPsd": psd or us_reports.NOT_RECORDED,
+            "localityName": work.locality_name if work is not None else None,
+            "collector": work.tax_collector_id if work is not None else None,
+            "when": when, "wages": float(item.gross_pay or 0), "eit": round(eit, 2), "lst": round(local - eit, 2),
+            "rateMissing": rate_missing,
+        })
+    return entries, other
+
+
+def _us_local_report(db: Session, organization_id: int, template, start: date, end: date, quarter_keys: list):
+    from app.modules.payroll import statutory_records, us_reports
+
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    rows = report_finalized_payslips(db, organization_id, start, end, country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    entries, other = _us_local_tax_entries(db, organization_id, rows, settings)
+    records = []
+    for key in quarter_keys:
+        records += statutory_records.active_records(db, organization_id, "US_LOCAL_TAX_PAYMENT", key)
+    notes = [] if not other else [{"level": "INFO", "code": "OTHER_LOCAL_TAX",
+                                   "message": f"{other} payslip(s) carry local tax outside Pennsylvania; this report "
+                                              "covers Pennsylvania Act 32 only."}]
+    return company, ids, settings, name, entries, records, notes
+
+
+def _us_local_rendered(template, values, box_values, period, due, details, built, notes) -> dict:
+    return {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": values[0]},
+        "employer": values[1], "employerTotals": box_values, "period": period, "dueDate": due.isoformat(),
+        "formDetails": details, "formSections": built["formSections"], "validation": notes + built["warnings"],
     }
 
-    scope_key = f"PERIOD:{year_start.isoformat()}:{year_end.isoformat()}"
-    existing = (
-        db.query(GeneratedReport)
-        .filter(
-            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
-            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
-        )
-        .first()
-    )
-    if existing:
-        existing.status = "Superseded"
-        db.add(existing)
 
-    row = GeneratedReport(
-        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
-        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
-        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=str(year), reporting_period=None,
-        status="Generated", generated_by_id=actor_id,
-        rendered_data=rendered_data, reconciliation=None,
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    row.document_scope = template.document_scope
-    return row
+def generate_us_local_eit_return(
+    db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Pennsylvania Act 32 quarterly local earned income tax / local services tax return (US reports P4; specimen
+    page 14): per work PSD code and per employee, with the payments recorded to the tax collector."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_LOCAL_EIT_RETURN", "generate_us_local_eit_return")
+    start, end = us_reports.quarter_range(year, quarter)
+    company, ids, settings, name, entries, records, notes = _us_local_report(
+        db, organization_id, template, start, end, [us_reports.quarter_key(year, quarter)])
+    built = us_reports.local_quarterly_return(entries, year=year, quarter=quarter, payment_records=records,
+                                              settings=settings)
+    total = next((r for r in built["rows"] if r.get("total_row")), {})
+    ein = us_reports.ein_value(ids, company)
+    box_values = {"employer_name": name, "employer_ein": ein, "employer_psd": settings.get("localPsdCode"),
+                  "eit_withheld": total.get("eit", 0.0), "lst_withheld": total.get("lst", 0.0),
+                  "total_withheld": total.get("total", 0.0), "payments": total.get("paid", 0.0),
+                  "balance": total.get("balance", 0.0)}
+    values = _walk_us_aggregate_report_components(db, template, box_values)
+    details = [
+        {"key": "employer", "label": "Employer", "value": name},
+        {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+        {"key": "psd", "label": "Employer PSD code", "value": settings.get("localPsdCode") or us_reports.NOT_RECORDED},
+        {"key": "collector", "label": "Tax collector", "value": settings.get("localTaxCollector") or us_reports.NOT_RECORDED},
+        {"key": "quarter", "label": "Quarter", "value": f"Q{quarter} {year}"},
+        {"key": "dueDate", "label": "Due date", "value": built["dueDate"].isoformat()},
+    ]
+    rendered = _us_local_rendered(template, values, box_values,
+                                  {"year": year, "quarter": quarter, "periodStart": start.isoformat(),
+                                   "periodEnd": end.isoformat()}, built["dueDate"], details, built, notes)
+    return _save_period_report(db, organization_id, template, start, end, str(year), f"Q{quarter}", rendered, actor_id)
+
+
+def generate_us_local_eit_annual(
+    db: Session, organization_id: int, report_template_id: int, year: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Pennsylvania Act 32 annual local earned income tax reconciliation (US reports P4): per work PSD code, tax
+    withheld by quarter against the year's payments to the tax collector."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_LOCAL_EIT_ANNUAL", "generate_us_local_eit_annual")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    company, ids, settings, name, entries, records, notes = _us_local_report(
+        db, organization_id, template, start, end, [us_reports.quarter_key(year, q) for q in (1, 2, 3, 4)])
+    built = us_reports.local_annual_reconciliation(entries, year=year, payment_records=records, settings=settings)
+    ein = us_reports.ein_value(ids, company)
+    box_values = {"employer_name": name, "employer_ein": ein, "employer_psd": settings.get("localPsdCode"),
+                  "w2_count": len({e["employeeId"] for e in entries}),
+                  "total_withheld": round(sum(r["total"] for r in built["rows"]), 2),
+                  "payments": round(sum(r["paid"] for r in built["rows"]), 2)}
+    values = _walk_us_aggregate_report_components(db, template, box_values)
+    details = [
+        {"key": "employer", "label": "Employer", "value": name},
+        {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+        {"key": "psd", "label": "Employer PSD code", "value": settings.get("localPsdCode") or us_reports.NOT_RECORDED},
+        {"key": "collector", "label": "Tax collector", "value": settings.get("localTaxCollector") or us_reports.NOT_RECORDED},
+        {"key": "year", "label": "Tax year", "value": str(year)},
+        {"key": "dueDate", "label": "Due date", "value": built["dueDate"].isoformat()},
+    ]
+    rendered = _us_local_rendered(template, values, box_values,
+                                  {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+                                  built["dueDate"], details, built, notes)
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
 
 
 # ── Puerto Rico: Form 499 R-1B (quarterly local withholding return) +
@@ -27238,7 +27691,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             unpaid_leave_days = (
                 _count_unpaid_leave_days(
                     db, organization_id, emp.id, period_start, period_end,
-                    records=attendance_by_employee.get(emp.id, []),
+                    records=attendance_by_employee.get(emp.id, []), employee=emp,
                 )
                 if period_start and period_end else 0
             )
@@ -27295,6 +27748,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             if is_active and period_start and period_end:
                 from app.modules.payroll.overtime_service import overtime_unpaid_note as _overtime_unpaid_note
                 _ot_note = _overtime_unpaid_note(db, organization_id, emp, emp_country, emp_rate_map, period_start, period_end, _ot_facts)
+            # Short days review (attendance phase 3): days below the category minimum that have no choice yet are paid in full; say so.
+            _short_note = None
+            if is_active and period_start and period_end:
+                from app.modules.payroll import short_days as _short_days
+                _short_note = _short_days.run_note(*_short_days.pending_count(
+                    db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end))
 
             work_state = getattr(emp, "work_state", None)
             # Phase 7 fix (Germany) + Canada filing-status caching (main) both
@@ -27744,7 +28203,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "attendanceStatus": "active" if is_active else "inactive",
                 "payableDays": float(calc.payable_days),
                 "totalWorkingDays": float(calc.calendar_days),
-                "unpaidLeaveDays": calc.unpaid_leave_days,
+                "unpaidLeaveDays": _days_number(calc.unpaid_leave_days),
                 "attendanceDeduction": float(calc.attendance_deduction),
                 "perDaySalary": float(calc.per_day_salary),
                 "monthlyGross": float(calc.gross),
@@ -27787,6 +28246,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "warnings": [w for attr in ("ie_warnings", "it_warnings", "ch_warnings", "nz_warnings", "calculation_warnings")
                              for w in (getattr(calc, attr, None) or [])],
                 "overtimeNote": _ot_note,
+                "shortDaysNote": _short_note,
                 # Components skipped and set to 0 (EMPLOYER_ONLY / OPTIONAL / CHECK), each with its reason.
                 "skippedComponents": list(getattr(calc, "skipped_components", None) or []),
                 # Japan TEST mode: set only when this result came from the synthetic JP-TEST-SYNTHETIC pack (test organizations).
@@ -28516,7 +28976,7 @@ def _scale_allowance_components_to_period(components: list, frequency: Optional[
 
 
 def _count_unpaid_leave_days(db: Session, organization_id: int, employee_id: int,
-                             period_start, period_end, records: List["PayrollAttendanceRecord"] = None) -> int:
+                             period_start, period_end, records: List["PayrollAttendanceRecord"] = None, employee=None) -> int:
     """Count unpaid leave days for this employee within the pay period.
 
     Uses the Fixed 30-Day Payroll Model:
@@ -28527,7 +28987,10 @@ def _count_unpaid_leave_days(db: Session, organization_id: int, employee_id: int
 
     Only "absent" status or "leave" with leave_type="unpaid" (or None for
     backwards compatibility) count as unpaid leave. Paid/sick/casual leaves
-    do NOT reduce payable days.
+    do NOT reduce payable days. A record marked half day counts 0.5 (it used to
+    count a whole day, so an unpaid half day cut a full day's pay).
+    Returns an int when the total is whole (0, 1, 2 ...) and a Decimal such as
+    1.5 only when it has a half day in it — see _unpaid_days_number.
 
     Returns 0 if the period is missing/invalid.
 
@@ -28547,13 +29010,30 @@ def _count_unpaid_leave_days(db: Session, organization_id: int, employee_id: int
             PayrollAttendanceRecord.date >= period_start,
             PayrollAttendanceRecord.date <= period_end,
         ).all()
-    unpaid_count = 0
+    halves = 0                                   # counted in half days so the total stays exact
     for r in records:
-        if r.status == "absent":
-            unpaid_count += 1
-        elif r.status == "leave" and r.leave_type in ("unpaid", None):
-            unpaid_count += 1
-    return unpaid_count
+        if r.status == "absent" or (r.status == "leave" and r.leave_type in ("unpaid", None)):
+            halves += 1 if getattr(r, "is_half_day", False) else 2
+    if employee is not None:
+        # Short days review (attendance phase 3): the admin's choice on a day worked below the category minimum hours -
+        # half a day or a whole day unpaid. No choice (or "full") deducts nothing.
+        from app.modules.payroll.short_days import unpaid_halves
+        halves += unpaid_halves(db, organization_id, employee, records, period_start, period_end)
+    return _unpaid_days_number(halves)
+
+
+def _unpaid_days_number(halves: int):
+    """Unpaid days from a count of half days: an int when whole (every existing whole-day figure keeps its type),
+    else a Decimal ending in .5."""
+    return halves // 2 if halves % 2 == 0 else Decimal(halves) / 2
+
+
+def _days_number(value):
+    """A stored day count for the API and payslips: 2 (not 2.00) when whole, 1.5 when not, None stays None."""
+    if value is None:
+        return None
+    d = Decimal(str(value))
+    return int(d) if d == d.to_integral_value() else float(d)
 
 
 def _sum_attendance_extras(db: Session, organization_id: int, employee_id: int,
@@ -30729,19 +31209,29 @@ def preview_singapore_calculation(db: Session, data) -> dict:
     }
 
 
-def _add_business_days(d: date, n: int) -> date:
+def _add_business_days(d: date, n: int, holidays=frozenset()) -> date:
     """Adds `n` weekday-only business days to `d` — Saturday/Sunday never
     count, no federal/state holiday calendar is sourced anywhere in
     ZP-TAX-AU-2026-27-001 §10 either, same disclosed weekend-only
     simplification as _next_business_day's own docstring above (US
-    deposit schedules)."""
+    deposit schedules). `holidays` (Australia reports P3, 2026-12-24): dates
+    that don't count either - the organisation's Australian public holidays
+    for the Payday Super deadline."""
     remaining = n
     current = d
     while remaining > 0:
         current += timedelta(days=1)
-        if current.weekday() < 5:  # Monday=0 .. Friday=4
+        if current.weekday() < 5 and current not in holidays:  # Monday=0 .. Friday=4
             remaining -= 1
     return current
+
+
+def _au_public_holidays(db: Session, organization_id: int, start: date, end: date) -> frozenset:
+    """The organisation's Australian public holidays (Holidays, country AU) between start and end."""
+    rows = db.query(PayrollHoliday.date).filter(
+        PayrollHoliday.organization_id == organization_id, PayrollHoliday.country == "AU",
+        PayrollHoliday.date >= start, PayrollHoliday.date <= end).all()
+    return frozenset(d for (d,) in rows)
 
 
 def create_au_sg_liability(
@@ -30765,7 +31255,8 @@ def create_au_sg_liability(
         organization_id=organization_id, employee_id=employee_id, payslip_item_id=payslip_item_id,
         pay_date=pay_date, qualifying_earnings=qualifying_earnings, sg_rate_pct=sg_rate_pct, sg_amount=sg_amount,
         ytd_qualifying_earnings_after=ytd_qualifying_earnings_after, mcb_reached=bool(mcb_reached),
-        fund_receipt_deadline=_add_business_days(pay_date, 7),
+        fund_receipt_deadline=_add_business_days(
+            pay_date, 7, _au_public_holidays(db, organization_id, pay_date, pay_date + timedelta(days=31))),
     )
     db.add(liability)
     db.flush()
@@ -30833,7 +31324,25 @@ def generate_au_superstream_report(
     ]
     total_sg_amount = sum((Decimal(str(l.sg_amount or 0)) for l in liabilities), Decimal("0"))
 
+    # Australia reports P3 (2026-12-24, specimen B2): each member's fund, USI and member number, the deadline with
+    # public holidays and the fund's reply, as a fund reconciliation.
+    from app.modules.payroll import au_reports
+
+    status_rows = _au_super_status_rows(db, organization_id, liabilities)
+    stream = au_reports.superstream_sections(status_rows, _report_employees(
+        db, organization_id, [l.employee_id for l in liabilities]))
     rendered_data = {
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": company.name if company else au_reports.NOT_RECORDED},
+            {"key": "abn", "label": "ABN", "value": employer_reference_value(
+                "au_abn", employer_registration_ids(db, organization_id)) or au_reports.NOT_RECORDED},
+            {"key": "run", "label": "Pay run", "value": run.period_label},
+            {"key": "payDate", "label": "Pay date", "value": (run.pay_date or run.period_end).isoformat()
+             if (run.pay_date or run.period_end) else au_reports.NOT_RECORDED},
+            {"key": "contributions", "label": "Contributions", "value": str(len(liabilities))},
+        ],
+        "formSections": stream["formSections"],
+        "validation": stream["warnings"],
         "employer": {"employer_name": company.name if company else None, "employer_abn": getattr(company, "employer_id", None) if company else None},
         "period": {
             "periodLabel": run.period_label,
@@ -30870,6 +31379,477 @@ def generate_au_superstream_report(
     db.refresh(row)
     row.document_scope = template.document_scope
     return row
+
+
+def _au_super_status_rows(db: Session, organization_id: int, liabilities: list, today: Optional[date] = None) -> list:
+    """Payday Super liabilities with their deadline (public holidays excluded) and the fund's reply recorded under
+    Statutory records (au_reports.super_status_rows)."""
+    from app.modules.payroll import au_reports, statutory_records
+
+    if not liabilities:
+        return []
+    first = min(l.pay_date for l in liabilities)
+    holidays = _au_public_holidays(db, organization_id, first, max(l.pay_date for l in liabilities) + timedelta(days=31))
+    responses = {}
+    for record in statutory_records.active_records(db, organization_id, "AU_SUPER_FUND_RESPONSE"):
+        responses[(record.employee_id, record.period_key)] = record.data or {}
+    employees = _report_employees(db, organization_id, [l.employee_id for l in liabilities])
+    return au_reports.super_status_rows(liabilities, employees, responses, holidays, today or date.today())
+
+
+def _au_period_liabilities(db: Session, organization_id: int, start: date, end: date) -> list:
+    """Payday Super liabilities with a pay date in the period, of payslips that still count (a cancelled or replaced
+    payslip's liability is left out)."""
+    rows = (db.query(SuperGuaranteeLiability)
+            .outerjoin(PayslipRevision, PayslipRevision.payslip_id == SuperGuaranteeLiability.payslip_item_id)
+            .filter(SuperGuaranteeLiability.organization_id == organization_id,
+                    SuperGuaranteeLiability.pay_date >= start, SuperGuaranteeLiability.pay_date <= end,
+                    PayslipRevision.id.is_(None))
+            .all())
+    return rows
+
+
+def _au_super_period_report(db: Session, organization_id: int, report_template_id: int, report_type: str,
+                            generator: str, financial_year: str, cycle: str, period: int, build,
+                            actor_id: Optional[int]) -> GeneratedReport:
+    from app.modules.payroll import au_reports
+
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    ids = employer_registration_ids(db, organization_id)
+    abn = employer_reference_value("au_abn", ids)
+    span = au_reports.bas_period(financial_year, cycle, period)
+    rows = _au_super_status_rows(db, organization_id, _au_period_liabilities(db, organization_id, span["start"], span["end"]))
+    built, box_values = build(rows, span, ids)
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "employer_abn": abn, **box_values}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    warnings = list(built["warnings"])
+    if not abn:
+        warnings.append({"level": "WARNING", "code": "ABN_MISSING",
+                         "message": "Your ABN isn't set. Add it under My Organization → Edit organization → Tax & "
+                                    "registration → ABN."})
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"financialYear": financial_year, "cycle": span["cycle"], "period": period, "key": span["key"],
+                   "label": span["label"], "periodStart": span["start"].isoformat(), "periodEnd": span["end"].isoformat()},
+        "employees": [{"employeeId": r["employeeId"], "employeeName": r["employee"],
+                       "values": {k: r[k] for k in ("payDate", "sg", "deadline", "received", "status", "shortfall")}}
+                      for r in rows],
+        "employeeCount": len({r["employeeId"] for r in rows}),
+        "formDetails": [{"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "abn", "label": "ABN", "value": abn or au_reports.NOT_RECORDED}, *built["formDetails"]],
+        "formSections": built["formSections"],
+        "validation": warnings,
+    }
+    return _save_period_report(db, organization_id, template, span["start"], span["end"], financial_year, span["key"],
+                               rendered, actor_id)
+
+
+def generate_au_payday_super(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, cycle: str, period: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Payday Super liability report (Australia reports P3, specimen B1) for a month or quarter of a financial year:
+    every payday's super guarantee, the date the fund must receive it (7 business days, public holidays excluded) and
+    the fund's reply recorded under Statutory records."""
+    from app.modules.payroll import au_reports
+
+    def build(rows, span, _ids):
+        built = au_reports.payday_super_sections(rows, span)
+        return built, {"sg_total": built["total"], "exception_count": built["exceptions"]}
+
+    return _au_super_period_report(db, organization_id, report_template_id, "AU_PAYDAY_SUPER",
+                                   "generate_au_payday_super", financial_year, cycle, period, build, actor_id)
+
+
+def generate_au_sg_exceptions(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, cycle: str, period: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """SG charge exceptions (Australia reports P3, specimen B3): payday contributions in the period paid late, short,
+    rejected past the deadline or not received, with the shortfall, days late and - when the employer has set the
+    rate - estimated notional earnings. The ATO assesses the SG charge itself."""
+    from app.modules.payroll import au_reports
+
+    def build(rows, span, ids):
+        raw = (ids.get("sg_charge_interest_rate_pct") or "").strip()
+        try:
+            rate = float(raw) if raw else None
+        except ValueError:
+            rate = None
+        built = au_reports.sg_exception_sections(rows, span, rate)
+        return built, {"exception_count": built["count"], "shortfall_total": built["shortfall"]}
+
+    return _au_super_period_report(db, organization_id, report_template_id, "AU_SG_EXCEPTIONS",
+                                   "generate_au_sg_exceptions", financial_year, cycle, period, build, actor_id)
+
+
+def generate_au_stp_pay_event(
+    db: Session, organization_id: int, report_template_id: int, payroll_run_id: int, actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """STP Pay Event for one finalized payroll run (Australia reports P1, 2026-12-24, specimen page 5): ABN, BMS ID
+    and every payee of the run with year-to-date gross, PAYG, super liability and qualifying earnings (from the Payday
+    Super liabilities) up to this pay date in the Australian financial year. Regenerating the same run supersedes the
+    previous one. Refuses only this report when the run isn't finalized or the ABN is missing; payroll is not
+    affected. Lodging with the ATO is not done here (the generated report is recorded as an STP submission)."""
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll import au_reports
+
+    template = _do_month_template(db, report_template_id, "STP", "generate_au_stp_pay_event")
+    run = organization_scoped(db, PayrollRun, organization_id).filter(PayrollRun.id == payroll_run_id).first()
+    if not run:
+        raise NotFoundException("PayrollRun", payroll_run_id)
+    status = _status_value(run.status)
+    if status not in REPORT_FINALIZED_RUN_STATUSES:
+        raise BadRequestException(
+            f"The STP Pay Event can't be produced: payroll run {run.period_label} is {status}. STP reports finalized "
+            "pay only - approve the run under Payroll → Runs, then generate again. Payroll is not affected."
+        )
+    ids = employer_registration_ids(db, organization_id)
+    abn = au_reports.require_abn("The STP Pay Event", ids)
+    bms_id = employer_reference_value("au_bms_id", ids)
+    pay_date = run.pay_date or run.period_end
+    year_start, _year_end, income_year = au_reports.financial_year(pay_date)
+    year_rows = report_finalized_payslips(db, organization_id, year_start, pay_date,
+                                          country_codes=au_reports.AU_PAYSLIP_COUNTRY_CODES)
+    event_rows = [row for row in year_rows if row[1].id == run.id]
+    if not event_rows:
+        raise BadRequestException(
+            f"The STP Pay Event can't be produced: payroll run {run.period_label} has no Australian payslips. It is "
+            "only needed for runs that pay employees in Australia. Payroll is not affected."
+        )
+    item_ids = [item.id for item, _r, _w in year_rows]
+    liabilities = {
+        row.payslip_item_id: row for row in db.query(SuperGuaranteeLiability).filter(
+            SuperGuaranteeLiability.organization_id == organization_id,
+            SuperGuaranteeLiability.payslip_item_id.in_(item_ids or [-1])).all()
+    }
+    employees = _report_employees(db, organization_id, [item.employee_id for item, _r, _w in event_rows])
+    built = au_reports.stp_pay_event(event_rows, year_rows, liabilities, employees, pay_date, income_year, abn, bms_id)
+    t, e = built["totals"], built["thisEvent"]
+    box_values = {
+        "employer_name": _report_employer_name(db, organization_id), "employer_abn": abn, "bms_id": bms_id,
+        "pay_date": pay_date.isoformat(), "payees": len(built["payees"]), "pay_events_ytd": built["payEvents"],
+        "gross_this_event": e["gross"], "payg_this_event": e["payg"], "sg_this_event": e["super"],
+        "gross_ytd": t["grossYtd"], "payg_ytd": t["paygYtd"], "super_liability_ytd": t["superYtd"],
+        "qualifying_earnings_ytd": t["qeYtd"] if t["qeYtd"] != au_reports.NOT_RECORDED else None,
+        # The fields of the first (2026-09) AU-STP template, so an Active v1.0 still fills in.
+        "gross_pay": e["gross"], "payg_withholding": e["payg"], "stsl_component": e["stsl"], "sg_amount": e["super"],
+        "payg_withholding_ytd": t["paygYtd"], "sg_amount_ytd": t["superYtd"],
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"periodLabel": run.period_label, "payDate": pay_date.isoformat(), "incomeYear": income_year,
+                   "periodStart": run.period_start.isoformat() if run.period_start else None,
+                   "periodEnd": run.period_end.isoformat() if run.period_end else None},
+        "employees": [{"employeeId": p["employeeId"], "employeeName": p["payee"],
+                       "values": {k: p[k] for k in ("tfn", "incomeType", "grossYtd", "paygYtd", "superYtd", "qeYtd")}}
+                      for p in built["payees"]],
+        "employeeCount": len(built["payees"]),
+        "formDetails": built["formDetails"],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    existing = (
+        db.query(GeneratedReport)
+        .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.payroll_run_id == run.id,
+                GeneratedReport.report_template_id == template.id, GeneratedReport.status == "Generated")
+        .first()
+    )
+    if existing:
+        existing.status = "Superseded"
+        db.add(existing)
+    row = GeneratedReport(
+        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
+        report_type=template.report_type, payroll_run_id=run.id, employee_id=None,
+        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
+        reporting_year=income_year, reporting_period=run.period_label,
+        status="Generated", generated_by_id=actor_id, rendered_data=rendered, reconciliation=None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.document_scope = template.document_scope
+    return row
+
+
+def generate_au_bas_payg(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, cycle: str, period: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """BAS PAYG withholding, W1 and W2, for one month or quarter of an Australian financial year (Australia reports
+    P2, 2026-12-24): finalized Australian payroll by pay date, reconciled to the STP Pay Events generated for the same
+    runs, with the ATO payments recorded under Statutory records. A period with no Australian pay is a nil BAS, not a
+    refusal. Refuses only this report when the ABN is missing; payroll is not affected."""
+    from app.modules.payroll import au_reports, statutory_records
+
+    template = _do_month_template(db, report_template_id, "AU_BAS", "generate_au_bas_payg")
+    ids = employer_registration_ids(db, organization_id)
+    abn = au_reports.require_abn("The BAS (PAYG withholding)", ids)
+    bas = au_reports.bas_period(financial_year, cycle, period)
+    rows = report_finalized_payslips(db, organization_id, bas["start"], bas["end"],
+                                     country_codes=au_reports.AU_PAYSLIP_COUNTRY_CODES)
+    run_ids = list({run.id for _i, run, _w in rows})
+    stp_by_run = {}
+    for report in (db.query(GeneratedReport)
+                   .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "STP",
+                           GeneratedReport.status == "Generated", GeneratedReport.payroll_run_id.in_(run_ids or [-1]))
+                   .order_by(GeneratedReport.id).all()):
+        stp_by_run[report.payroll_run_id] = (report.rendered_data or {}).get("employerTotals") or {}
+    payments = statutory_records.active_records(db, organization_id, "AU_BAS_PAYMENT", bas["key"])
+    employer_cycle = (ids.get("bas_cycle") or "").strip().upper() or None
+    built = au_reports.bas_sections(rows, stp_by_run, payments, bas, employer_cycle)
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "employer_abn": abn,
+                  "w1": built["w1"], "w2": built["w2"], "stsl_component": built["stsl"],
+                  "paid_to_ato": built["paid"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"financialYear": financial_year, "cycle": bas["cycle"], "period": period, "key": bas["key"],
+                   "label": bas["label"], "periodStart": bas["start"].isoformat(), "periodEnd": bas["end"].isoformat()},
+        "employeeCount": built["employeeCount"],
+        "dueDate": bas["dueDate"].isoformat(),
+        "formDetails": [{"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "abn", "label": "ABN", "value": abn}, *built["formDetails"]],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, bas["start"], bas["end"], financial_year, bas["key"],
+                               rendered, actor_id)
+
+
+def _au_payroll_tax_annual_projection(db: Session, organization_id: int, state: str, projected_wages: float, as_of):
+    """The payroll tax a full year's projected taxable wages attract in `state`, with the payroll engine's own annual
+    formula and the state's configured threshold and rates. None when the state's rates aren't configured (a bracket
+    state with no brackets) or its schedule can't be computed - never a guess."""
+    from types import SimpleNamespace
+    from app.modules.payroll.engine.countries import australia
+
+    annual_fn = australia._AU_STATE_PAYROLL_TAX_ANNUAL_FN.get(state)
+    if annual_fn is None:
+        return None
+    rate_map, slabs = get_state_scoped_config(db, "AU", state, as_of=as_of)
+    if state in ("NSW", "TAS", "ACT") and not slabs:
+        return None
+    compliance = db.query(CompanyComplianceDetails).filter(
+        CompanyComplianceDetails.organization_id == organization_id).first()
+    ctx = SimpleNamespace(state_slabs=slabs, rate_map=rate_map,
+                          au_payroll_tax_regional_status=getattr(compliance, "au_payroll_tax_regional_status", None),
+                          au_national_taxable_wages_ytd_before=None)
+    try:
+        return float(annual_fn(Decimal(str(projected_wages)), ctx))
+    except australia.AuScheduleNotYetImplementedError:
+        return None
+
+
+def _au_year_payees(db: Session, organization_id: int, start: date, end: date, income_year: str, abn: str, bms_id):
+    """Every Australian payee with finalized pay from `start` to `end` and their year-to-date figures
+    (au_reports.stp_pay_event over the whole period)."""
+    from app.modules.payroll import au_reports
+
+    rows = report_finalized_payslips(db, organization_id, start, end, country_codes=au_reports.AU_PAYSLIP_COUNTRY_CODES)
+    item_ids = [item.id for item, _r, _w in rows]
+    liabilities = {
+        row.payslip_item_id: row for row in db.query(SuperGuaranteeLiability).filter(
+            SuperGuaranteeLiability.organization_id == organization_id,
+            SuperGuaranteeLiability.payslip_item_id.in_(item_ids or [-1])).all()
+    }
+    employees = _report_employees(db, organization_id, [item.employee_id for item, _r, _w in rows])
+    return rows, au_reports.stp_pay_event(rows, rows, liabilities, employees, end, income_year, abn, bms_id)
+
+
+def _au_stp_box_values(db: Session, organization_id: int, abn: str, bms_id, built: dict) -> dict:
+    t = built["totals"]
+    return {"employer_name": _report_employer_name(db, organization_id), "employer_abn": abn, "bms_id": bms_id,
+            "payees": len(built["payees"]), "gross_ytd": t["grossYtd"], "payg_ytd": t["paygYtd"],
+            "super_liability_ytd": t["superYtd"]}
+
+
+def _au_stp_employees(built: dict) -> list:
+    return [{"employeeId": p["employeeId"], "employeeName": p["payee"],
+             "values": {k: p[k] for k in ("tfn", "incomeType", "grossYtd", "paygYtd", "superYtd", "qeYtd")}}
+            for p in built["payees"]]
+
+
+def generate_au_stp_update_event(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, as_at: Optional[date] = None,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """STP Update Event (Australia reports P4, specimen A3): every payee's year-to-date figures as at a date in the
+    financial year, without a pay event, against what the last STP report for the year sent them, numbered v1, v2...
+    in the year's lineage (earlier versions stay in Report History). Refuses only this report when the ABN is
+    missing; payroll is not affected."""
+    from app.modules.payroll import au_reports
+
+    template = _do_month_template(db, report_template_id, "AU_STP_UPDATE", "generate_au_stp_update_event")
+    start_year = au_reports.fy_start_year(financial_year)
+    fy_start, fy_end = date(start_year, 7, 1), date(start_year + 1, 6, 30)
+    as_at = as_at or min(date.today(), fy_end)
+    if not fy_start <= as_at <= fy_end:
+        raise BadRequestException(f"The 'as at' date must be in the {financial_year} financial year "
+                                  f"({fy_start.isoformat()} to {fy_end.isoformat()}).")
+    ids = employer_registration_ids(db, organization_id)
+    abn = au_reports.require_abn("The STP Update Event", ids)
+    bms_id = employer_reference_value("au_bms_id", ids)
+    _rows, built = _au_year_payees(db, organization_id, fy_start, as_at, financial_year, abn, bms_id)
+    if not built["payees"]:
+        raise BadRequestException(
+            f"The STP Update Event can't be produced: no finalized Australian pay in {financial_year} up to "
+            f"{as_at.isoformat()}. An update is only needed after a pay event. Payroll is not affected.")
+    earlier = (db.query(GeneratedReport)
+               .filter(GeneratedReport.organization_id == organization_id,
+                       GeneratedReport.report_type.in_(("STP", "AU_STP_UPDATE")),
+                       GeneratedReport.reporting_year == financial_year,
+                       GeneratedReport.status == "Generated")
+               .order_by(GeneratedReport.id).all())
+    previous = {}
+    for report in earlier:
+        for entry in (report.rendered_data or {}).get("employees") or []:
+            previous[entry.get("employeeId")] = entry.get("values") or {}
+    version = 1 + (db.query(GeneratedReport)
+                   .filter(GeneratedReport.organization_id == organization_id,
+                           GeneratedReport.report_type == "AU_STP_UPDATE",
+                           GeneratedReport.reporting_year == financial_year,
+                           GeneratedReport.status != "Void").count())
+    update = au_reports.stp_update_sections(built["payees"], previous, version, as_at, financial_year)
+    box_values = _au_stp_box_values(db, organization_id, abn, bms_id, built)
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"incomeYear": financial_year, "asAt": as_at.isoformat(), "version": version},
+        "employees": _au_stp_employees(built), "employeeCount": len(built["payees"]),
+        "formDetails": [{"key": "abn", "label": "Employer ABN", "value": abn},
+                        {"key": "bmsId", "label": "Software / BMS ID", "value": bms_id or au_reports.NOT_RECORDED},
+                        *update["formDetails"]],
+        "formSections": update["formSections"],
+        "validation": update["warnings"] + [w for w in built["warnings"] if w["code"] != "QE_NOT_RECORDED"],
+    }
+    row = GeneratedReport(
+        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
+        report_type=template.report_type, payroll_run_id=None, employee_id=None,
+        scope_key=f"AU_STP_UPDATE:{financial_year}:v{version}",
+        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
+        reporting_year=financial_year, reporting_period=f"{financial_year} update v{version} as at {as_at.isoformat()}",
+        status="Generated", generated_by_id=actor_id, rendered_data=rendered, reconciliation=None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.document_scope = template.document_scope
+    return row
+
+
+def generate_au_stp_finalisation(
+    db: Session, organization_id: int, report_template_id: int, financial_year: str, actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """STP Finalisation (Australia reports P5, specimen A6): every payee of the financial year with final
+    year-to-date figures, the signatory's declaration and the due date (14 July). Regenerating supersedes the previous
+    one. Refuses only this report when the ABN is missing or there is no pay in the year."""
+    from app.modules.payroll import au_reports
+
+    template = _do_month_template(db, report_template_id, "AU_STP_FINALISATION", "generate_au_stp_finalisation")
+    start_year = au_reports.fy_start_year(financial_year)
+    fy_start, fy_end = date(start_year, 7, 1), date(start_year + 1, 6, 30)
+    ids = employer_registration_ids(db, organization_id)
+    abn = au_reports.require_abn("The STP Finalisation", ids)
+    bms_id = employer_reference_value("au_bms_id", ids)
+    _rows, built = _au_year_payees(db, organization_id, fy_start, fy_end, financial_year, abn, bms_id)
+    if not built["payees"]:
+        raise BadRequestException(
+            f"The STP Finalisation can't be produced: no finalized Australian pay in {financial_year}. Payroll is not "
+            "affected.")
+    final = au_reports.finalisation_sections(
+        built["payees"], built["totals"], financial_year, (ids.get("signatory_name") or "").strip() or None,
+        (ids.get("signatory_title") or "").strip() or None, date.today())
+    box_values = _au_stp_box_values(db, organization_id, abn, bms_id, built)
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"incomeYear": financial_year, "periodStart": fy_start.isoformat(), "periodEnd": fy_end.isoformat()},
+        "dueDate": final["dueDate"].isoformat(),
+        "employees": _au_stp_employees(built), "employeeCount": len(built["payees"]),
+        "formDetails": [{"key": "abn", "label": "Employer ABN", "value": abn},
+                        {"key": "bmsId", "label": "Software / BMS ID", "value": bms_id or au_reports.NOT_RECORDED},
+                        *final["formDetails"]],
+        "formSections": final["formSections"],
+        "validation": final["warnings"] + built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, fy_start, fy_end, financial_year,
+                               f"{financial_year} finalisation", rendered, actor_id)
+
+
+def _au_employee_for_report(db: Session, organization_id: int, employee, form_name: str):
+    if _normalize_country(_resolve_employee_country(db, organization_id, getattr(employee, "country_code", None))) != "AU":
+        raise BadRequestException(f"{form_name} is only for employees whose country is Australia.")
+
+
+def generate_au_income_statement(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, financial_year: str,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Income statement (Australia reports P5, specimen A7) for one employee and financial year: gross, tax withheld
+    (with STSL) and super guarantee from finalized pay, "Tax ready" once an STP Finalisation for the year includes
+    the employee. TFN masked."""
+    from app.modules.payroll import au_reports
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "AU_INCOME_STATEMENT")
+    _au_employee_for_report(db, organization_id, employee, "The income statement")
+    start_year = au_reports.fy_start_year(financial_year)
+    rows = report_finalized_payslips(db, organization_id, date(start_year, 7, 1), date(start_year + 1, 6, 30),
+                                     employee_id=employee.id, country_codes=au_reports.AU_PAYSLIP_COUNTRY_CODES)
+    items = [i for i, _r, _w in rows]
+    if not items:
+        raise BadRequestException(f"The income statement can't be produced: {employee.name} has no finalized pay in "
+                                  f"{financial_year}. Payroll is not affected.")
+    amounts = {"gross": round(sum(float(i.gross_pay or 0) for i in items), 2),
+               "payg": round(sum(float(i.tds or 0) for i in items), 2),
+               "stsl": round(sum(float(i.study_loan_deduction or 0) for i in items), 2),
+               "super": round(sum(float(i.employer_pension or 0) for i in items), 2)}
+    tax_ready = any(
+        any(e.get("employeeId") == employee.id for e in (r.rendered_data or {}).get("employees") or [])
+        for r in db.query(GeneratedReport).filter(
+            GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "AU_STP_FINALISATION",
+            GeneratedReport.reporting_year == financial_year, GeneratedReport.status == "Generated").all())
+    ids = employer_registration_ids(db, organization_id)
+    fields = employee.compliance_fields or {}
+    built = au_reports.income_statement_sections(
+        employee.name, au_reports.tfn_masked(fields.get("tfn")), employer_reference_value("au_abn", ids),
+        _report_employer_name(db, organization_id), financial_year, amounts, tax_ready)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "period": {"incomeYear": financial_year},
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name,
+                       "values": {**amounts, "taxReady": tax_ready}}],
+        "formDetails": built["formDetails"], "formSections": built["formSections"], "validation": built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, financial_year, rendered, actor_id)
+
+
+def generate_au_tfn_declaration(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """TFN declaration record (Australia reports P5, specimen A1) for one employee: TFN status, residency, tax-free
+    threshold, study loan and the date signed, as recorded on the employee's profile. TFN masked."""
+    from app.modules.payroll import au_reports
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "AU_TFN_DECLARATION")
+    _au_employee_for_report(db, organization_id, employee, "The TFN declaration")
+    built = au_reports.tfn_declaration_sections(employee, employee.compliance_fields or {})
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name,
+                       "values": {r["key"]: r["value"] for r in built["formSections"][0]["rows"]}}],
+        "formDetails": built["formDetails"], "formSections": built["formSections"], "validation": built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered, actor_id)
 
 
 def generate_au_state_payroll_tax_return(
@@ -30932,6 +31912,63 @@ def generate_au_state_payroll_tax_return(
             "payslip_count": len(items),
         },
     }
+
+    # Australia reports P2 (2026-12-24): the financial year so far in this state, projected to a full year, and
+    # whether that is above the state's threshold (specimen A5). Same payslips and statuses as the totals above.
+    from app.modules.payroll import au_reports
+
+    fy_start, _fy_end, fy_label = au_reports.financial_year(period_end)
+    year_items = (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(
+            PayslipItem.organization_id == organization_id,
+            PayslipItem.work_state == work_state,
+            PayrollRun.period_end >= fy_start,
+            PayrollRun.period_end <= period_end,
+            PayrollRun.status.in_(_INDIA_FORM_138_FINALIZED_STATUSES),
+        )
+        .all()
+    )
+    ytd_wages = float(sum((_contribution_pay(i) for i in year_items), Decimal("0")))
+    ytd_super = float(sum((Decimal(str(i.employer_pension or 0)) for i in year_items), Decimal("0")))
+    months_elapsed = (period_end.year * 12 + period_end.month) - (fy_start.year * 12 + fy_start.month) + 1
+    projected_wages = round((ytd_wages + ytd_super) / months_elapsed * 12, 2) if months_elapsed else 0.0
+    charity_exempt = bool(getattr(company, "au_payroll_tax_charity_exempt", False)) if company else False
+    annual_tax = 0.0 if charity_exempt else _au_payroll_tax_annual_projection(
+        db, organization_id, work_state, projected_wages, period_end)
+    ids = employer_registration_ids(db, organization_id)
+    registration = (ids.get(f"payroll_tax_reg_{work_state.lower()}") or "").strip() or None
+    projection = au_reports.payroll_tax_projection(
+        work_state, ytd_wages, ytd_super, months_elapsed, annual_tax, registration, float(total_employer_payroll_tax))
+    warnings = list(projection["warnings"])
+    if charity_exempt:
+        warnings.append({"level": "INFO", "code": "PAYROLL_TAX_EXEMPT",
+                         "message": "Your organisation is recorded as exempt from payroll tax (charity / public "
+                                    "benefit), so no payroll tax is projected."})
+    rendered_data.update({
+        "projection": {"financialYear": fy_label, "taxableWagesYtd": projection["taxableYtd"],
+                       "projectedTaxableWages": projection["projected"], "projectedTax": projection["projectedTax"],
+                       "status": projection["status"]},
+        "formDetails": [
+            {"key": "employer", "label": "Employer", "value": company.name if company else au_reports.NOT_RECORDED},
+            {"key": "abn", "label": "ABN", "value": employer_reference_value("au_abn", ids) or au_reports.NOT_RECORDED},
+            {"key": "state", "label": "State or territory", "value": work_state},
+            {"key": "period", "label": "Return period", "value": f"{period_start.isoformat()} to {period_end.isoformat()}"},
+            {"key": "financialYear", "label": "Financial year", "value": fy_label},
+        ],
+        "formSections": [
+            {"key": "period", "title": "This return period", "kind": "list", "rows": [
+                {"key": "wages", "label": "Wages paid", "value": float(total_wages), "type": "currency"},
+                {"key": "employees", "label": "Employees", "value": str(len(distinct_employees))},
+                {"key": "tax", "label": "Payroll tax charged by payroll", "value": float(total_employer_payroll_tax),
+                 "type": "currency"},
+            ]},
+            {"key": "year", "title": "Financial year and threshold", "kind": "list", "rows": projection["rows"],
+             "note": "Projected at the same monthly rate as the year so far. Super guarantee counts as taxable wages."},
+        ],
+        "validation": warnings,
+    })
 
     scope_key = f"AU_PAYROLL_TAX:{work_state}:{period_start.isoformat()}:{period_end.isoformat()}"
     existing = (
@@ -33203,7 +34240,7 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
 
     # Fixed 30-Day: count unpaid leave days only (no weekday/holiday logic)
     unpaid_leave_days = _count_unpaid_leave_days(
-        db, run.organization_id, employee.id, run.period_start, run.period_end, records=attendance_records
+        db, run.organization_id, employee.id, run.period_start, run.period_end, records=attendance_records, employee=employee,
     )
 
     # Full period salary split — no proration in the 30-day model
@@ -39819,10 +40856,14 @@ def bulk_delete_employees(db: Session, data: BulkDeleteRequest, organization_id:
 # employed in the period, minus the policy's weekly off days and the org's
 # holidays. Approved leave already writes attendance rows
 # (_sync_leave_to_attendance), so leave days count as recorded.
-_ATTENDANCE_DEFAULT_WEEKLY_OFF_DAYS = (5, 6)   # Sat, Sun — Python weekday()
-# Countries whose weekend is not Sat/Sun. Used only when the Payroll Policy
-# sets no weekly off days; a value saved on the policy always wins.
-_COUNTRY_WEEKLY_OFF_DAYS = {"SA": (4, 5)}      # Saudi Arabia: Fri, Sat
+# Countries whose weekend is not Sat/Sun (Python weekday()). Used only when the
+# Payroll Policy sets no weekly off days; a value saved on the policy always wins.
+# One table in weekly_off.py, also sent to the Attendance page.
+from app.modules.payroll.weekly_off import (  # noqa: E402
+    COUNTRY_WEEKLY_OFF_DAYS as _COUNTRY_WEEKLY_OFF_DAYS,
+    DEFAULT_WEEKLY_OFF_DAYS as _ATTENDANCE_DEFAULT_WEEKLY_OFF_DAYS,
+    default_weekly_off_days as _weekly_off_default_for_country,
+)
 _ATTENDANCE_REPORT_MAX_EMPLOYEES = 500
 _ATTENDANCE_REPORT_MAX_DATES = 62
 _ATTENDANCE_OVERRIDE_MIN_REASON = 10
@@ -39848,8 +40889,8 @@ def _attendance_policy_settings(db: Session, organization_id: int) -> dict:
 
 
 def _default_weekly_off_days(country: Optional[str]) -> List[int]:
-    """The weekend of a country when the Payroll Policy sets none: Sat/Sun unless _COUNTRY_WEEKLY_OFF_DAYS says otherwise."""
-    return list(_COUNTRY_WEEKLY_OFF_DAYS.get((country or "").strip().upper(), _ATTENDANCE_DEFAULT_WEEKLY_OFF_DAYS))
+    """The weekend of a country when the Payroll Policy sets none: Sat/Sun unless weekly_off.py says otherwise."""
+    return _weekly_off_default_for_country(country)
 
 
 def _weekly_off_for(settings: dict, country: Optional[str]) -> List[int]:
@@ -40976,6 +42017,22 @@ def advance_payroll_run_status(
                 detail=f"{len(failed)} payslip(s) in this run failed and must be fixed before approval - {listed}. "
                        "Fix the cause, then Recalculate those employees in the run.",
             )
+        # Short days review (attendance phase 3): with the policy switch on, every short day needs a choice first.
+        from app.modules.payroll.policy.service import get_active_policy as _active_policy
+        try:
+            _require_short = bool(getattr(_active_policy(db, run.organization_id), "short_day_choice_required", False))
+        except Exception:  # noqa: BLE001 - no policy: nothing to require
+            _require_short = False
+        if _require_short:
+            from app.modules.payroll.short_days import pending_for_run
+            waiting = pending_for_run(db, run)
+            if waiting:
+                listed = "; ".join(f"{name}: {n}" for name, n in waiting[:10])
+                raise HTTPException(
+                    http_status.HTTP_409_CONFLICT,
+                    detail=f"{sum(n for _, n in waiting)} short day(s) below the category minimum hours need a choice before approval - {listed}. "
+                           "Choose full day, half day or unpaid leave in Attendance > Review short days, then Recalculate the run.",
+                )
     # Approval history (Payslips › Review & Approval): written in the same
     # transaction as the change, so a status and its event never diverge.
     db.add(PayrollRunStatusEvent(
@@ -42181,10 +43238,12 @@ def get_run_leave_summary(db: Session, run_id: int, organization_id: int = None)
     }
     for record in query.all():
         bucket = summary[record.employee_id]
+        # A half-day absence or leave counts 0.5, as payroll deducts it (_count_unpaid_leave_days).
+        part = 0.5 if getattr(record, "is_half_day", False) and record.status in ("absent", "leave") else 1
         if record.status == "present":
             bucket["present"] += 1
         elif record.status == "absent":
-            bucket["absent"] += 1
+            bucket["absent"] += part
         elif record.status == "leave":
             # Same rule payroll deducts by (_count_unpaid_leave_days): only
             # "unpaid" or a blank type is unpaid; any other type is paid
@@ -42196,7 +43255,7 @@ def get_run_leave_summary(db: Session, run_id: int, organization_id: int = None)
                     "paid": "paidLeave", "unpaid": "unpaidLeave",
                     "sick": "sickLeave", "casual": "casualLeave", "compOff": "compOffLeave",
                 }.get(record.leave_type, "otherLeave")
-            bucket[leave_key] += 1
+            bucket[leave_key] += part
     return summary
 
 
@@ -42508,7 +43567,7 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "additionalCompensation": item.additional_compensation or z,
         "payableDays": item.payable_days,        # None on old rows generated before this
         "totalWorkingDays": item.total_working_days,  # column existed — genuinely unknown, not 0
-        "unpaidLeaveDays": item.unpaid_leave_days,
+        "unpaidLeaveDays": _days_number(item.unpaid_leave_days),
         "attendanceDeduction": item.attendance_deduction or z,
         "tds": item.tds or z,
         "surcharge": item.surcharge or z,

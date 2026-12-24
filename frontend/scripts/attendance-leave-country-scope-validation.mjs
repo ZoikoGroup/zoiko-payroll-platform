@@ -61,8 +61,9 @@ check("overwrite check is scoped to the saved employees; the server re-checks if
   && att.includes("checkAttendanceConflicts(employeeIds, startDate, endDate, dates)")
   && att.includes("the save itself re-checks on the server"));
 check("Total Employees counts every status", att.includes("allEmployees.filter(scope.matches).length"));
-check("weekly off days come from Payroll Policy", att.includes("policyOffDaysToJs(policy?.attendanceWeeklyOffDays)")
-  && att.includes("weeklyOffDays.includes(day)"));
+check("weekly off days: the Payroll Policy's, else each employee's country (bug 23)",
+  att.includes("weeklyOffResolver(policy?.attendanceWeeklyOffDays, policy?.weeklyOffDefaults)")
+  && att.includes("weeklyOffFor(country).includes(day)") && att.includes("weeklyOffFor={weeklyOffFor}"));
 check("recorded days are not called working days", att.includes("const daysRecorded = summaryTotals.totalDays || 0")
   && !att.includes(">Total Working Days<"));
 check("export toasts use (message, type)", !att.includes('addToast("success"') && !att.includes('addToast("error"'));

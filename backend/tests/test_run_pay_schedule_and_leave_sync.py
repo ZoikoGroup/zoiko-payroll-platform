@@ -353,6 +353,31 @@ def test_approval_writes_working_days_and_rejection_never_leaves_absent(db, orga
     assert _count_unpaid_leave_days(db, organization.id, emp.id, MON, SUN) == 0
 
 
+def test_an_unpaid_half_day_counts_half_a_day(db, organization):
+    """2026-12-24: an unpaid half day (absent or unpaid leave marked half day) cut a whole day's pay. It counts 0.5;
+    paid half days count nothing, and a total of whole days keeps its int type."""
+    from decimal import Decimal
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    from app.modules.payroll.service import _count_unpaid_leave_days, _days_number, _unpaid_days_number
+
+    emp = _employee(db, organization, "HALF1")
+    tue, wed, thu, fri = (date(2026, 9, d) for d in (8, 9, 10, 11))
+    rows = [PayrollAttendanceRecord(organization_id=organization.id, employee_id=emp.id, date=MON, status="absent"),
+            PayrollAttendanceRecord(organization_id=organization.id, employee_id=emp.id, date=tue, status="leave",
+                                    leave_type="unpaid", is_half_day=True),
+            PayrollAttendanceRecord(organization_id=organization.id, employee_id=emp.id, date=wed, status="absent", is_half_day=True),
+            PayrollAttendanceRecord(organization_id=organization.id, employee_id=emp.id, date=thu, status="leave",
+                                    leave_type="paid", is_half_day=True),
+            PayrollAttendanceRecord(organization_id=organization.id, employee_id=emp.id, date=fri, status="present", is_half_day=True)]
+    db.add_all(rows)
+    db.commit()
+    assert _count_unpaid_leave_days(db, organization.id, emp.id, MON, SUN) == 2          # 1 + 0.5 + 0.5
+    assert _count_unpaid_leave_days(db, organization.id, emp.id, MON, tue) == Decimal("1.5")
+    assert _count_unpaid_leave_days(db, organization.id, emp.id, tue, tue) == Decimal("0.5")
+    assert type(_unpaid_days_number(4)) is int and _unpaid_days_number(3) == Decimal("1.5")
+    assert (_days_number(Decimal("2.00")), _days_number(Decimal("1.50")), _days_number(None)) == (2, 1.5, None)
+
+
 def test_attendance_leave_to_present_removes_auto_created_request(db, organization, stub_codes):
     from app.modules.payroll.models import PayrollLeaveRequest
     from app.modules.payroll.schemas import BulkAttendanceRequest

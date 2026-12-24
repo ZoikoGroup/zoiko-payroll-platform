@@ -2010,7 +2010,7 @@ class PayslipItem(Base):
     total_working_days = Column(Numeric(5, 2), nullable=True)
 
     # Fixed 30-Day Payroll Model fields
-    unpaid_leave_days  = Column(Integer, nullable=True, server_default="0")
+    unpaid_leave_days  = Column(Numeric(5, 2), nullable=True, server_default="0")   # 0.5 per unpaid half day
     attendance_deduction = Column(Numeric(12, 2), default=0, server_default="0")
     per_day_salary     = Column(Numeric(12, 2), nullable=True)
 
@@ -11099,7 +11099,7 @@ class PayrollStatutoryRecord(Base):
     id               = Column(Integer, primary_key=True, index=True)
     organization_id  = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
     employee_id      = Column(Integer, ForeignKey("payroll_employees.id", ondelete="CASCADE"), nullable=True, index=True)
-    country          = Column(String(2), nullable=False)             # UK | CA
+    country          = Column(String(2), nullable=False)             # UK | CA | AU
     record_type      = Column(String(30), nullable=False)
     period_key       = Column(String(10), nullable=False)            # "2026-27", "2026-11" or "2026-11-27"
     data             = Column(JSON, nullable=False)
@@ -11113,7 +11113,8 @@ class PayrollStatutoryRecord(Base):
         sa.CheckConstraint("status IN ('RECORDED', 'REVERSED')", name="ck_statutory_record_status"),
         sa.CheckConstraint("record_type IN ('UK_PREVIOUS_EMPLOYMENT', 'UK_P11D_BENEFIT', 'CA_ROE_DETAILS', "
                            "'CA_REMITTANCE_PAYMENT', 'UK_PAYE_PAYMENT', 'CA_RQ_REMITTANCE_PAYMENT', "
-                           "'CA_T4A_PAYMENT')", name="ck_statutory_record_type"),
+                           "'CA_T4A_PAYMENT', 'AU_BAS_PAYMENT', 'AU_SUPER_FUND_RESPONSE', "
+                           "'US_FEDERAL_DEPOSIT', 'US_STATE_WH_DEPOSIT', 'US_LOCAL_TAX_PAYMENT')", name="ck_statutory_record_type"),
         sa.Index("ix_payroll_statutory_records_org_type_period", "organization_id", "record_type", "period_key"),
     )
 

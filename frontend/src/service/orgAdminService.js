@@ -1,19 +1,26 @@
 import { api } from "./api";
 
 export const getOrganizationDetails = () => api.get("/api/organizations/me/detail");
-export const updateOrganizationDetails = (data) =>
-  api.put("/api/organizations/me", {
-    organization_name: data.name,
-    industry: data.industry,
-    company_type: data.companyType,
-    address: data.address,
-    city: data.city,
-    state: data.state,
-    country: data.country,
-    currency: data.currency || undefined,
-    // Only the registration IDs the admin changed (a blank clears one); omitted when none changed.
-    tax_identifiers: data.taxIdentifiers && Object.keys(data.taxIdentifiers).length ? data.taxIdentifiers : undefined,
+// Edit Organization sends only the profile fields that changed. Country, currency and state are never
+// sent: the organization's jurisdiction is fixed (the server refuses changes from the Org Admin).
+const ORG_PROFILE_API_KEYS = {
+  name: "organization_name",
+  companyType: "company_type",
+  industry: "industry",
+  address: "address",
+  city: "city",
+  email: "email",
+  phone: "phone",
+};
+export const updateOrganizationDetails = (changes) => {
+  const body = {};
+  Object.entries(ORG_PROFILE_API_KEYS).forEach(([key, apiKey]) => {
+    if (changes[key] !== undefined) body[apiKey] = changes[key];
   });
+  // Only the registration IDs the admin changed (a blank clears one).
+  if (changes.taxIdentifiers && Object.keys(changes.taxIdentifiers).length) body.tax_identifiers = changes.taxIdentifiers;
+  return api.put("/api/organizations/me", body);
+};
 export const uploadOrganizationLogo = (file) => {
   const formData = new FormData();
   formData.append("file", file);

@@ -31,14 +31,15 @@ for (const country of cf.COUNTRIES) {
 // all-country export must give every column its own target: "IBAN (DE)" / "IBAN (FR)" stay apart, and "Bank account (BR)" /
 // "Account number (ZA)" never claim the importing country's Bank Account Number.
 const EXPORT_BASE = ["Employee ID", "Employee Name", "Email", "Phone", "Department", "Designation", "Employment Type", "Status",
-  "Date of Joining (YYYY-MM-DD)", "CTC", "Bank Name", "Bank Account Number", "Account Holder Name", "Bank Branch", "Country",
+  "Date of Joining (YYYY-MM-DD)", "Date of Birth (YYYY-MM-DD)", "CTC", "Bank Name", "Bank Account Number", "Account Holder Name", "Bank Branch", "Country",
   "IFSC Code", "PAN Number", "UAN"];
 const { readFileSync } = await import("node:fs");
 const listPage = readFileSync(resolve(SRC, `${dir}EmployeeListPage.jsx`), "utf8");
 for (const h of EXPORT_BASE) if (!listPage.includes(`"${h}":`)) failures.push(`export heading "${h}" not in EmployeeListPage.jsx (keep this list in step)`);
 const foreignLookup = {};
 for (const spec of cf.COMPLIANCE_SPECS) foreignLookup[hd.normalizeHeader(spec.label)] = spec;
-const allExport = [...EXPORT_BASE, ...cf.COMPLIANCE_SPECS.map(cf.complianceColumnHeader)];
+// Date of birth is exported once, as "Date of Birth (YYYY-MM-DD)" - never again as HK / ZA's own statutory column.
+const allExport = [...EXPORT_BASE, ...cf.COMPLIANCE_SPECS.filter((sp) => sp.key !== "date_of_birth").map(cf.complianceColumnHeader)];
 const targetsFor = (code, headers) => {
   const specs = cf.countrySpecs ? cf.countrySpecs(code) : (cf.COUNTRY_FIELD_SPECS[code] || []);
   const ctx = { importCountry: code, ownLookup: hd.complianceLookupFor(code, specs), fieldLookup, foreignLookup, allSpecs: cf.COMPLIANCE_SPECS };

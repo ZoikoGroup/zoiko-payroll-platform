@@ -20,6 +20,7 @@ export const COLUMN_MAP = {
   "Employment Type": "employmentType",
   "Status": "status",
   "Date of Joining (YYYY-MM-DD)": "dateOfJoining",
+  "Date of Birth (YYYY-MM-DD)": "dateOfBirth",
   "CTC": "ctc",
   "Bank Name": "bankName",
   "Bank Account Number": "bankAccountNumber",
@@ -81,8 +82,15 @@ export function countrySpecs(countryCode) {
   return (COUNTRY_FIELD_SPECS[countryCode] || []).map((spec) => ({ ...spec, country: countryCode }));
 }
 
+// Countries whose statutory columns already carry the date of birth (Hong Kong, South Africa): their template keeps
+// that one column instead of a second "Date of Birth".
+export function hasOwnDateOfBirthColumn(countryCode) {
+  return countrySpecs(countryCode).some((spec) => spec.key === "date_of_birth");
+}
+
 export function templateHeadersFor(countryCode) {
   const base = (countryCode === "IN" ? [...BASE_TEMPLATE_HEADERS, ...IN_DEDICATED_HEADERS] : BASE_TEMPLATE_HEADERS)
+    .filter((h) => h !== "Date of Birth (YYYY-MM-DD)" || !hasOwnDateOfBirthColumn(countryCode))
     .map((h) => (h === "CTC" ? ctcHeader(countryCode) : h));
   return [...base, ...countrySpecs(countryCode).map(complianceColumnHeader)];
 }
@@ -99,6 +107,7 @@ export function sampleRowFor(countryCode) {
     "Employment Type": EMPLOYMENT_TYPES[0],
     "Status": "Active",
     "Date of Joining (YYYY-MM-DD)": "2026-01-15",
+    ...(hasOwnDateOfBirthColumn(countryCode) ? {} : { "Date of Birth (YYYY-MM-DD)": "1990-05-20" }),
     [ctcHeader(countryCode)]: sample.ctc,
     "Bank Name": sample.bank,
     "Bank Account Number": sample.account,
@@ -129,6 +138,10 @@ export function instructionRowsFor(countryCode) {
     else if (base === "Date of Joining (YYYY-MM-DD)") accepts = ["US", "PR", "PH"].includes(countryCode)
       ? "Date, e.g. 2026-01-15, 01/15/2026 (month first) or Jan 15, 2026"
       : "Date, e.g. 2026-01-15, 15/01/2026 (day first) or 15-Jan-2026";
+    else if (base === "Date of Birth (YYYY-MM-DD)") accepts = (["US", "PR", "PH"].includes(countryCode)
+      ? "Optional. Date, e.g. 1990-05-20, 05/20/1990 (month first) or May 20, 1990"
+      : "Optional. Date, e.g. 1990-05-20, 20/05/1990 (day first) or 20-May-1990")
+      + ". Needed where tax or contributions depend on age (age bands, senior or youth relief)";
     else if (base === "Email") accepts = "A valid email address, e.g. name@company.com";
     else if (base === "Employee ID") accepts = `Your own employee ID - up to ${EMPLOYEE_CODE_MAX_LENGTH} letters, digits and - _ / . Leave blank and the system creates one. An ID that matches an existing employee skips that row`;
     else if (base === "Account Holder Name") accepts = `Name on the salary account, up to ${BANK_TEXT_MAX_LENGTH} characters`;

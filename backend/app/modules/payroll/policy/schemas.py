@@ -13,6 +13,8 @@ from decimal import Decimal
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.modules.payroll.weekly_off import weekly_off_defaults
+
 
 # ── Employee Category ────────────────────────────────────────────────────
 
@@ -75,6 +77,9 @@ class OvertimeRuleResponse(BaseModel):
     overtime_hourly_rates: Dict[str, str] = Field(default_factory=dict, alias="overtimeHourlyRates")
     # True = overtime counts for income tax only; False = paid untaxed. Never part of statutory contributions either way.
     overtime_income_tax: bool = Field(True, alias="overtimeIncomeTax")
+    # Where overtime starts: "standard_day" (the standard working day) or "category_hours" (each category's expected hours).
+    threshold_source: str = Field("standard_day", alias="thresholdSource")
+    weekly_overtime_enabled: bool = Field(False, alias="weeklyOvertimeEnabled")
 
     @field_validator("overtime_hourly_rates", mode="before")
     @classmethod
@@ -124,6 +129,9 @@ class PayrollPolicyResponse(BaseModel):
     attendance_required: bool = Field(True, alias="attendanceRequired")
     attendance_required_employment_types: Optional[List[str]] = Field(None, alias="attendanceRequiredEmploymentTypes")
     attendance_weekly_off_days: Optional[List[int]] = Field(None, alias="attendanceWeeklyOffDays")
+    # Each country's weekend when attendanceWeeklyOffDays is not set (Saudi Arabia: Fri+Sat), so the
+    # Attendance page marks the same working days the payroll attendance check expects.
+    weekly_off_defaults: Dict[str, Any] = Field(default_factory=weekly_off_defaults, alias="weeklyOffDefaults")
     # Standard working day. standardDayMinutes is what is stored (null = not set);
     # the effective* fields are what attendance/overtime/leave actually use.
     # "<Organization name> policy" shown in the page badge (the stored name may still be the legacy generic "Default Policy").
@@ -140,6 +148,8 @@ class PayrollPolicyResponse(BaseModel):
     ctc_includes_employer_contributions: bool = Field(False, alias="ctcIncludesEmployerContributions")
     # India: PF on the full Basic instead of Basic capped at ₹15,000? (default false)
     pf_on_full_basic: bool = Field(False, alias="pfOnFullBasic")
+    # Short days review: must every short day have a choice before Approve? (default false)
+    short_day_choice_required: bool = Field(False, alias="shortDayChoiceRequired")
     enterprise_status: str = Field("not_configured", alias="enterpriseStatus")
     enterprise_activated_at: Optional[datetime] = Field(None, alias="enterpriseActivatedAt")
     configured_at: Optional[datetime] = Field(None, alias="configuredAt")
@@ -169,6 +179,15 @@ class OvertimeRuleUpdate(BaseModel):
     # {currency: amount per hour}. The whole map is replaced; a currency left out (or blank) has no rate.
     overtime_hourly_rates: Optional[Dict[str, Any]] = Field(None, alias="overtimeHourlyRates")
     overtime_income_tax: Optional[bool] = Field(None, alias="overtimeIncomeTax")
+    threshold_source: Optional[str] = Field(None, alias="thresholdSource")
+    weekly_overtime_enabled: Optional[bool] = Field(None, alias="weeklyOvertimeEnabled")
+
+    @field_validator("threshold_source")
+    @classmethod
+    def _threshold_source(cls, value):
+        if value is not None and value not in ("standard_day", "category_hours"):
+            raise ValueError("thresholdSource must be standard_day or category_hours.")
+        return value
 
     @field_validator("overtime_hourly_rates")
     @classmethod
@@ -213,6 +232,7 @@ class PayrollPolicyUpdate(BaseModel):
     ctc_includes_employer_contributions: Optional[bool] = Field(None, alias="ctcIncludesEmployerContributions")
     # India PF wage base: true = 12% of full Basic; false (default) = Basic capped at ₹15,000.
     pf_on_full_basic: Optional[bool] = Field(None, alias="pfOnFullBasic")
+    short_day_choice_required: Optional[bool] = Field(None, alias="shortDayChoiceRequired")
     employee_categories: Optional[List[EmployeeCategoryBase]] = Field(None, alias="employeeCategories")
     overtime_rule: Optional[OvertimeRuleUpdate] = Field(None, alias="overtimeRule")
     allowance_components: Optional[List[AllowanceComponentBase]] = Field(None, alias="allowanceComponents")
@@ -227,6 +247,8 @@ class PayrollPolicyUpdate(BaseModel):
             raise ValueError("ctcIncludesEmployerContributions must be true or false.")
         if "pf_on_full_basic" in self.model_fields_set and self.pf_on_full_basic is None:
             raise ValueError("pfOnFullBasic must be true or false.")
+        if "short_day_choice_required" in self.model_fields_set and self.short_day_choice_required is None:
+            raise ValueError("shortDayChoiceRequired must be true or false.")
         if self.attendance_weekly_off_days is not None:
             days = self.attendance_weekly_off_days
             if any(d < 0 or d > 6 for d in days) or len(set(days)) != len(days):

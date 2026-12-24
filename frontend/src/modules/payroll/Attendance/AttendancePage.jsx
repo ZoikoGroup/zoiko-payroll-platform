@@ -15,6 +15,7 @@ import EmployeeMultiSelect from "./EmployeeMultiSelect";
 import UploadSheet from "./UploadSheet";
 import OvertimeCard from "./OvertimeCard";
 import OvertimeReview from "./OvertimeReview";
+import ShortDaysReview from "./ShortDaysReview";
 import BulkPreview, { BulkTotals } from "./BulkPreview";
 import SummaryTab from "./Summary/SummaryTab";
 import { overtimeCardView, overtimeOverride, previewInBatches, waitingMinutes } from "./attendancePreview";
@@ -24,6 +25,7 @@ import { calculateDecimalHours, calculateHours, formatHours, formatStandardDay, 
 import { attendanceSourceFlags, noAttendanceSource, visibleAttendanceTabs, NO_SOURCE_BANNER, MANUAL_OFF_NOTE, CSV_OFF_NOTE } from "./attendanceSources";
 import { resolveBulkTargetIds, selectableEmployees } from "./employeeSelection";
 import { conflictDecision, recalcBanner } from "./overwriteGuard";
+import { weeklyOffLabel as describeWeeklyOff, weeklyOffResolver } from "./weeklyOff";
 import { useSearchInput } from "../../../utils/useSearchInput";
 
 function lsKey(orgId) {
@@ -149,17 +151,6 @@ function getDateRange(days, startDate, calendarMonth = false) {
   };
 }
 
-// Payroll Policy stores weekly off days as 0 = Monday … 6 = Sunday (Python
-// weekday()); Date.getDay() counts 0 = Sunday … 6 = Saturday.
-const DEFAULT_WEEKLY_OFF_JS_DAYS = [0, 6];
-const JS_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-function policyOffDaysToJs(days) {
-  if (!Array.isArray(days) || !days.length || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
-    return DEFAULT_WEEKLY_OFF_JS_DAYS;
-  }
-  return [...new Set(days.map((d) => (d + 1) % 7))].sort();
-}
-
 const MAX_OVERTIME_DAYS = 92;
 
 // employeeId -> { minutes, waiting } for the period.
@@ -196,7 +187,8 @@ export default function AttendancePage() {
   const [loading, setLoading] = useState(true);
   // Weekly off days from Payroll Policy (the same setting the payroll run's
   // attendance check uses), in Date.getDay() numbering.
-  const [weeklyOffDays, setWeeklyOffDays] = useState(DEFAULT_WEEKLY_OFF_JS_DAYS);
+  // (country) -> weekly off days (JS getDay numbers): the policy's, else that country's weekend — as the payroll check.
+  const [weeklyOffFor, setWeeklyOffFor] = useState(() => weeklyOffResolver(null, null));
   const [saving, setSaving] = useState(false);
   const [date, setDate] = useState(toLocalDateStr(new Date()));
   const [timeRange, setTimeRange] = useState(30);
@@ -236,6 +228,8 @@ export default function AttendancePage() {
   const [overtimeReviewMonth, setOvertimeReviewMonth] = useState(null); // "YYYY-MM" while the review list is open
   const [overtimeTick, setOvertimeTick] = useState(0); // decisions may have changed what Records shows
   const closeOvertimeReview = useCallback(() => { setOvertimeReviewMonth(null); setOvertimeTick((n) => n + 1); }, []);
+  const [shortDaysMonth, setShortDaysMonth] = useState(null);   // "YYYY-MM" while the short days review is open
+  const closeShortDays = useCallback(() => { setShortDaysMonth(null); setOvertimeTick((n) => n + 1); }, []);
   const [excludeWeekends, setExcludeWeekends] = useState(true);
   const [excludeHolidays, setExcludeHolidays] = useState(true);
 
@@ -342,16 +336,17 @@ export default function AttendancePage() {
     getActivePolicy()
       .then((policy) => {
         if (cancelled) return;
-        setWeeklyOffDays(policyOffDaysToJs(policy?.attendanceWeeklyOffDays));
+        setWeeklyOffFor(() => weeklyOffResolver(policy?.attendanceWeeklyOffDays, policy?.weeklyOffDefaults));
         if (policy?.standardDayEffectiveMinutes) setStandardDayMinutes(policy.standardDayEffectiveMinutes);
         const flags = attendanceSourceFlags(policy?.integrations);
         setSourceFlags(flags);
         if (!flags.manual && flags.csvImport) setBulkMode("upload");
       })
-      .catch(() => { /* keep Sat/Sun, the policy default */ });
+      .catch(() => { /* keep each country's own weekend */ });
     return () => { cancelled = true; };
   }, []);
-  const weeklyOffLabel = weeklyOffDays.map((d) => JS_DAY_NAMES[d]).join(" & ");
+  const weeklyOffLabel = useMemo(() => describeWeeklyOff(weeklyOffFor, [...new Set(visibleRecords.map((r) => String(r.countryCode || "").toUpperCase()))].sort()),
+    [weeklyOffFor, visibleRecords]);
 
   function todayStr() {
     return toLocalDateStr(new Date());
@@ -545,7 +540,7 @@ export default function AttendancePage() {
   function isWorkingDay(dateStr, country) {
     const d = new Date(dateStr + "T00:00:00");
     const day = d.getDay();
-    if (excludeWeekends && weeklyOffDays.includes(day)) return false;
+    if (excludeWeekends && weeklyOffFor(country).includes(day)) return false;
     if (excludeHolidays && isHolidayFor(dateStr, country)) return false;
     return true;
   }
@@ -1073,6 +1068,7 @@ export default function AttendancePage() {
     <div className="bg-background min-h-screen p-6 lg:p-8 space-y-6">
       <OverwriteDialog state={overwritePrompt} />
       {overtimeReviewMonth && <OvertimeReview addToast={addToast} startMonth={overtimeReviewMonth} onClose={closeOvertimeReview} />}
+      {shortDaysMonth && <ShortDaysReview addToast={addToast} startMonth={shortDaysMonth} onClose={closeShortDays} />}
       {recalcNotice && (
         <div role="status" className="rounded-[12px] bg-warning/10 border border-warning/30 px-4 py-3 text-[13px] text-foreground flex items-center justify-between gap-3">
           <span>{recalcNotice}</span>
@@ -1388,7 +1384,7 @@ export default function AttendancePage() {
               ))}
             </div>
             {bulkMode === "upload" && (sourceFlags.csvImport ? (
-              <UploadSheet addToast={addToast} scope={scope} countrySuffix={countrySuffix} records={records} weeklyOffDays={weeklyOffDays} isHolidayFor={isHolidayFor}
+              <UploadSheet addToast={addToast} scope={scope} countrySuffix={countrySuffix} records={records} weeklyOffFor={weeklyOffFor} isHolidayFor={isHolidayFor}
                 saveRecords={saveWithOverwriteGuard} onSaved={handleUploadSaved} onReviewOvertime={() => setOvertimeReviewMonth(currentMonth)} />
             ) : (
               <SourceOff note={CSV_OFF_NOTE} testId="csv-import-off" onOpen={openIntegrations} />
@@ -1649,7 +1645,8 @@ export default function AttendancePage() {
           <PeriodSelector testId="summary-period-selector" maxDate={todayStr()} range={periodRange} onChange={applyPeriod} summary={null} />
           <SummaryTab range={periodRange} employees={visibleRecords} country={countryParam} countryLabel={scope.label} countrySuffix={countrySuffix} manualOn={sourceFlags.manual}
             refreshKey={`${recordedScrollKey}|${overtimeTick}`} saveRecord={saveSummaryDay} addToast={addToast}
-            onReviewOvertime={(day) => setOvertimeReviewMonth(day.slice(0, 7))} onOpenBulk={() => setActiveTab("bulk")} />
+            onReviewOvertime={(day) => setOvertimeReviewMonth(day.slice(0, 7))} onReviewShortDays={(day) => setShortDaysMonth(day.slice(0, 7))}
+            onOpenBulk={() => setActiveTab("bulk")} />
         </div>
       )}
     </div>

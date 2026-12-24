@@ -1177,6 +1177,38 @@ def _za_dob(ctx: Ctx):
                                                                   "until it is entered")
 
 
+# ── Date of birth, 2026-12-24 ─────────────────────────────────────────────
+# Countries where a missing date of birth changes nothing visible today: the payroll uses a default age band and the
+# employee is never told. A warning only (it never blocks a run). Not listed for NL / IE / NZ / CH / SA (owner
+# decisions: no warnings there), nor for SG / HK / ZA (their own checks above), nor where age changes no deduction.
+_DOB_DEFAULTS = {
+    "IN": "the old-regime senior and super-senior citizen slabs are not applied (calculated as under 60)",
+    "UK": "the National Insurance category is not set from age and the age-based minimum wage is not checked",
+    "CA": "the CPP age rules (18 and 70) are not applied (CPP is deducted)",
+    "PL": "the under-26 income tax relief is not applied",
+    "MY": "the age-based EPF and SOCSO classes cannot be checked (the recorded classes are used)",
+    "TT": "the age-based NIS and income tax exemptions are not applied",
+    "BE": "the age-based minimum wage cannot be checked",
+}
+
+
+def _dob_requirement(country: str, effect: str) -> None:
+    def check(ctx: Ctx):
+        return None if getattr(ctx.emp, "date_of_birth", None) else f"date of birth not recorded: {effect} until it is entered."
+
+    REQUIREMENTS.append(Requirement(
+        key=f"{country.lower()}.employee.date_of_birth", country=country, level="employee", category="EMP",
+        label="Date of birth (age-based tax and contributions)",
+        fix=Fix(EMPLOYEE_FORM, "Edit employee > Date of birth, the Employees import (Date of Birth column) or Bulk edit",
+                path="/payroll/employees", field="date_of_birth", who="org admin / payroll admin"),
+        check=check, severity="warning",
+        description=f"Recommended: without it {effect}."))
+
+
+for _cc, _effect in _DOB_DEFAULTS.items():
+    _dob_requirement(_cc, _effect)
+
+
 @requirement(key="za.employee.tax_number", country="ZA", level="employee", category="EMP", severity="warning",
              label="SARS income-tax reference number",
              fix=Fix(EMPLOYEE_FORM, "Edit employee > SARS income-tax number", path="/payroll/employees", field="tax_number", who="org admin / payroll admin"),

@@ -29,6 +29,17 @@ export const JURISDICTION_TAX_SCHEMAS = {
     fields: [
       { key: "ein", label: "EIN", pattern: "^\\d{2}-\\d{7}$", example: "84-1234567", primary: true },
       { key: "state_tax_id", label: "State Tax ID", pattern: "^\\d{2,15}$", example: "123456789", primary: false },
+      // US reports P1 (2026-12-24): optional, used only by the US statutory reports.
+      { key: "signatory_name", label: "Authorised signatory (941 / 940 / W-3)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "K. Doyle", primary: false, complianceOnly: true },
+      { key: "signatory_title", label: "Signatory title", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Payroll Manager", primary: false, complianceOnly: true },
+      { key: "deposit_schedule", label: "Federal deposit schedule (941 taxes)", pattern: "^(MONTHLY|SEMIWEEKLY)$", example: "SEMIWEEKLY", primary: false, complianceOnly: true, options: ["MONTHLY", "SEMIWEEKLY"] },
+      { key: "form_944_notice_date", label: "IRS notice to file Form 944 (date, blank = files 941)", pattern: "^\\d{4}-\\d{2}-\\d{2}$", example: "2026-01-15", primary: false, complianceOnly: true },
+      { key: "agricultural_employer", label: "Agricultural employer (Form 943)", pattern: "^(YES|NO)$", example: "NO", primary: false, complianceOnly: true, options: ["YES", "NO"] },
+      { key: "state_wh_deposit_frequency", label: "State withholding deposit frequency", pattern: "^(MONTHLY|QUARTERLY|SEMIMONTHLY|SEMIWEEKLY)$", example: "MONTHLY", primary: false, complianceOnly: true, options: ["MONTHLY", "QUARTERLY", "SEMIMONTHLY", "SEMIWEEKLY"] },
+      { key: "other_state_wh_accounts", label: "Other states' withholding accounts (e.g. NY=12345678; NJ=987654321)", pattern: "^\\s*[A-Z]{2}\\s*=\\s*[A-Za-z0-9-]{2,20}(\\s*;\\s*[A-Z]{2}\\s*=\\s*[A-Za-z0-9-]{2,20})*\\s*;?\\s*$", example: "NY=12345678; NJ=987654321", primary: false, complianceOnly: true },
+      { key: "pa_uc_account", label: "Pennsylvania UC account number", pattern: "^[0-9]{2,3}-?[0-9]{3}-?[0-9]{1,2}$|^[0-9]{7,8}$", example: "123-456-7", primary: false, complianceOnly: true },
+      { key: "local_psd_code", label: "Work-location PSD code (Pennsylvania Act 32)", pattern: "^\\d{6}$", example: "461301", primary: false, complianceOnly: true },
+      { key: "local_tax_collector", label: "Local tax collector (Act 32)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Keystone Collections Group", primary: false, complianceOnly: true },
     ],
   },
   UK: {
@@ -88,6 +99,15 @@ export const JURISDICTION_TAX_SCHEMAS = {
     fields: [
       { key: "abn", label: "ABN", pattern: "^\\d{2}\\s?\\d{3}\\s?\\d{3}\\s?\\d{3}$", example: "51 824 753 556", primary: true },
       { key: "acn", label: "ACN", pattern: "^\\d{3}\\s?\\d{3}\\s?\\d{3}$", example: "008 672 000", primary: false },
+      { key: "bms_id", label: "STP software / BMS ID", pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$", example: "SCT-PAY-2026", primary: false, complianceOnly: true },
+      { key: "signatory_name", label: "Authorised signatory (STP finalisation)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "K. Doyle", primary: false, complianceOnly: true },
+      { key: "signatory_title", label: "Signatory title", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Payroll Manager", primary: false, complianceOnly: true },
+      { key: "bas_cycle", label: "BAS reporting cycle (PAYG withholding)", pattern: "^(MONTHLY|QUARTERLY)$", example: "QUARTERLY", primary: false, complianceOnly: true, options: ["MONTHLY", "QUARTERLY"] },
+      { key: "sg_charge_interest_rate_pct", label: "SG charge interest rate (% a year, for estimates)", pattern: "^\\d{1,2}(\\.\\d{1,4})?$", example: "10", primary: false, complianceOnly: true },
+      ...["NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT"].map((state) => ({
+        key: `payroll_tax_reg_${state.toLowerCase()}`, label: `${state} payroll tax registration number`,
+        pattern: "^[A-Za-z0-9][A-Za-z0-9 /-]{2,29}$", example: "PT-1234567", primary: false, complianceOnly: true,
+      })),
     ],
   },
   // Hong Kong — mirrors backend core/jurisdiction.py JURISDICTION_TAX_SCHEMAS.HK

@@ -259,6 +259,12 @@ export default function RunsTable({
                                     {"⚠"} {emp.overtimeNote}
                                   </span>
                                 )}
+                                {emp.shortDaysNote && (
+                                  <span className="max-w-[260px] text-[9px] font-semibold leading-snug text-warning" data-testid="short-days-note"
+                                        title={emp.shortDaysNote}>
+                                    {"⚠"} {emp.shortDaysNote}
+                                  </span>
+                                )}
                                 {emp.attendanceStatus && emp.attendanceStatus !== "unknown" && (
                                   <span className={`text-[9px] font-bold ${
                                     emp.attendanceStatus === "present" ? "text-primary" :

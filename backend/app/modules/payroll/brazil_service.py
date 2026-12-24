@@ -235,7 +235,7 @@ def calc_inputs(db: Session, run: Optional[PayrollRun], employee: PayrollEmploye
         else:
             period_start = competence_month
             period_end = (competence_month.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
-        unpaid = int(Decimal(str((monthly or {}).get("unpaid_leave_days") or 0)))
+        unpaid = Decimal(str((monthly or {}).get("unpaid_leave_days") or 0))     # 0.5 per unpaid half day
         days = max(_weekdays(period_start, period_end) - unpaid, 0)
         vt_benefit = (Decimal(str(vt.daily_cost)) * days).quantize(Decimal("0.01"))
 

@@ -64,7 +64,13 @@ function reportFilenameBase(generatedReport) {
 export const INDIA_FORM_TYPES = ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138"];
 export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "FPS", "EPS", "UK_PAYE_PAYMENT", "UK_PENSION_AE",
   "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A", "CA_RQ_RETURN", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A",
-  "CA_T4A_SUMMARY", "CA_TD1_COMBINED"];
+  "CA_T4A_SUMMARY", "CA_TD1_COMBINED",
+  // Australia specimen pack, Categories A and B (2026-12-24).
+  "STP", "AU_STP_UPDATE", "AU_STP_FINALISATION", "AU_BAS", "AU_PAYROLL_TAX_RETURN", "AU_PAYDAY_SUPER", "SUPERSTREAM",
+  "AU_SG_EXCEPTIONS", "AU_INCOME_STATEMENT", "AU_TFN_DECLARATION",
+  // United States specimen pack, Category A (2026-12-24).
+  "941", "US_941_SCHEDULE_B", "US_944_943_CHECK", "940", "US_STATE_WH_RETURN", "US_STATE_WH_ANNUAL", "US_LOCAL_EIT_RETURN",
+  "US_LOCAL_EIT_ANNUAL", "W2", "W3", "W2C", "W3C", "W4"];
 
 export function formPdfRegion(generatedReport) {
   const type = generatedReport?.reportType;

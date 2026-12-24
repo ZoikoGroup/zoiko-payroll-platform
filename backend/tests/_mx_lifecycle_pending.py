@@ -61,5 +61,6 @@ SOCIAL_SIGN_IN_TABLES = {"user_oauth_identities", "oauth_pending", "organization
 # India TDS ledger (f3b8d2a6c4e1), India Form 138 filings (b7d1f4a9c2e5) and UK / Canada
 # statutory records (c3e9a5d1f7b2): pending on top of every earlier stamp too.
 STATUTORY_REPORT_TABLES = {"payroll_in_tds_liabilities", "payroll_in_tds_liability_sources", "payroll_in_tds_challans",
-                           "payroll_in_form138_filings", "payroll_statutory_records"}
+                           "payroll_in_form138_filings", "payroll_statutory_records",
+                           "payroll_short_day_decisions"}   # + attendance short days review (b5e2d7a9c4f1, 2026-12-24)
 BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences", "billing_stripe_events", "billing_dunning_notices", "inapp_notifications"} | STATUTORY_REPORT_TABLES  # + Batch A item 2 webhook ledger d1a7c3e9b5f2

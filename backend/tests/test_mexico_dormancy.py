@@ -212,9 +212,12 @@ def test_organization_update_routes_refuse_mexico(db):
     from app.modules.organizations.models import Organization
 
     t = make_org(db, country=None)
+    # Edit Organization (2026-12-24): only support (Super Admin) can fill an empty country; that route is gated too.
+    with http(db, SUPER_ADMIN) as c:
+        r = c.put(f"/api/organizations/{t.org.id}", json={"country": "Mexico"})
+    assert r.status_code == 400 and "not open for onboarding" in r.text, r.text
     with http(db, principal(t.org.id)) as c:
-        r = c.put("/api/organizations/me", json={"country": "Mexico"})
-    assert r.status_code == 400 and "not open for onboarding" in r.text
+        assert c.put("/api/organizations/me", json={"country": "Mexico"}).status_code == 400
     assert db.get(Organization, t.org.id).country != "Mexico"
 
 

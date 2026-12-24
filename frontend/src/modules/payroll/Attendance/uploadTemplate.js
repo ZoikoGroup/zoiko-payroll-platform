@@ -5,6 +5,41 @@ import { toLocalDateStr } from "./attendanceTime.js";
 // Optional columns: a sheet without them is read exactly as before.
 const OVERTIME_HEADERS = ["OT Hours", "OT Approved (Y/N)"];
 
+// Summary sheet columns added 2026-12-24, after the old ones so older sheets read the same.
+const SUMMARY_EXTRA_HEADERS = ["Half Days (unpaid)", "Overtime Hours (month)", "OT Approved (Y/N)"];
+
+// The how-to sheet at the end of every template (the parser skips a sheet named "Instructions").
+export const INSTRUCTION_LINES = {
+  common: [
+    "How payroll reads this sheet",
+    "Pay is reduced only by Absent days and Unpaid Leave (a half day deducts half a day). Paid leave and present days are paid in full.",
+    "Weekly off days and company holidays are skipped automatically: enter working days only.",
+    "Overtime is paid only for time beyond where overtime starts (Payroll Policy > Leave & Overtime: the standard working day, or each category's expected hours), above the minimum overtime, at your rate per hour for the employee's currency.",
+    "Short days: a present day with fewer hours than the category's minimum hours is listed in Attendance > Summary > Review short days, where you choose full day, half day or unpaid leave. Until you choose, it is paid as a full day.",
+  ],
+  summary: [
+    "Summary columns",
+    "Total Working Days: optional check. Present + leave + absent + half days should add up to it; a difference is shown as a note.",
+    "Leave is the total of all leave; Paid Leave and Unpaid Leave are the parts of it you know.",
+    "Half Days (unpaid): days worked half; each deducts half a day's salary.",
+    "Hours per Day: hours worked on each present day (the older heading Total Hours still works). Fixed Break (min): blank = 60, 0 = no break.",
+    "Overtime Hours (month): the month's overtime in hours (12.5 or 12:30). It is added to the last present days (at most 8 h a day) on top of Hours per Day.",
+    "OT Approved (Y/N): Y approves that overtime when the policy needs approval.",
+  ],
+  clock: [
+    "Clock-in / clock-out columns",
+    "One row per employee per day. Hours = Check Out - Check In - Break (min); blank break = 60, 0 = no break.",
+    "OT Hours: optional limit for that day's overtime (blank = the policy decides, 0 = no overtime). OT Approved (Y/N): Y approves it.",
+  ],
+};
+
+function appendInstructions(wb, kind) {
+  const lines = [...INSTRUCTION_LINES.common, "", ...(INSTRUCTION_LINES[kind] || [])];
+  const ws = XLSX.utils.aoa_to_sheet(lines.map((l) => [l]));
+  ws["!cols"] = [{ wch: 140 }];
+  XLSX.utils.book_append_sheet(wb, ws, "Instructions");
+}
+
 // employees: [{ name, code, dept }] -> { workbook, fileName }
 export function buildAttendanceTemplate({ employees, mode, uploadMonth, uploadYear, hasClockData, countrySuffix }) {
   const wb = XLSX.utils.book_new();
@@ -38,6 +73,7 @@ export function buildAttendanceTemplate({ employees, mode, uploadMonth, uploadYe
     const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
     ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 18) }));
     XLSX.utils.book_append_sheet(wb, ws, "Attendance");
+    appendInstructions(wb, "clock");
     return { workbook: wb, fileName: `attendance_upload_template${countrySuffix}.xlsx` };
   }
 
@@ -86,7 +122,7 @@ export function buildAttendanceTemplate({ employees, mode, uploadMonth, uploadYe
       ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 18) }));
       XLSX.utils.book_append_sheet(wb, ws, monthNames[month]);
     } else {
-      const headers = ["Employee Name", "Employee ID", "Department", "Total Working Days", "Present Days", "Paid Leave", "Unpaid Leave", "Leave", "Absent", "Total Hours", "Fixed Break (min)"];
+      const headers = ["Employee Name", "Employee ID", "Department", "Total Working Days", "Present Days", "Paid Leave", "Unpaid Leave", "Leave", "Absent", "Hours per Day", "Fixed Break (min)", ...SUMMARY_EXTRA_HEADERS];
       const mergeCols = headers.length - 1;
       const blankRow = (fillIndex0) => {
         const row = new Array(headers.length).fill("");
@@ -116,6 +152,7 @@ export function buildAttendanceTemplate({ employees, mode, uploadMonth, uploadYe
     }
   });
 
+  appendInstructions(wb, hasClockData ? "clock" : "summary");
   const clockTag = hasClockData ? "_with_clock" : "_summary";
   const fileName = mode === "month"
     ? `attendance_template_${monthNames[uploadMonth].toLowerCase()}_${uploadYear}${clockTag}${countrySuffix}.xlsx`

@@ -202,6 +202,91 @@ JURISDICTION_TAX_SCHEMAS = {
                 "example": "123456789",
                 "primary": False,
             },
+            # US reports P1 (2026-12-24): optional, used only by the US statutory reports (941 / Schedule B / 940 /
+            # state and local returns / W-3). A missing value stops only the report that needs it.
+            {
+                "key": "signatory_name",
+                "label": "Authorised signatory (941 / 940 / W-3)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "K. Doyle",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_title",
+                "label": "Signatory title",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Payroll Manager",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "deposit_schedule",
+                "label": "Federal deposit schedule (941 taxes)",
+                "pattern": r"^(MONTHLY|SEMIWEEKLY)$",
+                "example": "SEMIWEEKLY",
+                "primary": False,
+                "compliance_only": True,
+                "options": ["MONTHLY", "SEMIWEEKLY"],
+            },
+            {
+                "key": "form_944_notice_date",
+                "label": "IRS notice to file Form 944 (date, blank = files 941)",
+                "pattern": r"^\d{4}-\d{2}-\d{2}$",
+                "example": "2026-01-15",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "agricultural_employer",
+                "label": "Agricultural employer (Form 943)",
+                "pattern": r"^(YES|NO)$",
+                "example": "NO",
+                "primary": False,
+                "compliance_only": True,
+                "options": ["YES", "NO"],
+            },
+            {
+                "key": "state_wh_deposit_frequency",
+                "label": "State withholding deposit frequency",
+                "pattern": r"^(MONTHLY|QUARTERLY|SEMIMONTHLY|SEMIWEEKLY)$",
+                "example": "MONTHLY",
+                "primary": False,
+                "compliance_only": True,
+                "options": ["MONTHLY", "QUARTERLY", "SEMIMONTHLY", "SEMIWEEKLY"],
+            },
+            {
+                "key": "other_state_wh_accounts",
+                "label": "Other states' withholding accounts (e.g. NY=12345678; NJ=987654321)",
+                "pattern": r"^\s*[A-Z]{2}\s*=\s*[A-Za-z0-9-]{2,20}(\s*;\s*[A-Z]{2}\s*=\s*[A-Za-z0-9-]{2,20})*\s*;?\s*$",
+                "example": "NY=12345678; NJ=987654321",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "pa_uc_account",
+                "label": "Pennsylvania UC account number",
+                "pattern": r"^[0-9]{2,3}-?[0-9]{3}-?[0-9]{1,2}$|^[0-9]{7,8}$",
+                "example": "123-456-7",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "local_psd_code",
+                "label": "Work-location PSD code (Pennsylvania Act 32)",
+                "pattern": r"^\d{6}$",
+                "example": "461301",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "local_tax_collector",
+                "label": "Local tax collector (Act 32)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Keystone Collections Group",
+                "primary": False,
+                "compliance_only": True,
+            },
         ],
     },
     "UK": {
@@ -363,6 +448,64 @@ JURISDICTION_TAX_SCHEMAS = {
                 "example": "008 672 000",
                 "primary": False,
             },
+            # Australia reports P1 (2026-12-24): the payroll software's STP identifier, printed on every STP
+            # Pay Event, Update Event and Finalisation; the signatory declares the STP Finalisation.
+            {
+                "key": "bms_id",
+                "label": "STP software / BMS ID",
+                "pattern": r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$",
+                "example": "SCT-PAY-2026",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_name",
+                "label": "Authorised signatory (STP finalisation)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "K. Doyle",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_title",
+                "label": "Signatory title",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Payroll Manager",
+                "primary": False,
+                "compliance_only": True,
+            },
+            # Australia reports P2 (2026-12-24): how often the BAS reports PAYG withholding (W1/W2), and the
+            # payroll-tax registration number in each state the employer is registered in.
+            {
+                "key": "bas_cycle",
+                "label": "BAS reporting cycle (PAYG withholding)",
+                "pattern": r"^(MONTHLY|QUARTERLY)$",
+                "example": "QUARTERLY",
+                "primary": False,
+                "compliance_only": True,
+                "options": ["MONTHLY", "QUARTERLY"],
+            },
+            # Australia reports P3 (2026-12-24): the yearly interest rate used to estimate notional earnings on late
+            # super in the SG charge exceptions report (the ATO publishes the rate; it is not assumed here).
+            {
+                "key": "sg_charge_interest_rate_pct",
+                "label": "SG charge interest rate (% a year, for estimates)",
+                "pattern": r"^\d{1,2}(\.\d{1,4})?$",
+                "example": "10",
+                "primary": False,
+                "compliance_only": True,
+            },
+            *[
+                {
+                    "key": f"payroll_tax_reg_{state.lower()}",
+                    "label": f"{state} payroll tax registration number",
+                    "pattern": r"^[A-Za-z0-9][A-Za-z0-9 /-]{2,29}$",
+                    "example": "PT-1234567",
+                    "primary": False,
+                    "compliance_only": True,
+                }
+                for state in ("NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT")
+            ],
         ],
     },
     # ── Caribbean production jurisdictions (2026-09-21) ──────────────────

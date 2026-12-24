@@ -1544,6 +1544,41 @@ export const generateAuSuperstream = async ({ reportTemplateId, payrollRunId }) 
   });
 };
 
+// Australia STP Pay Event (year-to-date figures per payee) for one finalized run.
+export const generateAuStp = async ({ reportTemplateId, payrollRunId }) => {
+  return await api.post("/api/payroll/au/reports/stp", {
+    report_template_id: reportTemplateId,
+    payroll_run_id: payrollRunId,
+  });
+};
+
+// Australia reports P2: BAS PAYG withholding (W1 / W2) for a month or quarter of a financial year.
+export const generateAuBas = async ({ reportTemplateId, financialYear, cycle, period }) => {
+  return await api.post("/api/payroll/au/reports/bas", {
+    report_template_id: reportTemplateId,
+    financial_year: financialYear,
+    cycle,
+    period,
+  });
+};
+
+// Australia reports P3: Payday Super liability and SG charge exceptions for a month or quarter.
+const auFinancialPeriod = (path) => async ({ reportTemplateId, financialYear, cycle, period }) =>
+  await api.post(path, { report_template_id: reportTemplateId, financial_year: financialYear, cycle, period });
+export const generateAuPaydaySuper = auFinancialPeriod("/api/payroll/au/reports/payday-super");
+export const generateAuSgExceptions = auFinancialPeriod("/api/payroll/au/reports/sg-exceptions");
+
+// Australia reports P4/P5: STP Update Event and Finalisation per financial year; income statement and TFN declaration
+// per employee.
+export const generateAuStpUpdate = async ({ reportTemplateId, financialYear, asAt }) =>
+  await api.post("/api/payroll/au/reports/stp-update", { report_template_id: reportTemplateId, financial_year: financialYear, as_at: asAt || null });
+export const generateAuStpFinalisation = async ({ reportTemplateId, financialYear }) =>
+  await api.post("/api/payroll/au/reports/stp-finalisation", { report_template_id: reportTemplateId, financial_year: financialYear });
+export const generateAuIncomeStatement = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/au/reports/income-statement", { report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear });
+export const generateAuTfnDeclaration = async ({ reportTemplateId, employeeId }) =>
+  await api.post("/api/payroll/au/reports/tfn-declaration", { report_template_id: reportTemplateId, employee_id: employeeId });
+
 export const generateReport = async (payload) => {
   // { reportTemplateId, payrollRunId, reportingPeriod? }
   return await api.post("/api/payroll/generated-reports", payload);
@@ -2346,6 +2381,16 @@ export const generateUsW2 = async (payload) => {
   });
 };
 
+// US reports P5: W-2c and the W-4 record per employee and year; W-3 and W-3c per year.
+export const generateUsW2c = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/us/reports/w2c", { report_template_id: reportTemplateId, employee_id: employeeId, tax_year: taxYear });
+export const generateUsW4Record = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/us/reports/w4-record", { report_template_id: reportTemplateId, employee_id: employeeId, tax_year: taxYear });
+export const generateUsW3 = async ({ reportTemplateId, year }) =>
+  await api.post("/api/payroll/us/reports/w3", { report_template_id: reportTemplateId, year });
+export const generateUsW3c = async ({ reportTemplateId, year }) =>
+  await api.post("/api/payroll/us/reports/w3c", { report_template_id: reportTemplateId, year });
+
 // ── US: Form 941/940 (Production-Readiness Plan Phase 5) ───────────────
 // Aggregate, employer-level — no employeeId, same footing as CA's PD7A.
 export const generateUs941 = async (payload) => {
@@ -2353,6 +2398,52 @@ export const generateUs941 = async (payload) => {
     report_template_id: payload.reportTemplateId,
     year: payload.year,
     quarter: payload.quarter,
+  });
+};
+
+// US reports P2 (2026-12-24): Schedule B (Form 941) per quarter; the Forms 944 / 943 applicability test per year.
+export const generateUs941ScheduleB = async (payload) => {
+  return await api.post("/api/payroll/us/reports/941-schedule-b", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generateUsStateWhReturn = async (payload) => {
+  return await api.post("/api/payroll/us/reports/state-withholding-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generateUsStateWhAnnual = async (payload) => {
+  return await api.post("/api/payroll/us/reports/state-withholding-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generateUsLocalEitReturn = async (payload) => {
+  return await api.post("/api/payroll/us/reports/local-eit-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generateUsLocalEitAnnual = async (payload) => {
+  return await api.post("/api/payroll/us/reports/local-eit-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generateUs944943Check = async (payload) => {
+  return await api.post("/api/payroll/us/reports/944-943-check", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
   });
 };
 
@@ -4146,4 +4237,14 @@ export const getOvertime = async (startDate, endDate) => {
 // decisions: [{ employeeId, unit: "day"|"week", key: "YYYY-MM-DD", action: "approve"|"reject", overtimeMinutes }]
 export const decideOvertime = async (decisions, note) => {
   return await api.post("/api/payroll/overtime/decisions", { decisions, ...(note ? { note } : {}) });
+};
+
+// Short days review (attendance phase 3): days worked below the category minimum hours, with the choice for each.
+export const getShortDays = async (startDate, endDate) => {
+  return await api.get("/api/payroll/attendance/short-days", { params: { startDate, endDate } });
+};
+
+// decisions: [{ employeeId, date: "YYYY-MM-DD", choice: "full"|"half"|"unpaid"|null }]; reason is optional.
+export const decideShortDays = async (decisions, reason) => {
+  return await api.post("/api/payroll/attendance/short-days/decisions", { decisions, ...(reason ? { reason } : {}) });
 };

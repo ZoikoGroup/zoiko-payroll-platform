@@ -19,7 +19,7 @@ Python field names.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Optional, List, Dict, Annotated, ClassVar, Union
+from typing import Any, Optional, List, Dict, Annotated, ClassVar, Union, Literal
 from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, BeforeValidator, field_validator, model_validator
 from app.modules.payroll.models import PayrollStatus, PayslipStatus, ActivityStatus
@@ -1536,7 +1536,7 @@ class PayslipItemResponse(BaseModel):
     additionalCompensation: Decimal = Decimal("0")
     payableDays:        Optional[Decimal] = None
     totalWorkingDays:   Optional[Decimal] = None
-    unpaidLeaveDays:    Optional[int] = None
+    unpaidLeaveDays:    Optional[float] = None    # 0.5 per unpaid half day
     attendanceDeduction: Optional[Decimal] = None
     tds:                Decimal
     surcharge:          Decimal = Decimal("0")
@@ -3308,6 +3308,29 @@ class CAEmployeeFormGenerateRequest(BaseModel):
 class AUSuperstreamGenerateRequest(BaseModel):
     report_template_id: int
     payroll_run_id: int
+
+
+class AUBasGenerateRequest(BaseModel):
+    """Australia reports P2: BAS PAYG withholding for one month (period 1 = July ... 12 = June) or quarter (1-4) of a
+    financial year ("2026-27")."""
+    report_template_id: int
+    financial_year: str
+    cycle: str  # "MONTHLY" | "QUARTERLY"
+    period: int
+
+
+class AUFinancialYearGenerateRequest(BaseModel):
+    """Australia reports P4/P5: STP Update Event (optionally as at a date) and STP Finalisation for a financial year."""
+    report_template_id: int
+    financial_year: str
+    as_at: Optional[date] = None
+
+
+class AUEmployeeReportGenerateRequest(BaseModel):
+    """Australia reports P5: income statement (for a financial year) and TFN declaration for one employee."""
+    report_template_id: int
+    employee_id: int
+    financial_year: Optional[str] = None
 
 
 class AUPayrollTaxReturnGenerateRequest(BaseModel):
@@ -6332,4 +6355,19 @@ class OvertimeDecision(BaseModel):
 class OvertimeDecisionRequest(BaseModel):
     decisions: List[OvertimeDecision] = Field(..., min_length=1, max_length=2000)
     note: Optional[str] = Field(None, max_length=500)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class ShortDayDecision(BaseModel):
+    """Short days review: the choice for one day worked below the category minimum hours. choice null clears it."""
+    employeeId: int
+    date: date
+    choice: Optional[Literal["full", "half", "unpaid"]] = None
+    reason: Optional[str] = Field(None, max_length=500)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class ShortDayDecisionRequest(BaseModel):
+    decisions: List[ShortDayDecision] = Field(..., min_length=1, max_length=2000)
+    reason: Optional[str] = Field(None, max_length=500)
     model_config = ConfigDict(populate_by_name=True)

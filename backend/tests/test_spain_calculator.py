@@ -131,6 +131,11 @@ def test_unpaid_days_reduce_the_contributable_pay(stub_irpf):
     assert result["es_result"]["bases"]["common"] == "2700.00"
 
 
+def test_an_unpaid_half_day_is_never_truncated(stub_irpf):
+    result = calc(ctx_for(basic=3000, unpaid_leave_days=d("1.5")))
+    assert result["es_result"]["pay"]["unpaid_deduction"] == "150.00"
+
+
 def test_overtime_is_gross_and_in_the_at_ep_base_only(stub_irpf):
     result = calc(ctx_for(basic=3000, overtime=200))
     bases = result["es_result"]["bases"]

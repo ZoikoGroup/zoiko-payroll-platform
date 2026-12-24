@@ -1,10 +1,11 @@
 // Overtime UI: policy rate section, the overtime card in Bulk, the sheet's OT columns, the review list, run-preview earning line.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, cleanOvertimeRates, overtimeExample, overtimeMissing, overtimeRateProblem, ratePlaces } from "../src/modules/payroll/PayrollPolicy/policyMath.js";
+import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, workingDaysMismatch, cleanOvertimeRates, overtimeExample, overtimeMissing, overtimeRateProblem, ratePlaces } from "../src/modules/payroll/PayrollPolicy/policyMath.js";
 import { formatMinutes, pendingDecisions, rowKey } from "../src/modules/payroll/Attendance/overtimeView.js";
-import { approvalsFromSheet, overtimeCardView, overtimeOverride, overtimeRateText, previewBatches, previewInBatches, problemRows, waitingMinutes } from "../src/modules/payroll/Attendance/attendancePreview.js";
+import { approvalsFromSheet, categoryName, thresholdText, overtimeCardView, overtimeOverride, overtimeRateText, previewBatches, previewInBatches, problemRows, waitingMinutes } from "../src/modules/payroll/Attendance/attendancePreview.js";
 import { overtimeApprovedCell, overtimeCellMinutes, parseAttendanceWorkbook } from "../src/modules/payroll/Attendance/uploadParser.js";
+import { weeklyOffLabel, weeklyOffResolver } from "../src/modules/payroll/Attendance/weeklyOff.js";
 import { buildAttendanceTemplate } from "../src/modules/payroll/Attendance/uploadTemplate.js";
 import * as XLSX from "xlsx";
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
@@ -21,6 +22,20 @@ assert.ok(pol.includes("policy.overtimeRateCurrencies") && pol.includes("getCurr
 assert.ok(pol.includes('data-testid="overtime-law-countries"'), "countries paid at their legal multiplier are named");
 assert.ok(pol.includes("overtimeIncomeTax: overtimeIncomeTax !== false"), "the switch is saved");
 assert.ok(pol.includes('data-testid="overtime-income-tax"') && pol.includes("rule.overtimeIncomeTax !== false") && pol.includes("onChange({ overtimeIncomeTax: v })"), "income tax on overtime switch, on by default");
+assert.ok(pol.includes('data-testid="overtime-threshold"') && pol.includes("THRESHOLD_CHOICES") && pol.includes('"category_hours"') && pol.includes("onChange({ thresholdSource: c.value })"), "overtime starts after: standard day or each category's hours");
+assert.ok(pol.includes("Also count weekly overtime") && pol.includes("onChange({ weeklyOvertimeEnabled: v })") && pol.includes("never paid twice"), "weekly overtime switch, off by default");
+assert.ok(pol.includes('thresholdSource: thresholdSource === "category_hours" ? "category_hours" : "standard_day"') && pol.includes("weeklyOvertimeEnabled: weeklyOvertimeEnabled === true"), "both settings are saved");
+{
+  const sd = read("../src/modules/payroll/Attendance/ShortDaysReview.jsx");
+  const sum = readFileSync(new URL("../src/modules/payroll/Attendance/Summary/SummaryTab.jsx", import.meta.url), "utf8");
+  const runs = read("../src/modules/payroll/PayRollRuns/RunsTable.jsx") + read("../src/modules/payroll/PayRollRuns/RunDetailPage.jsx");
+  assert.ok(['value: "full"', 'value: "half"', 'value: "unpaid"'].every((c) => sd.includes(c)) && sd.includes("decideShortDays(") && sd.includes("No choice yet (paid as full day)"), "short days: full / half / unpaid per day, none = full day");
+  assert.ok(sd.includes("i.locked") && sd.includes("Reason (optional"), "locked days cannot change; the reason is optional");
+  assert.ok(sum.includes('data-testid="summary-review-short-days"') && att.includes("<ShortDaysReview"), "opened from Summary");
+  assert.ok(runs.includes('data-testid="short-days-note"') && runs.includes("shortDaysNote: e.shortDaysNote"), "the run review warns about short days without a choice");
+  assert.ok(pol.includes('data-testid="short-day-choice-required"') && pol.includes("shortDayChoiceRequired: policy.shortDayChoiceRequired !== true"), "policy switch: a choice required before approval");
+  assert.ok(svc.includes("/api/payroll/attendance/short-days") && svc.includes("/api/payroll/attendance/short-days/decisions"));
+}
 assert.ok(pol.includes("never include overtime") && pol.includes('data-testid="overtime-tax-warning"'), "contributions note and legal warning");
 assert.ok(!att.includes('id: "overtime"') && att.includes("<OvertimeReview") && att.includes("<OvertimeCard") && readFileSync(new URL("../src/modules/payroll/Attendance/Summary/SummaryTab.jsx", import.meta.url), "utf8").includes('data-testid="summary-review-overtime"'), "review opens from the Bulk card and from Summary, not from a tab");
 assert.ok(att.includes('data-testid="records-overtime"') && att.includes('"Overtime Hours": overtime'), "Records shows and exports overtime");
@@ -64,6 +79,20 @@ assert.deepEqual([...managed.matchAll(/^ {4}"([A-Z]{2})":/gm)].map((m) => m[1]).
 const totals = read("../../backend/app/modules/payroll/service.py").match(/_DEFAULT_LEAVE_TOTALS = (\{.*?\})/)[1];
 assert.deepEqual(JSON.parse(totals), DEFAULT_LEAVE_DAYS);
 
+// Attendance phase 6: a category's working days against the weekly off days; the upload dialog explains each template.
+assert.equal(workingDaysMismatch({ workingDays: 5 }, null), null, "5 days and each country's 2-day weekend agree");
+assert.equal(workingDaysMismatch({ workingDays: 5 }, [5, 6]), null);
+assert.ok(workingDaysMismatch({ workingDays: 6 }, null).includes("leaves 5"), "6 days against a 2-day weekend is pointed out");
+assert.ok(workingDaysMismatch({ workingDays: 5 }, [6]).includes("leave 6") && workingDaysMismatch({ workingDays: 5 }, [6]).includes("General › Attendance"));
+assert.equal(workingDaysMismatch({ workingDays: 0 }, [5, 6]), null, "no fixed schedule: nothing to compare");
+{
+  const cats = read("../src/modules/payroll/PayrollPolicy/EmployeeCategoriesTab.jsx");
+  const upl = read("../src/modules/payroll/Attendance/UploadSheet.jsx");
+  assert.ok(cats.includes("category-days-mismatch-") && pol.includes("weeklyOffDays={Array.isArray(view.attendanceWeeklyOffDays)"), "the warning sits on each category card");
+  assert.ok(cats.includes("Review short days") && cats.includes("weekly overtime is switched on") && !cats.includes("payroll does not use it"), "help text says what each number now does");
+  assert.ok(upl.includes('data-testid="template-hint-clock"') && upl.includes('data-testid="template-hint-summary"') && upl.includes("Instructions sheet"));
+}
+
 // ── Overtime card: what is shown and what a generated row carries ──
 const rule = (overtime, extra = {}) => ({ country: "IN", standardDayMinutes: 480, overtime: { state: "ON", basis: "daily", dailyThresholdMinutes: 480, weeklyThresholdMinutes: null, rateSource: "organisation", currency: "INR", hourlyRate: "250.00", minimumMinutes: 30, approvalRequired: true, ...overtime }, ...extra });
 const view = (groups, workedMinutes, minutes = null) => overtimeCardView({ groups, workedMinutes, minutes });
@@ -83,6 +112,18 @@ for (const [state, shown] of [["OFF", "off"], ["RULE_NOT_CONFIGURED", "not_set"]
 }
 v = view([rule(), rule({}, { country: "AU" }), rule({ state: "COUNTRY_MANAGED" }, { country: "SA" }), rule({ rateSource: "country law", multiplier: "1.25", hourlyRate: undefined, currency: "AED" }, { country: "AE" })], 540);
 assert.deepEqual([v.managed, v.rules.map((r) => r.countries)], [["SA"], [["IN", "AU"], ["AE"]]], "one line per different rule");
+// Attendance phase 5: the Bulk card names where overtime starts and points short days to their review.
+{
+  const pt = rule({ dailyThresholdMinutes: 240, thresholdLabel: "Part Time expected hours" }, { category: "part_time", minimumMinutes: 120 });
+  const ft = rule({ thresholdLabel: "Standard working day" }, { category: "full_time", minimumMinutes: 240 });
+  assert.equal(thresholdText(pt.overtime), "4 h (Part Time expected hours)");
+  assert.deepEqual([view([pt], 360).suggested, view([pt], 360).startsAfter], [120, "4 h (Part Time expected hours)"], "6 h on a 4 h category: 2 h extra");
+  assert.deepEqual(view([pt, ft], 180).shortCategories, [{ category: "full_time", minimumMinutes: 240 }], "3 h is short for Full Time (4 h minimum), not for Part Time (2 h)");
+  assert.deepEqual(view([ft], null).shortCategories, [], "no clock times: nothing is short yet");
+  assert.equal(categoryName("part_time"), "Part Time");
+  const card = read("../src/modules/payroll/Attendance/OvertimeCard.jsx");
+  assert.ok(card.includes('testId="short-day-note"') && card.includes("Review short days") && card.includes("view.startsAfter") && card.includes("thresholdText(r)"));
+}
 
 // ── Preview requests: an employee is never split, and the answers keep the caller's row numbers ──
 const recs = [1, 2, 1, 3, 2, 1].map((employeeId, i) => ({ employeeId, date: `2026-01-0${i + 1}`, status: "present", hours: "8" }));
@@ -103,6 +144,29 @@ assert.ok(merged.rows.length === 2300 && merged.totals.P === 2300 && merged.rows
 assert.deepEqual(["", null, "0", "1.5", 2, "1:30", " 2:05 "].map(overtimeCellMinutes), [null, null, 0, 90, 120, 90, 125]);
 for (const bad of ["abc", "-1", "25", "1:75"]) assert.ok(Number.isNaN(overtimeCellMinutes(bad)), bad);
 assert.deepEqual(["Y", "yes", 1, "n", "", undefined, "maybe"].map(overtimeApprovedCell), [true, true, true, false, false, false, null]);
+
+// ── Weekly off days follow each employee's country (bug 23: Saudi Arabia = Fri + Sat), as the payroll attendance check ──
+{
+  const offFor = weeklyOffResolver(null, { default: [5, 6], byCountry: { SA: [4, 5] } });
+  assert.deepEqual([offFor("SA"), offFor("sa"), offFor("IN"), offFor("")], [[5, 6], [5, 6], [0, 6], [0, 6]]);
+  assert.deepEqual(weeklyOffResolver([4, 5], null)("IN"), [5, 6], "a weekend saved on the Payroll Policy applies to everyone");
+  assert.deepEqual(weeklyOffResolver(undefined, undefined)("SA"), [5, 6], "before the policy loads, the fallback table already knows Saudi Arabia");
+  assert.equal(weeklyOffLabel(offFor, ["SA"]), "Fri & Sat");
+  assert.equal(weeklyOffLabel(offFor, ["IN", "SA"]), "Sat & Sun: IN; Fri & Sat: SA");
+  const team = [{ employeeId: 7, employeeCode: "S1", name: "Ahmed Al-Harbi", employeeStatus: "Active", countryCode: "SA" },
+                { employeeId: 8, employeeCode: "I1", name: "Asha Rao", employeeStatus: "Active", countryCode: "IN" }];
+  const sheet = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(sheet, XLSX.utils.aoa_to_sheet([["Employee Name", "Employee ID", "Total Working Days", "Present Days", "Leave Days", "Absent Days", "Check In", "Check Out", "Break (min)"],
+    ["Ahmed Al-Harbi", "S1", 22, 22, 0, 0, "09:00", "17:00", 60], ["Asha Rao", "I1", 22, 22, 0, 0, "09:00", "17:00", 60]]), "Attendance");
+  const rows = parseAttendanceWorkbook(sheet, { employees: team, records: [], uploadMonth: 8, uploadYear: 2026, weeklyOffFor: offFor, isHolidayFor: () => false,
+    scope: { country: "", matches: () => true, label: "" } });
+  const datesOf = (id) => rows.filter((r) => r.record.employeeId === id).map((r) => r.record.date);
+  const sa = datesOf(7), india = datesOf(8);
+  assert.equal(sa.length, 22, "Saudi September 2026 has 22 working days");
+  assert.ok(["2026-09-06", "2026-09-13", "2026-09-20", "2026-09-27"].every((d) => sa.includes(d)), "Saudi Sundays are working days");
+  assert.ok(!sa.includes("2026-09-04") && !sa.includes("2026-09-05"), "Saudi Friday and Saturday are off");
+  assert.ok(india.includes("2026-09-04") && !india.includes("2026-09-06"), "India keeps Sat + Sun");
+}
 
 const employees = [{ employeeId: 1, employeeCode: "E1", name: "Asha Rao", employeeStatus: "Active", countryCode: "IN" }, { employeeId: 2, employeeCode: "E2", name: "Ben Lee", employeeStatus: "Inactive", countryCode: "IN" }];
 const parse = (wb) => parseAttendanceWorkbook(wb, { employees, records: [], uploadMonth: 0, uploadYear: 2026, weeklyOffDays: [0, 6], isHolidayFor: () => false, scope: { country: "", matches: () => true, label: "" } });
@@ -156,6 +220,40 @@ assert.deepEqual(leaveSheet(2, 1, ""), [2, 1, 0, false]);
 assert.deepEqual(leaveSheet(2, 1, 3), [2, 1, 0, false], "Leave is the total, not extra days");
 assert.deepEqual(leaveSheet("", "", 3), [0, 0, 3, false], "only Leave filled: as before");
 assert.equal(leaveSheet(2, 2, 3)[3], true, "a total below its parts is an error, never a guess");
+
+// ── Summary sheet (attendance phase 4): Half Days (unpaid), Overtime Hours (month), OT Approved, the Total Working Days check ──
+const sumSheet = (cells, header) => {
+  const t = buildAttendanceTemplate({ employees: people, mode: "month", uploadMonth: 0, uploadYear: 2026, hasClockData: false, countrySuffix: "" });
+  // D Total Working Days | E Present | F Paid | G Unpaid | H Leave | I Absent | J Hours per Day | K Break | L Half Days | M OT month | N OT Approved
+  XLSX.utils.sheet_add_aoa(t.workbook.Sheets.Jan, [cells], { origin: "D5" });
+  if (header) XLSX.utils.sheet_add_aoa(t.workbook.Sheets.Jan, [[header]], { origin: "J4" });
+  return { t, rows: parse(t.workbook) };
+};
+{
+  const { t, rows } = sumSheet([21, 18, "", "", "", 2, 8, 60, 1, 12, "Y"]);
+  assert.equal(t.workbook.SheetNames.at(-1), "Instructions", "every template ends with the how-to sheet, which is never read as attendance");
+  const head = XLSX.utils.sheet_to_json(t.workbook.Sheets.Jan, { header: 1 })[3];
+  assert.deepEqual(head.slice(9), ["Hours per Day", "Fixed Break (min)", "Half Days (unpaid)", "Overtime Hours (month)", "OT Approved (Y/N)"]);
+  assert.ok(rows.every((r) => r.errors.length === 0) && rows.every((r) => !r.notes.length), "the counts add up to Total Working Days: no note");
+  const half = rows.filter((r) => r.record.isHalfDay);
+  assert.ok(half.length === 1 && half[0].record.status === "leave" && half[0].record.leaveType === "unpaid", "a half day is half a day of unpaid leave");
+  const present = rows.filter((r) => r.record.status === "present");
+  assert.equal(present.length, 18);
+  const ot = present.filter((r) => r.record.overtimeMinutes);
+  assert.deepEqual(ot.map((r) => [r.record.hours, r.record.overtimeMinutes, r.overtimeApproved]), [["14", 360, true], ["14", 360, true]], "12 h of monthly overtime on the last 2 present days, approved");
+  assert.ok(present.slice(0, 16).every((r) => r.record.hours === "8" && !r.overtimeApproved));
+}
+{
+  const { rows } = sumSheet([20, 18, "", "", "", 2, 8, 60, 1, "", ""]);
+  assert.ok(rows[0].notes.some((n) => n.includes("Total Working Days is 20")) && rows.every((r) => r.errors.length === 0), "a count mismatch is a note, never a guess");
+  assert.ok(sumSheet(["", 18, "", "", "", "", "", 60, "", 3, ""]).rows[0].errors.some((e) => e.reason.includes("needs Hours per Day")), "overtime needs hours per day");
+  assert.ok(sumSheet(["", 18, "", "", "", "", 8, 60, "", "abc", ""]).rows[0].errors.some((e) => e.field === "OT hours"));
+  assert.ok(sumSheet(["", 18, "", "", "", "", 8, 60, "", 2, "maybe"]).rows[0].errors.some((e) => e.field === "OT approved"));
+  const older = sumSheet(["", 5, "", "", "", "", 7.5, 60, "", "", ""], "Total Hours").rows;
+  assert.ok(older.every((r) => r.record.hours === "7.5"), "the older Total Hours heading still means hours per day");
+  const small = sumSheet(["", 18, "", "", "", "", 8, 60, "", "8:15", ""]).rows.filter((r) => r.record.overtimeMinutes);
+  assert.deepEqual(small.map((r) => r.record.overtimeMinutes), [248, 247], "8 h 15 is split evenly over 2 days, never a tiny leftover the minimum would drop");
+}
 
 // ── "Y" approves the minutes the server counted, only for saved rows and only where overtime is counted per day ──
 const unit = (o) => ({ employeeId: 1, date: "2026-01-05", overtimeUnits: [{ unit: "day", key: "2026-01-05", minutes: 60, status: "pending", approvedMinutes: 0, ...o }] });

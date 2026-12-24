@@ -50,6 +50,41 @@ check("bulk import reads phone cells as text", bulk.includes('row.phone = String
 check("bulk template samples carry the country code", !/phone: "\d/.test(bulk));
 check("public form checks email / phone answers", pub.includes("isContactField") && pub.includes("phoneError(v)"));
 
+// ── Edit Organization (2026-12-24): jurisdiction locked, only changed profile fields sent ──
+const ope = await import(pathToFileURL(resolve(SRC, "utils/orgProfileEdit.js")).href);
+const orgRec = {
+  name: "Acme Ltd", company_type: "Private", industry: "IT", address: "1 Road", city: "Pune",
+  email: "old-style@legacy", phone: "call office", country: "India", currency: "INR", state: "Maharashtra",
+  tax_identifiers: { PAN: "ABCDE1234F" },
+};
+const orgForm = ope.orgProfileForm(orgRec);
+check("org edit form has no country / currency / state", !("country" in orgForm) && !("currency" in orgForm) && !("state" in orgForm));
+check("org edit: nothing changed -> no changes", Object.keys(ope.orgProfileChanges(orgRec, orgForm, [{ key: "PAN" }])).length === 0);
+const orgChanged = ope.orgProfileChanges(orgRec, { ...orgForm, name: " Acme Pvt Ltd ", city: "Pune ", email: "",
+  country: "France", currency: "EUR", state: "Goa", taxIds: { PAN: "ABCDE1234G" } }, [{ key: "PAN" }]);
+check("org edit: only changed fields, trimmed", orgChanged.name === "Acme Pvt Ltd" && !("city" in orgChanged));
+check("org edit: cleared email is sent as null", orgChanged.email === null);
+check("org edit: changes never carry country / currency / state",
+  !("country" in orgChanged) && !("currency" in orgChanged) && !("state" in orgChanged));
+check("org edit: changed tax ID only", orgChanged.taxIdentifiers && orgChanged.taxIdentifiers.PAN === "ABCDE1234G");
+check("org edit: name required", ope.orgProfileErrors({ ...orgForm, name: "  " }, orgRec).name);
+check("org edit: name max length", ope.orgProfileErrors({ ...orgForm, name: "x".repeat(201) }, orgRec).name);
+check("org edit: unchanged legacy email / phone not re-checked", Object.keys(ope.orgProfileErrors(orgForm, orgRec)).length === 0);
+check("org edit: new bad email / phone flagged", (() => {
+  const e = ope.orgProfileErrors({ ...orgForm, email: "a@b", phone: "call me now" }, orgRec);
+  return e.email === cv.EMAIL_INVALID && e.phone === cv.PHONE_BAD_CHARACTERS;
+})());
+check("org edit: server list errors read", ope.orgSaveErrorMessage({ response: { data: { detail: [{ msg: "bad email" }] } } }) === "bad email");
+const orgPage = read("modules/organization-admin/OrganizationPage.jsx");
+const orgSvc = read("service/orgAdminService.js");
+check("org page shows the locked jurisdiction section", orgPage.includes("locked-section") && orgPage.includes("Organization jurisdiction is permanently fixed"));
+check("org page has no currency dropdown or editable country", !orgPage.includes("getCurrencySelectOptions") && !orgPage.includes("editForm.country"));
+check("org page disables Save with no changes", orgPage.includes("disabled={saving || !editDirty"));
+check("org page asks before discarding typed changes", orgPage.includes('window.confirm("Discard your changes?")'));
+check("org page keeps a failed save in the modal", orgPage.includes("setSaveError(orgSaveErrorMessage(err))"));
+check("org service never sends country / currency / state",
+  !/country:|currency:|state:/.test(orgSvc.slice(orgSvc.indexOf("ORG_PROFILE_API_KEYS"), orgSvc.indexOf("export const uploadOrganizationLogo"))));
+
 if (failures.length) {
   console.error(`contact-validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

@@ -108,7 +108,7 @@ from app.modules.payroll.schemas import (
     GermanyElstamChangeListBatchResponse, GermanyElstamImportRequest, GermanyElstamImportAttemptResponse,
     GermanyElsterCertificateConfigSet, GermanyElsterTransmissionCreate,
     GermanyElsterCertificateConfigResponse, GermanyElsterTransmissionResponse,
-    AttendanceRecordCreate, BulkAttendanceRequest, AttendancePreviewRequest, AttendanceConflictRequest, OvertimeDecisionRequest, AttendanceRecordResponse,
+    AttendanceRecordCreate, BulkAttendanceRequest, AttendancePreviewRequest, AttendanceConflictRequest, OvertimeDecisionRequest, ShortDayDecisionRequest, AttendanceRecordResponse,
     AttendancePageResponse, EmployeeAttendanceSummaryPageResponse,
     AttendanceSummaryResponse, BulkAttendanceResponse,
     LeaveAllocationCreate, BulkLeaveRequest, LeaveAllocationResponse,
@@ -131,7 +131,8 @@ from app.modules.payroll.schemas import (
     HongKongBir56aGenerateRequest, HongKongIr56bGenerateRequest,
     HongKongIr56NotificationGenerateRequest, HongKongEmpfRemittanceGenerateRequest,
     HongKongMpfContributionRecordGenerateRequest, HongKongTerminationStatementGenerateRequest,
-    AUSuperstreamGenerateRequest, AUPayrollTaxReturnGenerateRequest,
+    AUSuperstreamGenerateRequest, AUPayrollTaxReturnGenerateRequest, AUBasGenerateRequest,
+    AUFinancialYearGenerateRequest, AUEmployeeReportGenerateRequest,
     NewHireReportCreate, NewHireReportMarkFiledRequest, NewHireReportResponse,
     SalaryTdsDeclarationCreate, SalaryTdsDeclarationResponse,
     PRWithholdingCertificateCreate, PRWithholdingCertificateResponse,
@@ -3177,6 +3178,39 @@ def decide_overtime(
         [d.model_dump(mode="json") for d in data.decisions], data.note)
 
 
+@payroll_router.get(
+    "/attendance/short-days",
+    summary="Days worked below the category minimum hours in a date range, with the choice made for each (read-only)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def list_short_days(
+    startDate: date = Query(...),
+    endDate: date = Query(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if endDate < startDate:
+        raise BadRequestException("endDate must not be before startDate")
+    from app.modules.payroll import short_days
+    return short_days.list_short_days(db, current_user.organization_id, startDate, endDate)
+
+
+@payroll_router.post(
+    "/attendance/short-days/decisions",
+    summary="Choose full day, half day or unpaid leave for short days (bulk)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def decide_short_days(
+    data: ShortDayDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import short_days
+    return short_days.decide_short_days(
+        db, current_user.organization_id, getattr(current_user, "id", None),
+        [d.model_dump(mode="json") for d in data.decisions], data.reason)
+
+
 @payroll_router.post(
     "/attendance/readiness", response_model=AttendanceReadinessResponse,
     summary="Per-employee attendance coverage for a pay period (read-only pre-run check)",
@@ -4523,9 +4557,136 @@ def reverse_statutory_record(
 
 # ── Australia: SuperStream contribution message + state payroll-tax ────
 # return generation (ZP-TAX-AU-2026-27-001 §12/§15-18, Phase 9, 2026-09-17).
-# STP itself has no dedicated endpoint — it uses the fully generic
-# POST /generated-reports above unchanged, same as CA/India/UK's own
-# generic-engine report types.
+# STP Pay Event (Australia reports P1, 2026-12-24): its own generator for the
+# year-to-date figures and qualifying earnings the generic engine can't reach;
+# POST /generated-reports still works for an STP template.
+
+@payroll_router.post(
+    "/au/reports/stp", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia STP Pay Event for one finalized payroll run - payees with year-to-date gross, PAYG, super and qualifying earnings",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_stp_pay_event(
+    data: AUSuperstreamGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_stp_pay_event(
+        db, current_user.organization_id, data.report_template_id, data.payroll_run_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/bas", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia BAS PAYG withholding report (W1 / W2) for a month or quarter, reconciled to STP and the ATO payments recorded",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_bas_payg(
+    data: AUBasGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_bas_payg(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, data.cycle, data.period,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/payday-super", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia Payday Super liability report for a month or quarter - each payday's super, its deadline and the fund's reply",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_payday_super(
+    data: AUBasGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_payday_super(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, data.cycle, data.period,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/sg-exceptions", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia SG charge exceptions report for a month or quarter - super paid late, short, rejected or not received",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_sg_exceptions(
+    data: AUBasGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_sg_exceptions(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, data.cycle, data.period,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/stp-update", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia STP Update Event - every payee's year-to-date figures as at a date, against what was last sent",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_stp_update_event(
+    data: AUFinancialYearGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_stp_update_event(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, data.as_at,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/stp-finalisation", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia STP Finalisation for a financial year - final year-to-date figures and the declaration",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_stp_finalisation(
+    data: AUFinancialYearGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_stp_finalisation(
+        db, current_user.organization_id, data.report_template_id, data.financial_year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/income-statement", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia income statement for one employee and financial year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_income_statement(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if not data.financial_year:
+        raise BadRequestException("Choose the financial year, e.g. 2026-27.")
+    return service.generate_au_income_statement(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.financial_year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/au/reports/tfn-declaration", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an Australia TFN declaration record for one employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_au_tfn_declaration(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_au_tfn_declaration(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
 
 @payroll_router.post(
     "/au/reports/superstream", response_model=GeneratedReportResponse, response_model_by_alias=True,
@@ -4639,6 +4800,166 @@ def generate_us_941(
 ):
     return service.generate_us_941(
         db, current_user.organization_id, data.report_template_id, data.year, data.quarter,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/941-schedule-b", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate Schedule B (Form 941): each payday's federal tax liability and deposit for one quarter",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_941_schedule_b(
+    data: USForm941GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_941_schedule_b(
+        db, current_user.organization_id, data.report_template_id, data.year, data.quarter,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/944-943-check", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Forms 944 / 943 applicability test for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_944_943_check(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_944_943_check(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/state-withholding-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the quarterly state income tax withholding return for one calendar quarter",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_state_wh_return(
+    data: USForm941GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_state_wh_return(
+        db, current_user.organization_id, data.report_template_id, data.year, data.quarter,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/state-withholding-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the annual state withholding reconciliation (Pennsylvania REV-1667) for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_state_wh_annual(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_state_wh_annual(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/local-eit-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Pennsylvania Act 32 quarterly local earned income tax / local services tax return",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_local_eit_return(
+    data: USForm941GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_local_eit_return(
+        db, current_user.organization_id, data.report_template_id, data.year, data.quarter,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/local-eit-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Pennsylvania Act 32 annual local earned income tax reconciliation",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_local_eit_annual(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_local_eit_annual(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/w3", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate Form W-3 (transmittal of the W-2s) for one calendar year, reconciled to the four Forms 941",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_w3(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_w3(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/w3c", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate Form W-3c (totals of the W-2c corrections) for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_w3c(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_w3c(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/w2c", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate Form W-2c for one employee: the boxes changed since the W-2 on file",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_w2c(
+    data: USW2GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_w2c(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/w4-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the W-4 record for one employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_w4_record(
+    data: USW2GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_w4_record(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
         actor_id=current_user.id,
     )
 

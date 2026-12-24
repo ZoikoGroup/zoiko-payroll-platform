@@ -310,7 +310,7 @@ def test_professional_org_cannot_change_its_currency_after_creation(client, pro_
 
 def test_country_cannot_be_changed_after_creation_but_resending_it_is_fine(client, pro_headers):
     r = client.put("/api/organizations/me", headers=pro_headers, json={"country": "France"})
-    assert r.status_code == 400 and "cannot be changed" in r.text, r.text
+    assert r.status_code == 400 and "permanently fixed" in r.text, r.text
     _db.refresh(_pro_org)
     assert _pro_org.country == "India"
     # the edit form posts the whole record: the unchanged country / currency and another field go through
@@ -319,6 +319,60 @@ def test_country_cannot_be_changed_after_creation_but_resending_it_is_fine(clien
     assert r.status_code == 200, r.text
     _db.refresh(_pro_org)
     assert _pro_org.country == "India" and _pro_org.city == "Pune"
+
+
+def test_jurisdiction_fields_are_protected_from_the_org_admin_profile_edit(client, pro_headers):
+    """Edit Organization (2026-12-24): an Org Admin can neither fill an empty country nor change the state (the German
+    church-tax default reads it); a Super Admin can, once for the country. A request mixing a protected change with an
+    ordinary one saves nothing."""
+    login = mfa_login(client, json={"email": "entitlement-super-admin@example.com", "password": "strong-password"})
+    assert login.status_code == 200, login.text
+    sa = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    _db.refresh(_pro_org)
+    keep_country, keep_state, keep_name = _pro_org.country, _pro_org.state, _pro_org.organization_name
+    try:
+        _pro_org.country, _pro_org.state = None, "Maharashtra"
+        _db.commit()
+        r = client.put("/api/organizations/me", headers=pro_headers, json={"country": "France"})
+        assert r.status_code == 400 and "isn't set" in r.text, r.text
+        r = client.put("/api/organizations/me", headers=pro_headers, json={"state": "Karnataka"})
+        assert r.status_code == 400 and "used by payroll" in r.text, r.text
+        r = client.put("/api/organizations/me", headers=pro_headers, json={"state": "maharashtra ", "city": "Pune"})
+        assert r.status_code == 200, r.text                           # resending the same state is fine
+        r = client.put("/api/organizations/me", headers=pro_headers, json={"organization_name": "Hacked Co", "state": "Goa"})
+        assert r.status_code == 400
+        _db.refresh(_pro_org)
+        assert (_pro_org.organization_name, _pro_org.state, _pro_org.country) == (keep_name, "Maharashtra", None), "nothing saved"
+        r = client.put(f"/api/organizations/{_pro_org.id}", headers=sa, json={"country": "India", "state": "Karnataka"})
+        assert r.status_code == 200, r.text
+        _db.refresh(_pro_org)
+        assert (_pro_org.country, _pro_org.state) == ("India", "Karnataka")
+        r = client.put(f"/api/organizations/{_pro_org.id}", headers=sa, json={"country": "France"})
+        assert r.status_code == 400 and "permanently fixed" in r.text, "a set country is fixed for the Super Admin too"
+    finally:
+        _db.refresh(_pro_org)
+        _pro_org.country, _pro_org.state, _pro_org.organization_name = keep_country, keep_state, keep_name
+        _db.commit()
+
+
+def test_profile_fields_are_trimmed_and_checked(client, pro_headers):
+    _db.refresh(_pro_org)
+    keep = (_pro_org.organization_name, _pro_org.address, _pro_org.city, _pro_org.email, _pro_org.phone, _pro_org.industry)
+    try:
+        r = client.put("/api/organizations/me", headers=pro_headers, json={
+            "organization_name": "  Entitlement Pro Renamed  ", "address": " 1 MG Road ", "city": "Pune",
+            "email": "payroll@example.com", "phone": "+91 98765-43210", "industry": ""})
+        assert r.status_code == 200, r.text
+        _db.refresh(_pro_org)
+        assert (_pro_org.organization_name, _pro_org.address, _pro_org.email, _pro_org.phone, _pro_org.industry) == (
+            "Entitlement Pro Renamed", "1 MG Road", "payroll@example.com", "+91 98765-43210", None)
+        assert client.put("/api/organizations/me", headers=pro_headers, json={"organization_name": "   "}).status_code == 400
+        assert client.put("/api/organizations/me", headers=pro_headers, json={"phone": "call me"}).status_code == 400
+        assert client.put("/api/organizations/me", headers=pro_headers, json={"email": "not-an-email"}).status_code == 422
+    finally:
+        _db.refresh(_pro_org)
+        (_pro_org.organization_name, _pro_org.address, _pro_org.city, _pro_org.email, _pro_org.phone, _pro_org.industry) = keep
+        _db.commit()
 
 
 def test_organization_logo_accepts_png_and_serves_it_as_png(client, core_headers):

@@ -61,6 +61,26 @@ const EMPTY_FORM = {
   td1xEstimatedAnnualExpenses: "",
 };
 
+// Why a date of birth matters for an employee of this country (2026-12-24). Countries not listed: age changes no deduction.
+const DOB_NEEDED_FOR = {
+  IN: "the senior citizen tax slabs (old regime)",
+  UK: "the National Insurance category and the age-based minimum wage",
+  CA: "the CPP age rules (18 and 70)",
+  PL: "the under-26 income tax relief",
+  MY: "the age-based EPF and SOCSO classes",
+  TT: "the age-based NIS and income tax exemptions",
+  BE: "the age-based minimum wage check",
+  SG: "the CPF age band",
+  HK: "MPF coverage (ages 18 to 64)",
+  ZA: "the age tax rebates (65 and 75)",
+  SE: "the age-based tax and employer contributions",
+  CH: "the BVG pension and AHV age rules",
+  NZ: "KiwiSaver employer contributions",
+  JP: "long-term care insurance (age 40 to 64)",
+  NL: "the AOW-age tax and premium rules",
+  IE: "the age-based minimum wage",
+};
+
 function Field({ label, children, error }) {
   return (
     <label className="block">
@@ -283,8 +303,12 @@ export default function EmployeeForm({ employee, onSaved, onCancel, currencyInfo
               onChange={(e) => update("phone", e.target.value)}
             />
           </Field>
-          <Field label="Date of birth (optional)">
-            <input type="date" className={inputClass} value={form.dateOfBirth} onChange={(e) => update("dateOfBirth", e.target.value)} />
+          <Field label={DOB_NEEDED_FOR[form.countryCode] ? "Date of birth (recommended)" : "Date of birth (optional)"}>
+            <input type="date" className={inputClass} value={form.dateOfBirth} max={new Date().toISOString().slice(0, 10)}
+              onChange={(e) => update("dateOfBirth", e.target.value)} />
+            {DOB_NEEDED_FOR[form.countryCode] && (
+              <span className="mt-1.5 block text-[11px] text-foreground-muted">Needed for {DOB_NEEDED_FOR[form.countryCode]}.</span>
+            )}
           </Field>
         </div>
       </div>

@@ -316,6 +316,9 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "w4_dependents_credit_annual", label: "W-4 Step 3: dependents credit (annual $)", type: "number", min: 0 },
     { key: "w4_other_income_annual", label: "W-4 Step 4(a): other income (annual $)", type: "number", min: 0 },
     { key: "w4_extra_withholding_per_period", label: "W-4 Step 4(c): extra withholding (per pay period $)", type: "number", min: 0 },
+    // US reports P1 (2026-12-24): optional, read only by the reports (W-4 record, W-2 box 13).
+    { key: "w4_signed_date", label: "W-4 signed on", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "W-4 signed date must be in YYYY-MM-DD format." },
+    { key: "retirement_plan_participant", label: "Takes part in an employer retirement plan (W-2 box 13)", type: "select", choices: ["true", "false", "True", "False"] },
     // Connecticut CT-W4 Withholding Code — only meaningful for CT employees.
     // showWhen: previously shown unconditionally for every US employee
     // regardless of work state (found 2026-09-15 onboarding-guidance
@@ -383,6 +386,8 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "help_stsl_debt", label: "HELP/STSL debt", type: "select", choices: ["true", "false"] },
     { key: "super_fund_usi", label: "Super fund USI", type: "text", upper: true, pattern: /^[A-Z0-9]{8,14}$/, error: "Super fund USI looks incorrect." },
     { key: "super_member_number", label: "Super member number", type: "text", pattern: /^[A-Za-z0-9]{1,20}$/, error: "Member number looks incorrect." },
+    { key: "super_fund_name", label: "Super fund name", type: "text", pattern: /^[^<>{}\r\n]{2,100}$/, error: "Super fund name must be 2 to 100 characters." },
+    { key: "tfn_declaration_signed", label: "TFN declaration signed on", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "TFN declaration date must be in YYYY-MM-DD format." },
     { key: "bsb_code", label: "BSB code", type: "text", placeholder: "6 digits", required: true, strip: "- ", pattern: /^\d{6}$/, error: "BSB code must be 6 digits (e.g. 123456 or 123-456)." },
   ],
   CA: [

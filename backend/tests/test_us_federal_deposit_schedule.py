@@ -99,3 +99,77 @@ def test_form_w2_w3_deadline_adjusted_for_weekend(db, organization):
     result = service.calculate_us_federal_deposit_schedule(db, organization.id, Decimal("10000"), date(2026, 6, 1))
     # 2027-01-31 is a Sunday -> pushed to Monday 2027-02-01.
     assert result["form_w2_w3_deadline"] == date(2027, 2, 1)
+
+
+# ── US reports P1 (2026-12-24): calendar, settings and deposit records used by the US returns ──
+
+def test_us_reports_due_dates_move_past_weekends_and_federal_holidays():
+    from app.modules.payroll import us_reports as u
+
+    assert u.quarter_range(2026, 3) == (date(2026, 7, 1), date(2026, 9, 30))
+    assert u.quarter_range(2026, 4) == (date(2026, 10, 1), date(2026, 12, 31))
+    # 941 Q3: 31 Oct 2026 is a Saturday -> Monday 2 Nov (the specimen's due date); Q4 -> 1 Feb 2027.
+    assert u.form_941_due_date(2026, 3) == date(2026, 11, 2)
+    assert u.form_941_due_date(2026, 4) == date(2027, 2, 1)
+    assert u.annual_due_date(2026) == date(2027, 2, 1)
+    holidays = u.federal_holidays(2026)
+    assert {date(2026, 7, 3), date(2026, 11, 26), date(2026, 12, 25), date(2026, 6, 19), date(2026, 9, 7)} <= holidays
+    # Semiweekly: Friday paydays -> following Wednesday (specimen Schedule B), Monday payday -> Friday.
+    assert u.semiweekly_deposit_due(date(2026, 7, 10)) == date(2026, 7, 15)
+    assert u.semiweekly_deposit_due(date(2026, 11, 27)) == date(2026, 12, 2)
+    assert u.semiweekly_deposit_due(date(2026, 7, 13)) == date(2026, 7, 17)
+    # Wednesday 1 Jul payday: Friday 3 Jul is the observed holiday, so three business days end Wednesday 8 Jul.
+    assert u.semiweekly_deposit_due(date(2026, 7, 1)) == date(2026, 7, 8)
+    assert u.monthly_deposit_due(date(2026, 8, 21)) == date(2026, 9, 15)
+    assert u.ssn_masked("123-45-4417") == "XXX-XX-4417" and u.ssn_masked("") == "Not recorded"
+
+
+def test_us_reports_employer_settings_and_ein_refusal():
+    from app.modules.payroll import us_reports as u
+
+    ids = {"ein": "234567890", "state_tax_id": "12345678", "other_state_wh_accounts": "NY=111; nj = 222;",
+           "deposit_schedule": "semiweekly", "agricultural_employer": "YES", "signatory_name": "Karen Doyle",
+           "signatory_title": "Payroll Manager", "form_944_notice_date": "2026-01-15"}
+    assert u.ein_value(ids) == "23-4567890"
+    assert u.state_withholding_accounts(ids, "pa") == {"PA": "12345678", "NY": "111", "NJ": "222"}
+    settings = u.employer_settings(ids)
+    assert settings["depositSchedule"] == "SEMIWEEKLY" and settings["agriculturalEmployer"] is True
+    assert settings["form944NoticeDate"] == "2026-01-15"
+    assert u.signatory_line(settings) == "Karen Doyle, Payroll Manager"
+    with pytest.raises(BadRequestException, match="EIN"):
+        u.require_ein("Form 941", {})
+
+
+def test_us_deposit_and_local_payment_records(db, organization):
+    from app.modules.payroll import statutory_records as sr
+    from app.modules.payroll import us_reports as u
+
+    out = sr.record(db, organization.id, record_type="US_FEDERAL_DEPOSIT", period_key="2026-q3",
+                    data={"form": "941", "amount": "4662.96", "paidDate": "2026-07-15", "liabilityDate": "2026-07-10",
+                          "reference": "EFT-1"})
+    assert out["active"][0]["periodKey"] == "2026-Q3"
+    sr.record(db, organization.id, record_type="US_FEDERAL_DEPOSIT", period_key="2026-Q3",
+              data={"form": "940", "amount": "210", "paidDate": "2026-10-20"})
+    rows = sr.active_records(db, organization.id, "US_FEDERAL_DEPOSIT", "2026-Q3")
+    assert u.deposits_total(u.federal_deposits(rows, "941")) == 4662.96
+    assert u.deposits_total(u.federal_deposits(rows, "940")) == 210.0
+
+    sr.record(db, organization.id, record_type="US_STATE_WH_DEPOSIT", period_key="2026-07",
+              data={"state": "pa", "amount": "1054.20", "paidDate": "2026-08-14"})
+    sr.record(db, organization.id, record_type="US_LOCAL_TAX_PAYMENT", period_key="2026-Q3",
+              data={"psdCode": "461301", "taxType": "both", "amount": "1090.14", "paidDate": "2026-10-29"})
+    assert sr.active_records(db, organization.id, "US_STATE_WH_DEPOSIT", "2026-07")[0].data["state"] == "PA"
+    assert "usStates" in out["options"] and out["options"]["usStates"]["PA"] == "Pennsylvania"
+
+    with pytest.raises(BadRequestException, match="2026-Q3"):
+        sr.record(db, organization.id, record_type="US_FEDERAL_DEPOSIT", period_key="2026-07",
+                  data={"amount": "1", "paidDate": "2026-07-15"})
+    with pytest.raises(BadRequestException, match="state"):
+        sr.record(db, organization.id, record_type="US_STATE_WH_DEPOSIT", period_key="2026-07",
+                  data={"state": "ZZ", "amount": "1", "paidDate": "2026-08-14"})
+    with pytest.raises(BadRequestException, match="PSD"):
+        sr.record(db, organization.id, record_type="US_LOCAL_TAX_PAYMENT", period_key="2026-Q3",
+                  data={"psdCode": "12", "amount": "1", "paidDate": "2026-10-29"})
+    with pytest.raises(BadRequestException, match="future"):
+        sr.record(db, organization.id, record_type="US_FEDERAL_DEPOSIT", period_key="2026-Q4",
+                  data={"amount": "1", "paidDate": "2099-01-01"})

@@ -301,3 +301,24 @@ def test_uae_a_monthly_basic_typed_as_annual_is_flagged_and_the_engine_agrees(db
 
 def ae_ready_org_id(org):
     return org.id
+
+
+# ── date of birth (2026-12-24) ───────────────────────────────────────────
+
+def test_missing_date_of_birth_is_a_warning_that_never_blocks_and_clears_once_entered(db, organization):
+    from app.modules.payroll import readiness as r
+
+    emp = _emp(db, organization.id, "PL", "PL-DOB-1")
+    out = _ready(db, organization.id, "PL")
+    found = [f for f in out["employees"] if f["key"] == "pl.employee.date_of_birth" and f["employeeId"] == emp.id]
+    assert found and found[0]["severity"] == "warning" and "under-26" in found[0]["reason"]
+    assert found[0]["fix"]["field"] == "date_of_birth"
+    assert not any(f["key"].endswith(".date_of_birth") and f.get("severity") != "warning" for f in out["employees"])
+
+    emp.date_of_birth = date(1990, 5, 20)
+    db.commit()
+    out = _ready(db, organization.id, "PL")
+    assert not [f for f in out["employees"] if f["key"] == "pl.employee.date_of_birth"]
+    # owner decisions: no warnings for these countries
+    for cc in ("NL", "IE", "NZ", "CH", "SA"):
+        assert not [q for q in r.requirements_for(cc, "employee") if q.key == f"{cc.lower()}.employee.date_of_birth"]

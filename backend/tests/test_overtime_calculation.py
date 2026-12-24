@@ -213,3 +213,30 @@ def test_override_on_a_premium_rest_day_limits_the_whole_day():
     assert _ot_minutes(units(_rec(sunday, 5))) == 300
     assert _ot_minutes(units(_override(_rec(sunday, 5), 120))) == 120
     assert units(_override(_rec(sunday, 5), 0)) == []
+
+
+def test_threshold_can_be_the_categorys_expected_hours():
+    """Attendance phase 2: "category_hours" makes a 6 h day on a 4 h category 2 h of overtime; the default stays the standard day."""
+    from app.modules.payroll import overtime as O
+    recs = [_rec(date(2026, 1, 5), 6)]
+    std = O.resolve_rule("IN", {}, _inr(), 480, 5, currency="INR")
+    assert O.overtime_units(recs, std, 0, date(2026, 1, 1), date(2026, 1, 31)) == []
+    cat = O.resolve_rule("IN", {}, _inr(), 480, 5, currency="INR", threshold_day_minutes=240, threshold_label="Part Time expected hours")
+    assert cat["thresholdLabel"] == "Part Time expected hours" and "policy:category expected hours" in cat["source"]
+    assert _ot_minutes(O.overtime_units(recs, cat, 0, date(2026, 1, 1), date(2026, 1, 31))) == 120
+
+
+def test_weekly_overtime_counts_above_the_week_without_double_counting():
+    from app.modules.payroll import overtime as O
+    rule = O.resolve_rule("IN", {}, _inr(), 480, 5, currency="INR", weekly_threshold_minutes=40 * 60)
+    assert rule["basis"] == "both"
+    recs = _week(date(2026, 1, 5), [10, 8, 8, 8, 8, 4])      # 2 h daily excess; 46 h week -> 6 h above 40, 2 already counted
+    assert _ot_minutes(O.overtime_units(recs, rule, 0, date(2026, 1, 1), date(2026, 1, 11))) == 6 * 60
+
+
+def test_a_country_packs_own_thresholds_ignore_the_policy_choice():
+    from app.modules.payroll import overtime as O
+    pack = {"ot_daily_threshold_hours": "8", "ot_tier1_multiplier": "1.25"}
+    rule = O.resolve_rule("XX", pack, _policy(), 480, 5, threshold_day_minutes=240, weekly_threshold_minutes=1200)
+    assert rule["thresholdLabel"] == "the country's overtime hours"
+    assert _ot_minutes(O.overtime_units([_rec(date(2026, 1, 5), 6)], rule, 0, date(2026, 1, 1), date(2026, 1, 31))) == 0

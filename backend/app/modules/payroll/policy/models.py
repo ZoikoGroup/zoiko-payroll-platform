@@ -22,7 +22,7 @@ explicitly switched onto a non-default policy.
 import enum
 from sqlalchemy import (
     Column, Integer, String, Date, DateTime, Boolean,
-    ForeignKey, Text, UniqueConstraint, Index, JSON, Numeric, true,
+    ForeignKey, Text, UniqueConstraint, Index, JSON, Numeric, true, false,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -128,6 +128,10 @@ class PayrollPolicy(Base):
     # unchanged): EPF = 12% of Basic up to the statutory ₹15,000 ceiling.
     # True: EPF = 12% of the full Basic, employee and employer share alike.
     pf_on_full_basic = Column(Boolean, default=False, server_default="false", nullable=False)
+    # Short days review (attendance phase 3, migration b5e2d7a9c4f1). False (default): a short day
+    # nobody has decided is paid as a full day and only warned about. True: Approve waits until
+    # every short day in the run has a choice.
+    short_day_choice_required = Column(Boolean, default=False, server_default="false", nullable=False)
 
     # Enterprise onboarding status — see app/modules/payroll/enterprise/.
     # Independent of `calculation_mode`: calculation_mode only flips to
@@ -275,6 +279,12 @@ class PolicyOvertimeRule(Base):
     # True (default) = overtime counts for the country's income tax only (TDS / PAYE / federal + state ...), never for statutory
     # contributions (PF, ESI, PT, NI, Social Security, CPP ...); False = overtime is paid untaxed. engine/resolver.calculate_payroll.
     overtime_income_tax = Column(Boolean, nullable=False, default=True, server_default=true())
+    # Where overtime starts when the country's pack sets no thresholds (migration a3d8f1c6e9b4, 2026-12-24):
+    # "standard_day" (default) = the policy's standard working day for everyone; "category_hours" = each employee's
+    # category expected hours (Part Time 4h -> overtime after 4h). weekly_overtime_enabled also counts hours above the
+    # category's weekly hours, minus what was already counted per day.
+    threshold_source = Column(String(20), nullable=False, default="standard_day", server_default="standard_day")
+    weekly_overtime_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
 
     # Multiplier-era columns (migration b9e5c1a7d3f4), NO LONGER READ OR WRITTEN since
     # e4b7c2d9f1a6: kept so the change is additive; past payslips carry their own frozen facts.
@@ -306,6 +316,25 @@ class PolicyIntegration(Base):
     __table_args__ = (
         UniqueConstraint("policy_id", "category", "provider_key", name="uq_policy_integration"),
     )
+
+# ── Short days review (attendance phase 3) ────────────────────────────────
+
+class PayrollShortDayDecision(Base):
+    """The admin's choice for one short day: a present day with fewer hours worked than the employee's category minimum.
+    choice: "full" (pay the day), "half" (half a day unpaid) or "unpaid" (the whole day unpaid). No row = not decided yet
+    (paid as a full day). A choice counts only while the day is still short: raising the hours clears it."""
+    __tablename__ = "payroll_short_day_decisions"
+    __table_args__ = (UniqueConstraint("organization_id", "employee_id", "work_date", name="uq_payroll_short_day_decision"),)
+
+    id              = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    employee_id     = Column(Integer, ForeignKey("payroll_employees.id"), nullable=False, index=True)
+    work_date       = Column(Date, nullable=False)
+    choice          = Column(String(10), nullable=False)       # "full" | "half" | "unpaid"
+    reason          = Column(String(500), nullable=True)
+    decided_by_id   = Column(Integer, nullable=True)
+    decided_at      = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
 
 # ── Overtime approvals ────────────────────────────────────────────────────
 
