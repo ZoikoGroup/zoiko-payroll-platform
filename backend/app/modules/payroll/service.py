@@ -17332,7 +17332,7 @@ def generate_us_w3(
             state = "Changed since produced – produce a W-2c"
         else:
             state = "Produced"
-        status_rows.append({"employee": employee.name, "ssn": built["values"]["employee_ssn"],
+        status_rows.append({"employeeId": emp_id, "employee": employee.name, "ssn": built["values"]["employee_ssn"],
                             "wages": built["values"]["box1_wages"], "status": state})
     quarters = [_us_941_figures(db, organization_id, year, q, settings)[1] for q in (1, 2, 3, 4)]
     totals, recon, warnings = us_reports.w3_reconciliation(w2s, quarters)

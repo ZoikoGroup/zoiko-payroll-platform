@@ -1323,110 +1323,7 @@ def run():
         seed_uk(db)
         seed_canada(db)
 
-        print("Seeding US W-2 (Wage and Tax Statement, per-employee, calendar year)...")
-        _seed_template(
-            db, template_key="US-W2", name="W-2 - Wage and Tax Statement", report_type="W2",
-            country="US", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information (Box b/c)", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "employer_id", None),
-                    ("employer_address", "Employer Address", "text", "EMPLOYER_PROFILE", "address", None),
-                ]),
-                ("employee_info", "Employee Information (Box a/e/f)", [
-                    ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
-                ]),
-                ("wages", "Wages & Federal Tax (Box 1-2)", [
-                    ("box1_wages", "Box 1 - Wages, Tips, Other Compensation", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                    ("box2_federal_tax", "Box 2 - Federal Income Tax Withheld", "currency", "PAYSLIP_ITEM", "federal_income_tax", "SUM_YTD"),
-                ]),
-                ("ss_medicare", "Social Security & Medicare (Box 3-6)", [
-                    ("box3_ss_wages", "Box 3 - Social Security Wages (wage-base capped)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                    ("box4_ss_tax", "Box 4 - Social Security Tax Withheld", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
-                    ("box5_medicare_wages", "Box 5 - Medicare Wages and Tips", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                    ("box6_medicare_tax", "Box 6 - Medicare Tax Withheld", "currency", "PAYSLIP_ITEM", "medicare", "SUM_YTD"),
-                ]),
-                ("state_local", "State & Local (Box 14-20)", [
-                    ("box14_sdi", "Box 14 - State Disability Insurance", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_YTD"),
-                    ("box14_state_program", "Box 14 - State Payroll Programs (e.g. Paid Leave/TDI)", "currency", "PAYSLIP_ITEM", "state_program_deductions", "SUM_YTD"),
-                    ("box16_state_wages", "Box 16 - State Wages, Tips, etc.", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                    ("box17_state_tax", "Box 17 - State Income Tax", "currency", "PAYSLIP_ITEM", "state_income_tax", "SUM_YTD"),
-                    ("box18_local_wages", "Box 18 - Local Wages, Tips, etc.", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                    ("box19_local_tax", "Box 19 - Local Income Tax", "currency", "PAYSLIP_ITEM", "local_tax", "SUM_YTD"),
-                ]),
-            ],
-        )
-        # These field/component rows are DOCUMENTATION of the template's
-        # real box structure for the Super Admin UI — actual generation
-        # (service.generate_us_w2) computes every box directly from real
-        # PayslipItem rows with bespoke logic these generic SUM_YTD/
-        # source_column mappings cannot express on their own (Box 3's
-        # Social Security wage-base cap, and Box 15-17/18-20 as genuinely
-        # repeatable per-state/per-locality groups when an employee worked
-        # in more than one jurisdiction during the year) — see that
-        # function's own docstring for the full list of disclosed
-        # simplifications (no Box 12/13, no employee address on Box f, no
-        # US pre-tax deduction modeling reducing Box 1/3/5/16/18 below
-        # gross pay).
-
-        print("Seeding US Form 941 (Employer's Quarterly Federal Tax Return, aggregate/quarterly)...")
-        _seed_template(
-            db, template_key="US-941", name="Form 941 - Employer's Quarterly Federal Tax Return", report_type="941",
-            country="US", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information (Line 1 area)", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "employer_id", None),
-                    ("line1_employee_count", "Line 1 - Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — value is bespoke-computed, not mapped
-                ]),
-                ("wages_tax", "Wages & Federal Tax (Line 2-3)", [
-                    ("line2_wages", "Line 2 - Wages, Tips, Other Compensation", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
-                    ("line3_federal_tax_withheld", "Line 3 - Federal Income Tax Withheld", "currency", "PAYSLIP_ITEM", "federal_income_tax", "SUM_RUN"),
-                ]),
-                ("ss_medicare", "Social Security & Medicare (Line 5a/5c)", [
-                    ("line5a_ss_wages", "Line 5a - Taxable Social Security Wages (col. 1)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
-                    ("line5a_ss_tax", "Line 5a - Social Security Tax (col. 2, both shares)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
-                    ("line5c_medicare_wages", "Line 5c - Taxable Medicare Wages (col. 1)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
-                    ("line5c_medicare_tax", "Line 5c - Medicare Tax (col. 2, both shares, incl. Additional)", "currency", "PAYSLIP_ITEM", "medicare", "SUM_RUN"),
-                ]),
-                ("totals", "Totals (Line 6/12)", [
-                    ("line6_total_taxes_before_adjustments", "Line 6 - Total Taxes Before Adjustments", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
-                    ("line12_total_taxes_after_adjustments_and_credits", "Line 12 - Total Taxes After Adjustments and Credits", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
-                ]),
-            ],
-        )
-        # As with W-2, these rows document the template's real box
-        # structure for the Super Admin UI — actual generation
-        # (service.generate_us_941) computes every box with bespoke logic
-        # (Line 5a's wage figure is derived from the tax actually
-        # withheld, not re-summed/re-capped) — see that function's own
-        # docstring for the full list of disclosed simplifications (Lines
-        # 5c/5d combined, no Line 13 deposits total, no adjustments/
-        # credits modeled).
-
-        print("Seeding US Form 940 (Employer's Annual FUTA Tax Return, aggregate/annual)...")
-        _seed_template(
-            db, template_key="US-940", name="Form 940 - Employer's Annual Federal Unemployment (FUTA) Tax Return", report_type="940",
-            country="US", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "employer_id", None),
-                ]),
-                ("futa", "FUTA Wages & Tax", [
-                    ("total_payments", "Total Payments to All Employees", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
-                    ("futa_taxable_wages", "Total Taxable FUTA Wages ($7,000/employee cap)", "currency", "PAYSLIP_ITEM", "employer_futa", "SUM_RUN"),
-                    ("futa_tax_due", "FUTA Tax (before deposits)", "currency", "PAYSLIP_ITEM", "employer_futa", "SUM_RUN"),
-                    ("employee_count", "Number of Employees Paid", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — value is bespoke-computed, not mapped
-                ]),
-            ],
-        )
-        # Same documentation-only reasoning — service.generate_us_940
-        # independently recomputes the real $7,000/employee/year FUTA wage
-        # base cap (not derived from tax, since the effective rate can
-        # vary by state/config) rather than a plain SUM_RUN of these
-        # mapped source_columns. See that function's own docstring.
-
+        seed_united_states(db)
         seed_australia(db)
 
         # Caribbean 7 (2026-09-22, Group D gap-closure) — one PER_EMPLOYEE
@@ -5117,14 +5014,293 @@ SEED_COMING_SOON_COUNTRIES = (seed_belgium, seed_france, seed_italy, seed_japan,
                               seed_poland, seed_saudi_arabia, seed_united_arab_emirates, seed_spain)
 
 
+_US_CALENDAR_SOURCES = {
+    "941": ("IRS", "About Form 941, Employer's Quarterly Federal Tax Return", "Form 941",
+            "https://www.irs.gov/forms-pubs/about-form-941"),
+    "940": ("IRS", "About Form 940, Employer's Annual Federal Unemployment (FUTA) Tax Return", "Form 940",
+            "https://www.irs.gov/forms-pubs/about-form-940"),
+    "W2": ("SSA", "Employer W-2 Filing Instructions & Information", "Form W-2",
+           "https://www.ssa.gov/employer/"),
+    "W3": ("SSA", "Employer W-2 Filing Instructions & Information", "Form W-3",
+           "https://www.ssa.gov/employer/"),
+    "US_STATE_WH_RETURN": ("PA Department of Revenue", "Employer withholding", "PA-W3 / state withholding return",
+                           "https://www.revenue.pa.gov/TaxTypes/EmployerWithholding/"),
+    "US_STATE_WH_ANNUAL": ("PA Department of Revenue", "Employer withholding", "REV-1667",
+                           "https://www.revenue.pa.gov/TaxTypes/EmployerWithholding/"),
+    "US_LOCAL_EIT_RETURN": ("PA DCED", "Act 32 Earned Income Tax Collection", "Act 32 quarterly return",
+                            "https://dced.pa.gov/local-government/act-32/"),
+    "US_LOCAL_EIT_ANNUAL": ("PA DCED", "Act 32 Earned Income Tax Collection", "Act 32 annual reconciliation",
+                            "https://dced.pa.gov/local-government/act-32/"),
+}
+
+
+def us_calendar_rows():
+    """dict rows for FilingCalendarUpsert, United States 2026: Form 941 per quarter (the last day of the month after
+    the quarter), Form 940, W-2 and W-3 (31 January, moved past a weekend or federal holiday), the state withholding
+    return per quarter and the annual reconciliation (Pennsylvania REV-1667), and the Pennsylvania Act 32 local return
+    per quarter and its annual reconciliation (last day of February). Each is pending verification against its
+    official page. Deposit due dates depend on each payday and are shown on Schedule B, not here."""
+    from app.modules.payroll import us_reports
+
+    pending = "Pending verification against the official page. "
+    rows = []
+    for q in (1, 2, 3, 4):
+        label = f"Q{q} 2026"
+        rows.append(dict(country="US", reportingYear="2026", reportType="941", periodKey=f"2026-Q{q}",
+                         periodLabel=f"{label} - Form 941", dueDate=us_reports.form_941_due_date(2026, q),
+                         variation=pending + "The last day of the month after the quarter; moved to the next business "
+                                             "day at a weekend or federal holiday."))
+        rows.append(dict(country="US", reportingYear="2026", reportType="US_STATE_WH_RETURN", periodKey=f"2026-Q{q}",
+                         periodLabel=f"{label} - state withholding return",
+                         dueDate=us_reports.local_quarter_due_date(2026, q),
+                         variation=pending + "Pennsylvania (PA-W3): the last day of the month after the quarter. Each "
+                                             "state sets its own date."))
+        rows.append(dict(country="US", state="PA", reportingYear="2026", reportType="US_LOCAL_EIT_RETURN",
+                         periodKey=f"2026-Q{q}", periodLabel=f"{label} - Act 32 local earned income tax return",
+                         dueDate=us_reports.local_quarter_due_date(2026, q),
+                         variation=pending + "The last day of the month after the quarter."))
+    annual = us_reports.annual_due_date(2026)
+    for report_type, label in (("940", "Form 940 for 2026"), ("W2", "Forms W-2 for 2026 (to employees and the SSA)"),
+                               ("W3", "Form W-3 for 2026")):
+        rows.append(dict(country="US", reportingYear="2026", reportType=report_type, periodKey="ANNUAL",
+                         periodLabel=label, dueDate=annual,
+                         variation=pending + "31 January after the year, moved past a weekend or federal holiday."))
+    rows.append(dict(country="US", reportingYear="2026", reportType="US_STATE_WH_ANNUAL", periodKey="ANNUAL",
+                     periodLabel="2026 annual state withholding reconciliation (PA REV-1667)", dueDate=annual,
+                     variation=pending + "Pennsylvania: 31 January with the W-2s. Each state sets its own date."))
+    rows.append(dict(country="US", state="PA", reportingYear="2026", reportType="US_LOCAL_EIT_ANNUAL",
+                     periodKey="ANNUAL", periodLabel="2026 Act 32 annual local earned income tax reconciliation",
+                     dueDate=us_reports.local_annual_due_date(2026),
+                     variation=pending + "The last day of February after the year."))
+    return rows
+
+
+def seed_us_calendar(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import SourceArtifact
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
+    rows = us_calendar_rows()
+    for row in rows:
+        row = dict(row)
+        country, state = row.pop("country"), row.pop("state", None)
+        agency, title, form_number, url = _US_CALENDAR_SOURCES[row["reportType"]]
+        source = db.query(SourceArtifact).filter(SourceArtifact.title == title,
+                                                 SourceArtifact.form_number == form_number).first()
+        if source is None:
+            source = SourceArtifact(agency=agency, title=title, form_number=form_number, source_url=url)
+            db.add(source)
+            db.commit()
+            db.refresh(source)
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry=country, jurisdictionState=state, **row,
+                                     sourceDocumentId=source.id), actor_id=None)
+    print(f"  seeded {len(rows)} United States due dates (each with its source, pending verification).")
+
+
+def seed_united_states(db):
+    """United States statutory reports, Category A of the 2026 specimen pack (US reports P1-P6, 2026-12-24): Form 941
+    with Schedule B, the Forms 944 / 943 check, Form 940, the state withholding return and annual reconciliation,
+    the Pennsylvania Act 32 local return and reconciliation, W-2, W-3, W-2c, W-3c and the W-4 record (all Draft), and
+    their due dates. Bespoke generators in service.py fill each field by its key; the mapped columns document the
+    source. A released (Published / Active) version missing a field gets the next version in Draft."""
+    emp = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "employer_id", None),
+    ])
+    cur = lambda key, label, col="gross_pay": (key, label, "currency", "PAYSLIP_ITEM", col, "SUM_RUN")  # noqa: E731
+    num = lambda key, label: (key, label, "number", "PAYSLIP_ITEM", "gross_pay", None)  # noqa: E731
+    txt = lambda key, label: (key, label, "text", "EMPLOYER_PROFILE", "name", None)  # noqa: E731
+
+    print("Seeding US W-2 (Wage and Tax Statement, per employee, calendar year)...")
+    _seed_template(
+        db, template_key="US-W2", name="W-2 - Wage and Tax Statement", report_type="W2",
+        country="US", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information (Box b/c)", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "employer_id", None),
+                ("employer_address", "Employer Address", "text", "EMPLOYER_PROFILE", "address", None),
+            ]),
+            ("employee_info", "Employee Information (Box a/e/f)", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                ("employee_address", "Employee Address (Box f)", "text", "PAYROLL_EMPLOYEE", "address_line1", None),
+            ]),
+            ("wages", "Wages & Federal Tax (Box 1-2)", [
+                ("box1_wages", "Box 1 - Wages, Tips, Other Compensation", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                ("box2_federal_tax", "Box 2 - Federal Income Tax Withheld", "currency", "PAYSLIP_ITEM", "federal_income_tax", "SUM_YTD"),
+            ]),
+            ("ss_medicare", "Social Security & Medicare (Box 3-6)", [
+                ("box3_ss_wages", "Box 3 - Social Security Wages (wage-base capped)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                ("box4_ss_tax", "Box 4 - Social Security Tax Withheld", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+                ("box5_medicare_wages", "Box 5 - Medicare Wages and Tips", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                ("box6_medicare_tax", "Box 6 - Medicare Tax Withheld (incl. Additional Medicare)", "currency", "PAYSLIP_ITEM", "medicare", "SUM_YTD"),
+            ]),
+            ("state_local", "State & Local (Box 14-20)", [
+                ("box14_sdi", "Box 14 - State Disability Insurance", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_YTD"),
+                ("box14_state_program", "Box 14 - State Payroll Programs (e.g. Paid Leave/TDI)", "currency", "PAYSLIP_ITEM", "state_program_deductions", "SUM_YTD"),
+                ("box16_state_wages", "Box 16 - State Wages, Tips, etc.", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                ("box17_state_tax", "Box 17 - State Income Tax", "currency", "PAYSLIP_ITEM", "state_income_tax", "SUM_YTD"),
+                ("box18_local_wages", "Box 18 - Local Wages, Tips, etc.", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                ("box19_local_tax", "Box 19 - Local Income Tax", "currency", "PAYSLIP_ITEM", "local_tax", "SUM_YTD"),
+            ]),
+        ],
+    )
+
+    print("Seeding US Form 941 and Schedule B (per calendar quarter)...")
+    _seed_template(
+        db, template_key="US-941", name="Form 941 - Employer's Quarterly Federal Tax Return", report_type="941",
+        country="US", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information (Line 1 area)", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "employer_id", None),
+                num("line1_employee_count", "Line 1 - Number of Employees (pay period including the 12th)"),
+            ]),
+            ("wages_tax", "Wages & Federal Tax (Line 2-3)", [
+                cur("line2_wages", "Line 2 - Wages, Tips, Other Compensation"),
+                cur("line3_federal_tax_withheld", "Line 3 - Federal Income Tax Withheld", "federal_income_tax"),
+            ]),
+            ("ss_medicare", "Social Security & Medicare (Line 5a-5e)", [
+                cur("line5a_ss_wages", "Line 5a - Taxable Social Security Wages (col. 1)"),
+                cur("line5a_ss_tax", "Line 5a - Social Security Tax (col. 2, both shares)", "social_security"),
+                cur("line5c_medicare_wages", "Line 5c - Taxable Medicare Wages (col. 1)"),
+                cur("line5c_medicare_tax", "Line 5c - Medicare Tax (col. 2, both shares)", "medicare"),
+                cur("line5d_addl_medicare_wages", "Line 5d - Wages Subject to Additional Medicare Tax"),
+                cur("line5d_addl_medicare_tax", "Line 5d - Additional Medicare Tax", "medicare"),
+            ]),
+            ("totals", "Totals (Line 6-15)", [
+                cur("line6_total_taxes_before_adjustments", "Line 6 - Total Taxes Before Adjustments", "tds"),
+                cur("line7_fractions_of_cents", "Line 7 - Adjustment for Fractions of Cents", "tds"),
+                cur("line10_total_taxes_after_adjustments", "Line 10 - Total Taxes After Adjustments", "tds"),
+                cur("line12_total_taxes_after_adjustments_and_credits", "Line 12 - Total Taxes After Adjustments and Credits", "tds"),
+                cur("line13_total_deposits", "Line 13 - Total Deposits for the Quarter", "tds"),
+                cur("line14_balance_due", "Line 14 - Balance Due", "tds"),
+                cur("line15_overpayment", "Line 15 - Overpayment", "tds"),
+            ]),
+        ],
+    )
+    _seed_template(
+        db, template_key="US-941-SCHEDULE-B", name="Schedule B (Form 941) - Report of Tax Liability for Semiweekly "
+        "Schedule Depositors", report_type="US_941_SCHEDULE_B", country="US", reporting_year="2026",
+        document_scope="AGGREGATE",
+        components=[emp, ("liabilities", "Tax Liability by Payday", [
+            cur("total_liability", "Total Liability for the Quarter", "tds"),
+            cur("total_deposits", "Deposits Recorded", "tds"),
+        ])],
+    )
+    _seed_template(
+        db, template_key="US-944-943-CHECK", name="Forms 944 / 943 - Annual Return Applicability",
+        report_type="US_944_943_CHECK", country="US", reporting_year="2026", document_scope="AGGREGATE",
+        components=[emp, ("applicability", "Applicability", [
+            txt("form_944_applies", "Form 944 Applies (IRS notice)"),
+            txt("form_943_applies", "Form 943 Applies (agricultural employer)"),
+        ])],
+    )
+
+    print("Seeding US Form 940 (FUTA, per calendar year)...")
+    _seed_template(
+        db, template_key="US-940", name="Form 940 - Employer's Annual Federal Unemployment (FUTA) Tax Return",
+        report_type="940", country="US", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            emp,
+            ("futa", "FUTA Wages & Tax", [
+                cur("total_payments", "Line 3 - Total Payments to All Employees"),
+                cur("payments_over_wage_base", "Line 5 - Payments Over the $7,000 Wage Base"),
+                cur("futa_taxable_wages", "Line 7 - Total Taxable FUTA Wages", "employer_futa"),
+                cur("futa_tax_before_adjustments", "Line 8 - FUTA Tax Before Adjustments", "employer_futa"),
+                cur("line9_all_wages_excluded", "Line 9 - All Wages Excluded from State Unemployment Tax", "employer_futa"),
+                cur("line10_some_wages_excluded", "Line 10 - Some Wages Excluded from State Unemployment Tax", "employer_futa"),
+                cur("credit_reduction", "Line 11 - Credit Reduction (Schedule A)", "employer_futa"),
+                cur("futa_tax_due", "Line 12 - Total FUTA Tax After Adjustments", "employer_futa"),
+                cur("futa_deposits", "Line 13 - FUTA Tax Deposited", "employer_futa"),
+                cur("balance_due", "Line 14 - Balance Due", "employer_futa"),
+                num("employee_count", "Number of Employees Paid"),
+            ]),
+        ],
+    )
+
+    print("Seeding US state withholding return and annual reconciliation...")
+    _state = ("states", "State Withholding", [
+        txt("states", "States"),
+        cur("state_wages", "State Wages"),
+        cur("state_tax_withheld", "State Income Tax Withheld", "state_income_tax"),
+        cur("state_deposits", "State Deposits Recorded", "state_income_tax"),
+    ])
+    _seed_template(
+        db, template_key="US-STATE-WH-RETURN", name="State Income Tax Withholding Return (quarterly)",
+        report_type="US_STATE_WH_RETURN", country="US", reporting_year="2026", document_scope="AGGREGATE",
+        components=[emp, _state],
+    )
+    _seed_template(
+        db, template_key="US-STATE-WH-ANNUAL", name="Annual State Withholding Reconciliation (PA REV-1667)",
+        report_type="US_STATE_WH_ANNUAL", country="US", reporting_year="2026", document_scope="AGGREGATE",
+        components=[emp, _state],
+    )
+
+    print("Seeding US Pennsylvania Act 32 local earned income tax return and reconciliation...")
+    _local = ("psd", "Local Tax by PSD Code", [
+        txt("employer_psd", "Employer PSD Code"),
+        cur("total_withheld", "Local Tax Withheld (EIT + LST)", "local_tax"),
+        cur("payments", "Payments to the Tax Collector", "local_tax"),
+    ])
+    _seed_template(
+        db, template_key="US-PA-LOCAL-EIT-RETURN", name="PA Act 32 Local Earned Income Tax / LST Return (quarterly)",
+        report_type="US_LOCAL_EIT_RETURN", country="US", state="PA", reporting_year="2026",
+        document_scope="AGGREGATE", components=[emp, _local],
+    )
+    _seed_template(
+        db, template_key="US-PA-LOCAL-EIT-ANNUAL", name="PA Act 32 Annual Local Earned Income Tax Reconciliation",
+        report_type="US_LOCAL_EIT_ANNUAL", country="US", state="PA", reporting_year="2026",
+        document_scope="AGGREGATE", components=[emp, _local],
+    )
+
+    print("Seeding US W-3, W-2c, W-3c and the W-4 record...")
+    _seed_template(
+        db, template_key="US-W3", name="W-3 - Transmittal of Wage and Tax Statements", report_type="W3",
+        country="US", reporting_year="2026", document_scope="AGGREGATE",
+        components=[emp, ("totals", "Totals of the W-2s", [
+            num("w2_count", "Box c - Number of Forms W-2"),
+            cur("box1_wages", "Box 1 - Wages, Tips, Other Compensation"),
+            cur("box2_federal_tax", "Box 2 - Federal Income Tax Withheld", "federal_income_tax"),
+            cur("box3_ss_wages", "Box 3 - Social Security Wages"),
+            cur("box4_ss_tax", "Box 4 - Social Security Tax Withheld", "social_security"),
+            cur("box5_medicare_wages", "Box 5 - Medicare Wages and Tips"),
+            cur("box6_medicare_tax", "Box 6 - Medicare Tax Withheld", "medicare"),
+        ])],
+    )
+    _seed_template(
+        db, template_key="US-W2C", name="W-2c - Corrected Wage and Tax Statement", report_type="W2C",
+        country="US", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[emp, ("corrections", "Corrections", [num("corrections", "Boxes Corrected")])],
+    )
+    _seed_template(
+        db, template_key="US-W3C", name="W-3c - Transmittal of Corrected Wage and Tax Statements", report_type="W3C",
+        country="US", reporting_year="2026", document_scope="AGGREGATE",
+        components=[emp, ("totals", "Totals of the W-2c Corrections", [num("w2c_count", "Number of Forms W-2c")])],
+    )
+    _seed_template(
+        db, template_key="US-W4-RECORD", name="W-4 - Employee's Withholding Certificate (record)", report_type="W4",
+        country="US", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[("employee_info", "Employee Information", [
+            ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+            # Filled from the employee's W-4 filing status by the generator (the template picker has no W-4 field).
+            ("filing_status", "Step 1(c) - Filing Status", "text", "PAYROLL_EMPLOYEE", "name", None),
+        ]), ("w4", "Form W-4", [cur("federal_tax_withheld", "Federal Income Tax Withheld This Year", "federal_income_tax")])],
+    )
+
+    seed_us_calendar(db)
+
+
 # One country at a time (scripts/seed_statutory_report_templates.py --country IN), used by the GitHub
 # "Seed report templates" workflow. Only countries with their own seed function are listed; the rest
-# (US, the Caribbean, Germany, Singapore, Ireland, Sweden, ...) seed with ALL.
+# (the Caribbean, Germany, Singapore, Ireland, Sweden, ...) seed with ALL.
 COUNTRY_SEEDERS = {
     "IN": seed_india, "UK": seed_uk, "CA": seed_canada, "HK": seed_hong_kong, "MX": seed_mexico, "NL": seed_netherlands,
     "ZA": seed_south_africa, "BE": seed_belgium, "FR": seed_france, "IT": seed_italy, "JP": seed_japan,
     "MY": seed_malaysia, "NZ": seed_new_zealand, "PL": seed_poland, "SA": seed_saudi_arabia,
     "AE": seed_united_arab_emirates, "ES": seed_spain, "CH": seed_switzerland, "AU": seed_australia,
+    "US": seed_united_states,
 }
 
 

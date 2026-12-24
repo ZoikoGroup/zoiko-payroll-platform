@@ -798,7 +798,8 @@ def local_quarterly_return(entries: list, *, year: int, quarter: int, payment_re
     people = {}
     for e in entries:
         key = (e["employeeId"], e["workPsd"])
-        row = people.setdefault(key, {"employee": e["name"], "ssn": e["ssn"], "residencePsd": e["residencePsd"],
+        row = people.setdefault(key, {"employeeId": e["employeeId"], "employee": e["name"], "ssn": e["ssn"],
+                                      "residencePsd": e["residencePsd"],
                                       "workPsd": e["workPsd"], "wages": 0.0, "eit": 0.0, "lst": 0.0})
         for k in ("wages", "eit", "lst"):
             row[k] += e[k]
@@ -962,7 +963,6 @@ def w2_figures(rows: list, *, tax_pay, fica_pay, ss_wage_base: float, accounts: 
         warnings.append({"level": "INFO", "code": "NO_PAY",
                          "message": "No finalized US pay for this employee in the year; every box is 0."})
     boxes = [
-        ("a", "Employee's SSN", values["employee_ssn"], "text"),
         ("b", "Employer identification number (EIN)", employer.get("ein") or NOT_RECORDED, "text"),
         ("c", "Employer's name and address", ", ".join(x for x in (employer.get("name"), employer.get("address")) if x)
          or NOT_RECORDED, "text"),

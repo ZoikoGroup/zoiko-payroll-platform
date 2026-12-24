@@ -2300,7 +2300,7 @@ def test_uk_ca_form_pdfs_read_the_stored_report_and_print_the_full_ni_number_or_
                      "not the CRA / Revenu Québec / Service Canada filing"):
         assert expected in text, expected
 
-    with pytest.raises(BadRequestException, match="not a UK, Canada or Australia form"):
+    with pytest.raises(BadRequestException, match="not a UK, Canada, Australia or United States form"):
         uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, SimpleNamespace(report_type="FORM_130"))
 
 
@@ -3347,6 +3347,34 @@ def test_us_w4_record_shows_each_step_and_warns_when_missing(db, organization):
     assert rows["Step 3 – Dependents credit (yearly)"] == "2,000.00" and rows["Date signed"] == "2026-01-05"
     assert report.rendered_data["formSections"][1]["rows"][1]["value"] == 800.0
     assert report.rendered_data["validation"] == []
+
+
+def test_us_forms_print_as_form_pdfs_with_the_full_ssn_on_the_pdf_only(db, organization):
+    """US reports P6: every US Category A form has a form-style PDF; the SSN stays masked in the report and only the
+    PDF prints the full number."""
+    from app.modules.payroll import uk_ca_form_pdf
+
+    assert {"941", "US_941_SCHEDULE_B", "US_944_943_CHECK", "940", "US_STATE_WH_RETURN", "US_STATE_WH_ANNUAL",
+            "US_LOCAL_EIT_RETURN", "US_LOCAL_EIT_ANNUAL", "W2", "W3", "W2C", "W3C", "W4"} <= set(uk_ca_form_pdf.FORMS)
+    creator = _make_user(db, "creator_uspdf@test.example.com")
+    approver = _make_user(db, "approver_uspdf@test.example.com")
+    _make_company(db, organization.id, country="US", employer_id="12-3456789")
+    employee = _make_us_employee(db, organization.id, code="EUSPDF")
+    _make_us_run_with_payslip(db, organization.id, employee.id, date(2026, 7, 31))
+    w2 = service.generate_us_w2(db, organization.id, _build_us_w2_template(db, creator, approver, key="US-W2-PDF2").id,
+                                employee.id, "2026", actor_id=creator.id)
+    assert w2.rendered_data["formDetails"][1]["value"] == "XXX-XX-6789"
+    assert uk_ca_form_pdf._full_ids(db, organization.id, [employee.id], "ssn") == {employee.id: "123-45-6789"}
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, w2)[:4] == b"%PDF"
+    f941 = service.generate_us_941(db, organization.id, _build_us_941_template(db, creator, approver, key="US-941-PDF").id,
+                                   2026, 3, actor_id=creator.id)
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, f941)[:4] == b"%PDF"
+    assert uk_ca_form_pdf.filename(f941) == "Form-941-2026.pdf"
+    w4 = service.generate_us_w4_record(
+        db, organization.id, _build_us_simple_template(db, creator, approver, "W4", "US-W4-PDF",
+                                                       [("employee_info", "Employee"), ("w4", "W-4")]).id,
+        employee.id, "2026", actor_id=creator.id)
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, w4)[:4] == b"%PDF"
 
 
 # ── UK Bugs 19 / 20 (2026-12-16): FPS / EPS / P45 seeded, PAYE / NIC payment, pension AE, statutory pay, calendar ──

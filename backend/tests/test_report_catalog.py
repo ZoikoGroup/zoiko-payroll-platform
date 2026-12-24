@@ -1,3 +1,4 @@
+from pathlib import Path
 """
 tests/test_report_catalog.py
 ----------------------------
@@ -368,6 +369,35 @@ def test_india_filing_calendar_seed_rows_2026_27():
     assert rows[("FORM_130", "ANNUAL")] == date(2027, 6, 15)
     assert {t["report_type"] for t in _in_catalogue_templates()} == {"FORM_122", "FORM_123", "FORM_124", "FORM_130",
                                                                       "FORM_138"}
+
+
+def test_united_states_seeds_alone_with_its_reports_and_due_dates(db):
+    """US reports P6 (2026-12-24): US has its own seed (GitHub "Seed report templates" button): the 13 Category A
+    report types as Draft templates (the two Pennsylvania local ones scoped to PA) and the 2026 due dates, each with
+    its source; reseeding adds nothing."""
+    from app.modules.payroll.models import ReportTemplate
+    from scripts.seed_statutory_report_templates import COUNTRY_SEEDERS, us_calendar_rows
+
+    rows = {(r["reportType"], r["periodKey"]): r for r in us_calendar_rows()}
+    assert rows[("941", "2026-Q3")]["dueDate"] == date(2026, 11, 2)           # 31 Oct 2026 is a Saturday
+    assert rows[("941", "2026-Q4")]["dueDate"] == date(2027, 2, 1)
+    assert rows[("W2", "ANNUAL")]["dueDate"] == date(2027, 2, 1)              # 31 Jan 2027 is a Sunday
+    assert rows[("US_LOCAL_EIT_ANNUAL", "ANNUAL")]["dueDate"] == date(2027, 3, 1)
+    assert all("Pending verification" in r["variation"] for r in rows.values())
+
+    COUNTRY_SEEDERS["US"](db)
+    COUNTRY_SEEDERS["US"](db)
+    templates = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "US").all()
+    assert {t.report_type for t in templates} == {
+        "W2", "941", "US_941_SCHEDULE_B", "US_944_943_CHECK", "940", "US_STATE_WH_RETURN", "US_STATE_WH_ANNUAL",
+        "US_LOCAL_EIT_RETURN", "US_LOCAL_EIT_ANNUAL", "W3", "W2C", "W3C", "W4"}
+    assert len(templates) == 13 and {t.status for t in templates} == {"Draft"}
+    assert {t.report_type for t in templates if t.jurisdiction_state == "PA"} == {"US_LOCAL_EIT_RETURN",
+                                                                                  "US_LOCAL_EIT_ANNUAL"}
+    seeded = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country == "US").all()
+    assert len(seeded) == len(rows) and all(r.source_document_id for r in seeded)
+    workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "seed-report-templates.yml").read_text()
+    assert " US," in workflow
 
 
 def test_australia_seeds_alone_with_its_reports_and_due_dates(db):
