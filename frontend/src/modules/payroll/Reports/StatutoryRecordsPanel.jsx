@@ -6,7 +6,7 @@ import {
   useCountryEmployees, useLoadState,
 } from "./reportsUi";
 
-// UK / Canada / Australia statutory records (reports Phase 3; Australia P2). Facts the P45 / P60 / P11D /
+// UK / Canada / Australia / US statutory records (reports Phase 3; Australia P2; US P1). Facts the P45 / P60 / P11D /
 // ROE / T4 Summary need that payroll does not produce, typed in from your own
 // documents. Optional — payroll never waits for them; a report without one
 // says "Not recorded". A wrong entry is reversed, never edited.
@@ -19,6 +19,7 @@ function currentUkTaxYear() {
 
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 const thisYear = () => String(new Date().getFullYear());
+const thisQuarter = () => { const d = new Date(); return `${d.getFullYear()}-Q${Math.floor(d.getMonth() / 3) + 1}`; };
 
 // fields: [key, label, kind] — kind: "money" | "text" | "date" | "select:<optionsKey>" | "hours"
 const TYPES = {
@@ -102,6 +103,33 @@ const TYPES = {
       fields: [["outcome", "Fund's reply", "select:superFundOutcomes"], ["responseDate", "Date of the reply", "date"],
                ["amount", "Amount received", "money"], ["reference", "Fund reference", "text"], ["reason", "Reason (if rejected)", "text"]],
       summary: (d) => `${d.outcome === "REJECTED" ? "Rejected" : "Received"} ${d.responseDate}${d.amount != null ? ` · ${d.amount}` : ""}${d.reason ? ` — ${d.reason}` : ""}`,
+    },
+  ],  // US reports P1 (2026-12-24): deposits and payments the US returns compare with what payroll withheld.
+  US: [
+    {
+      type: "US_FEDERAL_DEPOSIT", label: "Federal tax deposit (EFTPS)", employee: false,
+      period: ["Quarter", thisQuarter, "2026-Q3"],
+      help: "A deposit you made through EFTPS: Form 941 taxes (income tax withheld plus both shares of Social Security and Medicare) or Form 940 FUTA tax. Form 941 line 13, Schedule B and Form 940 line 13 use it.",
+      fields: [["form", "Deposit for", "select:usFederalDepositForms"], ["amount", "Amount deposited", "money"],
+               ["paidDate", "Date deposited", "date"], ["liabilityDate", "Payday it covers (optional)", "date"],
+               ["reference", "EFTPS confirmation number", "text"]],
+      summary: (d) => `Form ${d.form} · ${d.amount} deposited ${d.paidDate}${d.liabilityDate ? ` for payday ${d.liabilityDate}` : ""}${d.reference ? ` · ${d.reference}` : ""}`,
+    },
+    {
+      type: "US_STATE_WH_DEPOSIT", label: "State withholding deposit", employee: false,
+      period: ["Month withheld", thisMonth, "2026-07"],
+      help: "A deposit of state income tax you withheld in a month, made to the state revenue department. The state withholding return and its annual reconciliation use it.",
+      fields: [["state", "State", "select:usStates"], ["amount", "Amount deposited", "money"], ["paidDate", "Date deposited", "date"],
+               ["reference", "Payment reference", "text"]],
+      summary: (d) => `${d.state} · ${d.amount} deposited ${d.paidDate}${d.reference ? ` · ${d.reference}` : ""}`,
+    },
+    {
+      type: "US_LOCAL_TAX_PAYMENT", label: "Local tax payment (EIT / LST)", employee: false,
+      period: ["Quarter", thisQuarter, "2026-Q3"],
+      help: "A payment of local earned income tax and/or local services tax to the tax collector for a work location (Pennsylvania Act 32). The local tax return uses it.",
+      fields: [["psdCode", "PSD code (6 digits)", "text"], ["taxType", "Tax paid", "select:usLocalTaxTypes"],
+               ["amount", "Amount paid", "money"], ["paidDate", "Date paid", "date"], ["reference", "Payment reference", "text"]],
+      summary: (d) => `PSD ${d.psdCode} · ${d.taxType} · ${d.amount} paid ${d.paidDate}${d.reference ? ` · ${d.reference}` : ""}`,
     },
   ],
 };

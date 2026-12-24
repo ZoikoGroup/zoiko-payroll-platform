@@ -316,6 +316,9 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "w4_dependents_credit_annual", label: "W-4 Step 3: dependents credit (annual $)", type: "number", min: 0 },
     { key: "w4_other_income_annual", label: "W-4 Step 4(a): other income (annual $)", type: "number", min: 0 },
     { key: "w4_extra_withholding_per_period", label: "W-4 Step 4(c): extra withholding (per pay period $)", type: "number", min: 0 },
+    // US reports P1 (2026-12-24): optional, read only by the reports (W-4 record, W-2 box 13).
+    { key: "w4_signed_date", label: "W-4 signed on", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "W-4 signed date must be in YYYY-MM-DD format." },
+    { key: "retirement_plan_participant", label: "Takes part in an employer retirement plan (W-2 box 13)", type: "select", choices: ["true", "false", "True", "False"] },
     // Connecticut CT-W4 Withholding Code — only meaningful for CT employees.
     // showWhen: previously shown unconditionally for every US employee
     // regardless of work state (found 2026-09-15 onboarding-guidance

@@ -314,6 +314,10 @@ class USEmployeeValidation(EmployeeValidationStrategy):
             "min": Decimal("0"),
             "error": "W-4 Step 4(c) extra withholding must be zero or positive.",
         },
+        # US reports P1 (2026-12-24): optional, read only by the reports - the date the employee signed the current
+        # W-4 (the W-4 record) and whether they take part in an employer retirement plan (W-2 box 13).
+        "w4_signed_date": {"pattern": re.compile(r"^\d{4}-\d{2}-\d{2}$"), "error": "W-4 signed date must be in YYYY-MM-DD format."},
+        "retirement_plan_participant": {"choices": ["true", "false", "True", "False"]},
         # Connecticut CT-W4 Withholding Code — only meaningful for CT
         # employees; optional (unset means $0 CT withholding, same as
         # today, never a guessed code).

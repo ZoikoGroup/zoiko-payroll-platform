@@ -46,6 +46,7 @@ const BUILTIN_TOOLS = {
     { id: "us-941", label: "Form 941", icon: Landmark },
     { id: "us-940", label: "Form 940", icon: Landmark },
     { id: "us-new-hire", label: "New Hire Reporting", icon: FileText },
+    { id: "us-statutory-records", label: "Statutory records", icon: FileText },
   ],
   UK: [
     { id: "uk-employer-charges", label: "Employer Charges", icon: Landmark },
@@ -73,6 +74,7 @@ const BUILTIN_PANELS = {
   "uk-statutory-records": () => <StatutoryRecordsPanel country="UK" />,
   "ca-statutory-records": () => <StatutoryRecordsPanel country="CA" />,
   "au-statutory-records": () => <StatutoryRecordsPanel country="AU" />,
+  "us-statutory-records": () => <StatutoryRecordsPanel country="US" />,
   "in-form-138": (props) => <INForm138Panel {...props} />,
   "ca-pd7a": (props) => <CAPd7aPanel {...props} />,
   "ca-wsdrf": () => <CAWsdrfPanel />,
