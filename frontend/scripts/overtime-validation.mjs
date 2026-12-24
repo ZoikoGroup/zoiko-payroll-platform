@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, cleanOvertimeRates, overtimeExample, overtimeMissing, overtimeRateProblem, ratePlaces } from "../src/modules/payroll/PayrollPolicy/policyMath.js";
 import { formatMinutes, pendingDecisions, rowKey } from "../src/modules/payroll/Attendance/overtimeView.js";
-import { approvalsFromSheet, overtimeCardView, overtimeOverride, overtimeRateText, previewBatches, previewInBatches, problemRows, waitingMinutes } from "../src/modules/payroll/Attendance/attendancePreview.js";
+import { approvalsFromSheet, categoryName, thresholdText, overtimeCardView, overtimeOverride, overtimeRateText, previewBatches, previewInBatches, problemRows, waitingMinutes } from "../src/modules/payroll/Attendance/attendancePreview.js";
 import { overtimeApprovedCell, overtimeCellMinutes, parseAttendanceWorkbook } from "../src/modules/payroll/Attendance/uploadParser.js";
 import { weeklyOffLabel, weeklyOffResolver } from "../src/modules/payroll/Attendance/weeklyOff.js";
 import { buildAttendanceTemplate } from "../src/modules/payroll/Attendance/uploadTemplate.js";
@@ -98,6 +98,18 @@ for (const [state, shown] of [["OFF", "off"], ["RULE_NOT_CONFIGURED", "not_set"]
 }
 v = view([rule(), rule({}, { country: "AU" }), rule({ state: "COUNTRY_MANAGED" }, { country: "SA" }), rule({ rateSource: "country law", multiplier: "1.25", hourlyRate: undefined, currency: "AED" }, { country: "AE" })], 540);
 assert.deepEqual([v.managed, v.rules.map((r) => r.countries)], [["SA"], [["IN", "AU"], ["AE"]]], "one line per different rule");
+// Attendance phase 5: the Bulk card names where overtime starts and points short days to their review.
+{
+  const pt = rule({ dailyThresholdMinutes: 240, thresholdLabel: "Part Time expected hours" }, { category: "part_time", minimumMinutes: 120 });
+  const ft = rule({ thresholdLabel: "Standard working day" }, { category: "full_time", minimumMinutes: 240 });
+  assert.equal(thresholdText(pt.overtime), "4 h (Part Time expected hours)");
+  assert.deepEqual([view([pt], 360).suggested, view([pt], 360).startsAfter], [120, "4 h (Part Time expected hours)"], "6 h on a 4 h category: 2 h extra");
+  assert.deepEqual(view([pt, ft], 180).shortCategories, [{ category: "full_time", minimumMinutes: 240 }], "3 h is short for Full Time (4 h minimum), not for Part Time (2 h)");
+  assert.deepEqual(view([ft], null).shortCategories, [], "no clock times: nothing is short yet");
+  assert.equal(categoryName("part_time"), "Part Time");
+  const card = read("../src/modules/payroll/Attendance/OvertimeCard.jsx");
+  assert.ok(card.includes('testId="short-day-note"') && card.includes("Review short days") && card.includes("view.startsAfter") && card.includes("thresholdText(r)"));
+}
 
 // ── Preview requests: an employee is never split, and the answers keep the caller's row numbers ──
 const recs = [1, 2, 1, 3, 2, 1].map((employeeId, i) => ({ employeeId, date: `2026-01-0${i + 1}`, status: "present", hours: "8" }));

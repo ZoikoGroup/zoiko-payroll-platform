@@ -810,6 +810,7 @@ def test_preview_counts_the_chosen_period_and_shows_approvals_and_the_base(db, o
     assert res["employees"][0]["workingDays"] == 5 and res["employees"][0]["expectedMinutes"] == 5 * 480
     ot = res["employees"][0]["rule"]["overtime"]
     assert (ot["rateSource"], ot["currency"], ot["hourlyRate"]) == ("organisation", "INR", "250.00") and "base" not in ot
+    assert ot["thresholdLabel"] == "Standard working day" and res["employees"][0]["rule"]["minimumMinutes"] >= 0   # where overtime starts
     assert res["rows"][0]["overtimeUnits"][0]["status"] == "pending"
     overtime_service.decide_overtime(db, ORG, None, [{"employeeId": e.id, "unit": "day", "key": JAN[0].isoformat(), "action": "approve", "overtimeMinutes": 120}])
     assert (ask()["rows"][0]["overtimeUnits"][0]["status"], ask()["rows"][0]["overtimeUnits"][0]["approvedMinutes"]) == ("approved", 120)

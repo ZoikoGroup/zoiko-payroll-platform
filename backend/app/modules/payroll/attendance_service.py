@@ -109,6 +109,7 @@ class _Rules:
             overtime.update({
                 "basis": rule["basis"], "dailyThresholdMinutes": rule["dailyThresholdMin"], "weeklyThresholdMinutes": rule["weeklyThresholdMin"],
                 "minimumMinutes": context["minimum"], "approvalRequired": context["approvalRequired"],
+                "thresholdLabel": rule.get("thresholdLabel"),       # where overtime starts: standard day / category hours / country law
                 "rateSource": "country law" if rule["mode"] == "statutory" else "organisation", "currency": rule.get("currency"),
                 **({"multiplier": str(rule["tier1Multiplier"])} if rule["mode"] == "statutory"
                    else {"hourlyRate": str(rule["hourlyRate"])})})

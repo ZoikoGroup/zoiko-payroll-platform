@@ -2,7 +2,7 @@
 import { Clock } from "lucide-react";
 import { Toggle } from "../PayrollPolicy/policyUi";
 import { formatMinutes } from "./overtimeView";
-import { overtimeRateText } from "./attendancePreview";
+import { categoryName, overtimeRateText, thresholdText } from "./attendancePreview";
 
 const label = "text-[10px] font-bold uppercase tracking-widest text-foreground-muted";
 
@@ -43,6 +43,12 @@ export default function OvertimeCard({ view, loading, failed, asked, hasTimes, e
             Overtime is on, but no rate or day/week counting is set for {m.country || "this country"}, so it is not paid. {policyLink}
           </Note>
         ))}
+        {view.shortCategories?.map((c) => (
+          <Note key={c.category} tone="warning" testId="short-day-note">
+            {formatMinutes(view.workedMinutes ?? 0)} worked is below the {categoryName(c.category)} minimum of {formatMinutes(c.minimumMinutes)}. These are short days:
+            after saving, choose full day, half day or unpaid leave for them in Attendance › Summary › Review short days. Until then they are paid as full days.
+          </Note>
+        ))}
         {view.managed.length > 0 && (
           <Note testId="overtime-managed">{view.managed.join(", ")}: overtime follows this country{"'"}s own rules. The settings here do not change it.</Note>
         )}
@@ -65,8 +71,8 @@ export default function OvertimeCard({ view, loading, failed, asked, hasTimes, e
                 </div>
                 <p className="max-w-md pb-2 text-[12px] text-foreground-muted" data-testid="overtime-suggestion">
                   {!hasTimes ? "Enter clock in and clock out to see the extra time."
-                    : view.suggested ? `${formatMinutes(view.suggested)} worked above the standard day. You can lower it, but not go above the time worked.`
-                    : "No time worked above the standard day."}
+                    : view.suggested ? `${formatMinutes(view.suggested)} worked above ${view.startsAfter}. You can lower it, but not go above the time worked.`
+                    : `No time worked above ${view.startsAfter}.`}
                 </p>
               </div>
             ) : (
@@ -82,7 +88,7 @@ export default function OvertimeCard({ view, loading, failed, asked, hasTimes, e
                 <div>
                   <dt className={label}>Counted</dt>
                   <dd className="font-semibold">
-                    {[r.dailyThresholdMinutes != null && `per day above ${formatMinutes(r.dailyThresholdMinutes)}`, r.weeklyThresholdMinutes != null && `per week above ${formatMinutes(r.weeklyThresholdMinutes)}`].filter(Boolean).join(" and ")}
+                    {[r.dailyThresholdMinutes != null && `per day above ${thresholdText(r)}`, r.weeklyThresholdMinutes != null && `per week above ${formatMinutes(r.weeklyThresholdMinutes)}`].filter(Boolean).join(" and ")}
                   </dd>
                 </div>
                 <div><dt className={label}>Approval</dt><dd className="font-semibold">{r.approvalRequired ? "Needed before it is paid" : "Not needed"}</dd></div>

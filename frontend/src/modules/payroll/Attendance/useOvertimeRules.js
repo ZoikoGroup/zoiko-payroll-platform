@@ -21,7 +21,8 @@ export function useOvertimeRules(employees, date, enabled) {
     previewAttendance(records, { source: "manual" })
       .then((res) => {
         if (cancelled) return;
-        setAnswer({ key, failed: false, groups: res.employees.map((e) => ({ country: e.rule.country, standardDayMinutes: e.rule.standardDayMinutes, overtime: e.rule.overtime })) });
+        setAnswer({ key, failed: false, groups: res.employees.map((e) => ({ country: e.rule.country, category: e.rule.category, standardDayMinutes: e.rule.standardDayMinutes,
+          minimumMinutes: e.rule.minimumMinutes, overtime: e.rule.overtime })) });
       })
       .catch(() => { if (!cancelled) setAnswer({ key, groups: [], failed: true }); });
     return () => { cancelled = true; };

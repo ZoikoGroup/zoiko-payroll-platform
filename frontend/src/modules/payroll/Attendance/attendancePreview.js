@@ -1,4 +1,5 @@
 import { getCurrencySymbol } from "../../../utils/currency.js";
+import { formatMinutes } from "./overtimeView.js";
 // Pure helpers behind the Bulk and Upload previews and the overtime card. Every day code, hour and overtime minute comes from the server's
 // preview; nothing here calculates pay.
 
@@ -125,8 +126,14 @@ export function overtimeCardView({ groups, workedMinutes, minutes }) {
   const suggested = on.length ? Math.max(...on.map(extra)) : 0;
   const counted = minutes === null ? suggested : Math.min(minutes, suggested);
   const belowMinimum = counted > 0 && on.every((g) => g.overtime.basis === "daily" && counted < g.overtime.minimumMinutes);
+  // Short days (attendance phase 3): worked time below a category's minimum hours is decided later in Review short days.
+  const shortCategories = workedMinutes == null ? [] : groups
+    .filter((g) => g.minimumMinutes > 0 && workedMinutes > 0 && workedMinutes < g.minimumMinutes)
+    .map((g) => ({ category: g.category, minimumMinutes: g.minimumMinutes }))
+    .filter((c, i, all) => all.findIndex((x) => x.category === c.category) === i);
+  const startsAfter = on.length ? thresholdText(on[0].overtime) : "the standard day";
   return {
-    state, managed, suggested, counted, belowMinimum,
+    state, managed, suggested, counted, belowMinimum, shortCategories, startsAfter, workedMinutes,
     missing: missing.map((g) => ({ country: g.country, reason: g.overtime.reason })).filter((m, i, all) => all.findIndex((x) => x.country === m.country) === i),
     rules: on.filter((g, i) => on.findIndex((x) => ruleText(x.overtime) === ruleText(g.overtime)) === i)
       .map((g) => ({ ...g.overtime, countries: countries(on.filter((x) => ruleText(x.overtime) === ruleText(g.overtime))) })),
@@ -134,7 +141,17 @@ export function overtimeCardView({ groups, workedMinutes, minutes }) {
   };
 }
 
-const ruleText = (o) => [o.rateSource, o.currency, o.hourlyRate, o.multiplier, o.basis, o.dailyThresholdMinutes, o.weeklyThresholdMinutes, o.minimumMinutes].join("|");
+const ruleText = (o) => [o.rateSource, o.currency, o.hourlyRate, o.multiplier, o.basis, o.dailyThresholdMinutes, o.weeklyThresholdMinutes, o.minimumMinutes, o.thresholdLabel].join("|");
+
+// "4 h (Part Time expected hours)" - where daily overtime starts, with the policy setting it comes from.
+export function thresholdText(o) {
+  if (o?.dailyThresholdMinutes == null) return "the standard day";
+  const label = o.thresholdLabel ? ` (${o.thresholdLabel})` : "";
+  return `${formatMinutes(o.dailyThresholdMinutes)}${label}`;
+}
+
+// "Part Time" from "part_time".
+export const categoryName = (key) => String(key || "full_time").split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
 
 // What a generated row carries: undefined = nothing is sent (no overtime rule applies), null = counted automatically, 0 = none, n = at most n.
 export function overtimeOverride(view, enabled) {
