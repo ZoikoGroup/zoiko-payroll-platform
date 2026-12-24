@@ -4869,6 +4869,38 @@ def generate_us_state_wh_annual(
 
 
 @payroll_router.post(
+    "/us/reports/local-eit-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Pennsylvania Act 32 quarterly local earned income tax / local services tax return",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_local_eit_return(
+    data: USForm941GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_local_eit_return(
+        db, current_user.organization_id, data.report_template_id, data.year, data.quarter,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/us/reports/local-eit-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Pennsylvania Act 32 annual local earned income tax reconciliation",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_us_local_eit_annual(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_us_local_eit_annual(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/us/reports/940", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a US Form 940 (Employer's Annual Federal Unemployment (FUTA) Tax Return) for one calendar year",
     dependencies=[Depends(get_current_payroll_operator)],

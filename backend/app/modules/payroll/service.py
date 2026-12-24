@@ -11920,6 +11920,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # US reports P3: the quarterly state withholding return and the annual state reconciliation (PA REV-1667).
     "US_STATE_WH_RETURN": [("employer_info", "Employer Information"), ("states", "State Withholding")],
     "US_STATE_WH_ANNUAL": [("employer_info", "Employer Information"), ("states", "State Withholding")],
+    # US reports P4: Pennsylvania Act 32 local earned income tax / local services tax, per quarter and per year.
+    "US_LOCAL_EIT_RETURN": [("employer_info", "Employer Information"), ("psd", "Local Tax by PSD Code")],
+    "US_LOCAL_EIT_ANNUAL": [("employer_info", "Employer Information"), ("psd", "Local Tax by PSD Code")],
     # Puerto Rico Form 499 R-1B — per QUARTER, employer-level only,
     # cross-run aggregation via generate_pr_499r1b (bespoke, independent
     # from every US report_type above — see that function's own docstring).
@@ -14031,8 +14034,8 @@ _CATALOG_GENERATORS = {
     ("AU", "AU_TFN_DECLARATION"): "au_employee",
     # United States (US reports P2, 2026-12-24): one employer-wide return per calendar quarter or year, each with its
     # own generator (before this the catalog sent them to the generic run generator).
-    **{("US", t): "us_quarter" for t in ("941", "US_941_SCHEDULE_B", "US_STATE_WH_RETURN")},
-    **{("US", t): "us_year" for t in ("940", "US_944_943_CHECK", "US_STATE_WH_ANNUAL")},
+    **{("US", t): "us_quarter" for t in ("941", "US_941_SCHEDULE_B", "US_STATE_WH_RETURN", "US_LOCAL_EIT_RETURN")},
+    **{("US", t): "us_year" for t in ("940", "US_944_943_CHECK", "US_STATE_WH_ANNUAL", "US_LOCAL_EIT_ANNUAL")},
 }
 
 
@@ -17823,6 +17826,143 @@ def generate_us_state_wh_annual(
     }
     return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered_data,
                                actor_id)
+
+
+def _us_local_tax_entries(db: Session, organization_id: int, rows: list, settings: dict) -> tuple:
+    """One entry per finalized payslip with Pennsylvania local tax: work and home PSD codes and the payslip's local
+    tax split into earned income tax (pay x the higher of the work non-resident and home resident rates) and the
+    local services tax (the rest). (entries, number of non-Pennsylvania payslips with local tax left out)."""
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll import us_reports
+
+    ids = {i.employee_id for i, _r, _w in rows}
+    employees = ({e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id)
+                  .filter(PayrollEmployee.id.in_(ids)).all()} if ids else {})
+    entries, other = [], 0
+    for item, _run, when in rows:
+        local = float(item.local_tax or 0)
+        if local <= 0:
+            continue
+        emp = employees.get(item.employee_id)
+        own_psd = str(item.work_locality or "").strip() or (str(emp.work_locality or "").strip() if emp else "")
+        own = get_locality_rate(db, "US", own_psd, as_of=when) if own_psd else None
+        if us_reports.state_code(item.work_state) != "PA" and (own is None or own.locality_type != "PSD_EIT_LST"):
+            other += 1          # local tax of another state; the employer's PA PSD code is never borrowed for it
+            continue
+        psd = own_psd or settings.get("localPsdCode") or ""
+        work = own if own_psd else (get_locality_rate(db, "US", psd, as_of=when) if psd else None)
+        home_psd = str(getattr(emp, "residence_locality", None) or "").strip() if emp else ""
+        eit, rate_missing = local, True
+        if work is not None and work.locality_type == "PSD_EIT_LST":
+            rate_missing = False
+            home = get_locality_rate(db, "US", home_psd, as_of=when) if home_psd else None
+            if home is not None and home.locality_type == "PSD_EIT_LST":
+                rate = max(float(work.nonresident_rate_pct or 0), float(home.resident_rate_pct or 0))
+            else:
+                rate = float(work.resident_rate_pct if work.resident_rate_pct is not None else work.nonresident_rate_pct or 0)
+            eit = min(local, round(float(item.gross_pay or 0) * rate / 100, 2))
+        entries.append({
+            "employeeId": item.employee_id, "name": (emp.name if emp else None) or item.employee_name,
+            "ssn": us_reports.ssn_masked(((emp.compliance_fields or {}) if emp else {}).get("ssn")),
+            "residencePsd": home_psd or us_reports.NOT_RECORDED, "workPsd": psd or us_reports.NOT_RECORDED,
+            "localityName": work.locality_name if work is not None else None,
+            "collector": work.tax_collector_id if work is not None else None,
+            "when": when, "wages": float(item.gross_pay or 0), "eit": round(eit, 2), "lst": round(local - eit, 2),
+            "rateMissing": rate_missing,
+        })
+    return entries, other
+
+
+def _us_local_report(db: Session, organization_id: int, template, start: date, end: date, quarter_keys: list):
+    from app.modules.payroll import statutory_records, us_reports
+
+    company, ids, settings, name = _us_employer_context(db, organization_id)
+    rows = report_finalized_payslips(db, organization_id, start, end, country_codes=us_reports.US_PAYSLIP_COUNTRY_CODES)
+    entries, other = _us_local_tax_entries(db, organization_id, rows, settings)
+    records = []
+    for key in quarter_keys:
+        records += statutory_records.active_records(db, organization_id, "US_LOCAL_TAX_PAYMENT", key)
+    notes = [] if not other else [{"level": "INFO", "code": "OTHER_LOCAL_TAX",
+                                   "message": f"{other} payslip(s) carry local tax outside Pennsylvania; this report "
+                                              "covers Pennsylvania Act 32 only."}]
+    return company, ids, settings, name, entries, records, notes
+
+
+def _us_local_rendered(template, values, box_values, period, due, details, built, notes) -> dict:
+    return {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": values[0]},
+        "employer": values[1], "employerTotals": box_values, "period": period, "dueDate": due.isoformat(),
+        "formDetails": details, "formSections": built["formSections"], "validation": notes + built["warnings"],
+    }
+
+
+def generate_us_local_eit_return(
+    db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Pennsylvania Act 32 quarterly local earned income tax / local services tax return (US reports P4; specimen
+    page 14): per work PSD code and per employee, with the payments recorded to the tax collector."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_LOCAL_EIT_RETURN", "generate_us_local_eit_return")
+    start, end = us_reports.quarter_range(year, quarter)
+    company, ids, settings, name, entries, records, notes = _us_local_report(
+        db, organization_id, template, start, end, [us_reports.quarter_key(year, quarter)])
+    built = us_reports.local_quarterly_return(entries, year=year, quarter=quarter, payment_records=records,
+                                              settings=settings)
+    total = next((r for r in built["rows"] if r.get("total_row")), {})
+    ein = us_reports.ein_value(ids, company)
+    box_values = {"employer_name": name, "employer_ein": ein, "employer_psd": settings.get("localPsdCode"),
+                  "eit_withheld": total.get("eit", 0.0), "lst_withheld": total.get("lst", 0.0),
+                  "total_withheld": total.get("total", 0.0), "payments": total.get("paid", 0.0),
+                  "balance": total.get("balance", 0.0)}
+    values = _walk_us_aggregate_report_components(db, template, box_values)
+    details = [
+        {"key": "employer", "label": "Employer", "value": name},
+        {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+        {"key": "psd", "label": "Employer PSD code", "value": settings.get("localPsdCode") or us_reports.NOT_RECORDED},
+        {"key": "collector", "label": "Tax collector", "value": settings.get("localTaxCollector") or us_reports.NOT_RECORDED},
+        {"key": "quarter", "label": "Quarter", "value": f"Q{quarter} {year}"},
+        {"key": "dueDate", "label": "Due date", "value": built["dueDate"].isoformat()},
+    ]
+    rendered = _us_local_rendered(template, values, box_values,
+                                  {"year": year, "quarter": quarter, "periodStart": start.isoformat(),
+                                   "periodEnd": end.isoformat()}, built["dueDate"], details, built, notes)
+    return _save_period_report(db, organization_id, template, start, end, str(year), f"Q{quarter}", rendered, actor_id)
+
+
+def generate_us_local_eit_annual(
+    db: Session, organization_id: int, report_template_id: int, year: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Pennsylvania Act 32 annual local earned income tax reconciliation (US reports P4): per work PSD code, tax
+    withheld by quarter against the year's payments to the tax collector."""
+    from app.modules.payroll import us_reports
+
+    template = _do_month_template(db, report_template_id, "US_LOCAL_EIT_ANNUAL", "generate_us_local_eit_annual")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    company, ids, settings, name, entries, records, notes = _us_local_report(
+        db, organization_id, template, start, end, [us_reports.quarter_key(year, q) for q in (1, 2, 3, 4)])
+    built = us_reports.local_annual_reconciliation(entries, year=year, payment_records=records, settings=settings)
+    ein = us_reports.ein_value(ids, company)
+    box_values = {"employer_name": name, "employer_ein": ein, "employer_psd": settings.get("localPsdCode"),
+                  "w2_count": len({e["employeeId"] for e in entries}),
+                  "total_withheld": round(sum(r["total"] for r in built["rows"]), 2),
+                  "payments": round(sum(r["paid"] for r in built["rows"]), 2)}
+    values = _walk_us_aggregate_report_components(db, template, box_values)
+    details = [
+        {"key": "employer", "label": "Employer", "value": name},
+        {"key": "ein", "label": "EIN", "value": ein or us_reports.NOT_RECORDED},
+        {"key": "psd", "label": "Employer PSD code", "value": settings.get("localPsdCode") or us_reports.NOT_RECORDED},
+        {"key": "collector", "label": "Tax collector", "value": settings.get("localTaxCollector") or us_reports.NOT_RECORDED},
+        {"key": "year", "label": "Tax year", "value": str(year)},
+        {"key": "dueDate", "label": "Due date", "value": built["dueDate"].isoformat()},
+    ]
+    rendered = _us_local_rendered(template, values, box_values,
+                                  {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+                                  built["dueDate"], details, built, notes)
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
 
 
 # ── Puerto Rico: Form 499 R-1B (quarterly local withholding return) +

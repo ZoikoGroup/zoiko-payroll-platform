@@ -80,6 +80,8 @@ import {
   generateUs941,
   generateUs941ScheduleB,
   generateUs944943Check,
+  generateUsLocalEitAnnual,
+  generateUsLocalEitReturn,
   generateUsStateWhAnnual,
   generateUsStateWhReturn,
   getApplicableReportTemplate,
@@ -456,6 +458,9 @@ const PERIOD_GENERATORS = {
   // US reports P3: the state withholding return per quarter and the annual state reconciliation (PA REV-1667).
   US_STATE_WH_RETURN: ["quarter", generateUsStateWhReturn],
   US_STATE_WH_ANNUAL: ["year", generateUsStateWhAnnual],
+  // US reports P4: Pennsylvania Act 32 local earned income tax / local services tax, per quarter and per year.
+  US_LOCAL_EIT_RETURN: ["quarter", generateUsLocalEitReturn],
+  US_LOCAL_EIT_ANNUAL: ["year", generateUsLocalEitAnnual],
 };
 // Australia BAS (PAYG withholding): months and quarters of the financial year (1 July - 30 June).
 const AU_FY_MONTHS = ["July", "August", "September", "October", "November", "December", "January", "February", "March", "April", "May", "June"];

@@ -3196,6 +3196,63 @@ def test_us_state_withholding_return_and_annual_reconciliation(db, organization)
     assert report.rendered_data["dueDate"] == "2027-02-01"
 
 
+def test_us_pa_local_eit_return_splits_eit_and_lst_by_psd(db, organization):
+    """US reports P4: local tax on the payslip is split into earned income tax (pay x the higher of the work
+    non-resident and home resident rates) and the local services tax, grouped by the work PSD code."""
+    from app.modules.payroll import statutory_records as sr
+    from app.modules.payroll.models import LocalityDataset, LocalityRate
+
+    creator = _make_user(db, "creator_eit@test.example.com")
+    approver = _make_user(db, "approver_eit@test.example.com")
+    company = _make_company(db, organization.id, country="US", employer_id="22-3334445")
+    company.tax_identifiers = {"local_psd_code": "700101"}
+    db.commit()
+    dataset = LocalityDataset(jurisdiction_country="US", jurisdiction_state="PA", version="EIT-TEST", status="Active")
+    db.add(dataset)
+    db.commit()
+    db.add_all([
+        LocalityRate(locality_dataset_id=dataset.id, locality_code="700101", locality_type="PSD_EIT_LST",
+                     locality_name="Work Borough", resident_rate_pct=Decimal("3.0"), nonresident_rate_pct=Decimal("1.0"),
+                     flat_amount=Decimal("52"), tax_collector_id="Keystone Collections Group"),
+        LocalityRate(locality_dataset_id=dataset.id, locality_code="060101", locality_type="PSD_EIT_LST",
+                     locality_name="Home Township", resident_rate_pct=Decimal("1.5"), nonresident_rate_pct=Decimal("1.0")),
+    ])
+    db.commit()
+    commuter = _make_us_employee(db, organization.id, code="EEIT1")
+    commuter.residence_locality = "060101"
+    local = _make_us_employee(db, organization.id, code="EEIT2")
+    nj = _make_us_employee(db, organization.id, code="EEIT3")
+    db.commit()
+    _make_us_run_with_payslip(db, organization.id, commuter.id, date(2026, 7, 31), work_state="PA",
+                              work_locality="700101", local_tax=124.33)
+    _make_us_run_with_payslip(db, organization.id, local.id, date(2026, 7, 31), work_state="PA",
+                              work_locality=None, local_tax=244.33)          # falls back to the employer's PSD
+    _make_us_run_with_payslip(db, organization.id, nj.id, date(2026, 7, 31), work_state="NJ", local_tax=10)
+    sr.record(db, organization.id, record_type="US_LOCAL_TAX_PAYMENT", period_key="2026-Q3",
+              data={"psdCode": "700101", "taxType": "BOTH", "amount": "368.66", "paidDate": "2026-08-15"})
+
+    quarterly = _build_us_simple_template(db, creator, approver, "US_LOCAL_EIT_RETURN", "US-EIT-Q-TEST",
+                                          [("employer_info", "Employer"), ("psd", "PSD")])
+    report = service.generate_us_local_eit_return(db, organization.id, quarterly.id, 2026, 3, actor_id=creator.id)
+    data = report.rendered_data
+    psd = data["formSections"][0]["rows"][0]
+    assert (psd["psd"], psd["locality"], psd["collector"]) == ("700101", "Work Borough", "Keystone Collections Group")
+    assert (psd["employees"], psd["eit"], psd["lst"], psd["paid"], psd["balance"]) == (2, 360.0, 8.66, 368.66, 0.0)
+    people = {r["residencePsd"]: r for r in data["formSections"][1]["rows"]}
+    assert people["060101"]["eit"] == 120.0 and people["Not recorded"]["eit"] == 240.0
+    assert people["060101"]["ssn"] == "XXX-XX-6789"
+    codes = {w["code"] for w in data["validation"]}
+    assert {"OTHER_LOCAL_TAX", "RESIDENCE_PSD_MISSING"} <= codes and "LOCAL_PAYMENTS_DIFFER" not in codes
+    assert data["dueDate"] == "2026-11-02"
+
+    annual = _build_us_simple_template(db, creator, approver, "US_LOCAL_EIT_ANNUAL", "US-EIT-Y-TEST",
+                                       [("employer_info", "Employer"), ("psd", "PSD")])
+    report = service.generate_us_local_eit_annual(db, organization.id, annual.id, 2026, actor_id=creator.id)
+    row = report.rendered_data["formSections"][0]["rows"][0]
+    assert (row["w2Count"], row["q3"], row["total"], row["difference"]) == (2, 368.66, 368.66, 0.0)
+    assert report.rendered_data["dueDate"] == "2027-03-01"          # 28 Feb 2027 is a Sunday
+
+
 # ── UK Bugs 19 / 20 (2026-12-16): FPS / EPS / P45 seeded, PAYE / NIC payment, pension AE, statutory pay, calendar ──
 
 def _seed_uk_template(db, report_type, creator, approver):

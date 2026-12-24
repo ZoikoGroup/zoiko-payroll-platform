@@ -709,3 +709,157 @@ def state_annual_reconciliation(year_rows: list, *, year: int, tax_pay, accounts
                  "columns": columns, "rows": rows, "note": note}]
     return {"rows": rows, "states": sorted(buckets), "dueDate": annual_due_date(year), "formSections": sections,
             "warnings": warnings}
+
+
+# ── Pennsylvania Act 32 local earned income tax / local services tax (US reports P4) ───────────────────────────
+def local_quarter_due_date(year: int, quarter: int) -> date:
+    """Act 32 quarterly return: the last day of the month after the quarter, moved past weekends and holidays."""
+    month = 3 * quarter + 1
+    first_after = date(year + 1, 1, 1) if month > 12 else date(year, month, 1)
+    nxt = date(first_after.year + (first_after.month == 12), first_after.month % 12 + 1, 1)
+    return next_business_day(nxt - timedelta(days=1))
+
+
+def local_annual_due_date(year: int) -> date:
+    """Act 32 annual reconciliation: the last day of February after the tax year."""
+    return next_business_day(date(year + 1, 3, 1) - timedelta(days=1))
+
+
+def _local_payments(records: list) -> dict:
+    """US_LOCAL_TAX_PAYMENT records -> {psd code: amount}."""
+    out = {}
+    for r in records:
+        data = r.data or {}
+        psd = str(data.get("psdCode") or "").strip()
+        if psd:
+            out[psd] = out.get(psd, 0.0) + float(data.get("amount") or 0)
+    return out
+
+
+def _local_by_psd(entries: list) -> dict:
+    out = {}
+    for e in entries:
+        p = out.setdefault(e["workPsd"], {"name": e.get("localityName"), "collector": e.get("collector"),
+                                          "employees": set(), "wages": 0.0, "eit": 0.0, "lst": 0.0, "quarters": {}})
+        p["employees"].add(e["employeeId"])
+        p["wages"] += e["wages"]
+        p["eit"] += e["eit"]
+        p["lst"] += e["lst"]
+        q = (e["when"].month - 1) // 3 + 1
+        p["quarters"][q] = p["quarters"].get(q, 0.0) + e["eit"] + e["lst"]
+    return out
+
+
+def _local_warnings(entries: list, settings: dict) -> list:
+    warnings = []
+    if any(e["workPsd"] == NOT_RECORDED for e in entries):
+        warnings.append({"level": "WARNING", "code": "PSD_MISSING",
+                         "message": "Some payslips with local tax have no work PSD code and no employer PSD code is "
+                                    "set. Add the employer's PSD code under "
+                                    + _FIX.format(label="Local PSD code (PA Act 32)") + " or the work locality under "
+                                    "Edit employee."})
+    if any(e.get("rateMissing") for e in entries):
+        warnings.append({"level": "WARNING", "code": "LOCAL_RATE_NOT_FOUND",
+                         "message": "No local tax rate is set up for at least one PSD code, so its earned income tax "
+                                    "and local services tax can't be told apart; the whole amount is shown as earned "
+                                    "income tax."})
+    if any(e["residencePsd"] == NOT_RECORDED for e in entries):
+        warnings.append({"level": "WARNING", "code": "RESIDENCE_PSD_MISSING",
+                         "message": "Some employees have no home PSD code. The tax collector needs it to pass the "
+                                    "tax to the employee's home municipality. Add it under Edit employee → "
+                                    "Residence locality."})
+    if not settings.get("localTaxCollector") and not any(e.get("collector") for e in entries):
+        warnings.append({"level": "INFO", "code": "TAX_COLLECTOR_MISSING",
+                         "message": "No local tax collector is set. Add it under "
+                                    + _FIX.format(label="Local tax collector") + " (for example Keystone Collections "
+                                    "Group or Berkheimer)."})
+    return warnings
+
+
+def local_quarterly_return(entries: list, *, year: int, quarter: int, payment_records: list, settings: dict) -> dict:
+    """The Act 32 quarterly local earned income tax / local services tax return (specimen page 14). entries: one per
+    payslip with local tax: employeeId, name, ssn, residencePsd, workPsd, localityName, collector, when, wages,
+    eit, lst. Payments are the US_LOCAL_TAX_PAYMENT records of the quarter."""
+    by_psd = _local_by_psd(entries)
+    payments = _local_payments(payment_records)
+    rows = []
+    for psd in sorted(by_psd):
+        p = by_psd[psd]
+        total = _money(p["eit"] + p["lst"])
+        paid = _money(payments.get(psd, 0.0))
+        rows.append({"psd": psd, "locality": p["name"] or NOT_RECORDED,
+                     "collector": p["collector"] or settings.get("localTaxCollector") or NOT_RECORDED,
+                     "employees": len(p["employees"]), "wages": _money(p["wages"]), "eit": _money(p["eit"]),
+                     "lst": _money(p["lst"]), "total": total, "paid": paid, "balance": _money(total - paid)})
+    if rows:
+        rows.append({"psd": "Total", "locality": None, "collector": None, "employees": None,
+                     **{k: _money(sum(r[k] for r in rows)) for k in ("wages", "eit", "lst", "total", "paid", "balance")},
+                     "total_row": True})
+    people = {}
+    for e in entries:
+        key = (e["employeeId"], e["workPsd"])
+        row = people.setdefault(key, {"employee": e["name"], "ssn": e["ssn"], "residencePsd": e["residencePsd"],
+                                      "workPsd": e["workPsd"], "wages": 0.0, "eit": 0.0, "lst": 0.0})
+        for k in ("wages", "eit", "lst"):
+            row[k] += e[k]
+    employee_rows = [{**r, **{k: _money(r[k]) for k in ("wages", "eit", "lst")}}
+                     for r in sorted(people.values(), key=lambda r: (r["workPsd"], r["employee"] or ""))]
+    warnings = _local_warnings(entries, settings)
+    if any(abs(r["balance"]) >= 0.01 for r in rows if not r.get("total_row")):
+        warnings.append({"level": "WARNING", "code": "LOCAL_PAYMENTS_DIFFER",
+                         "message": "Local tax withheld and the payments recorded to the tax collector don't match for "
+                                    f"at least one PSD code. Record each payment under {RECORDS_FIX}."})
+    sections = [
+        {"key": "psd", "title": "Local tax withheld by work PSD code", "kind": "table",
+         "columns": [["psd", "Work PSD code", "text"], ["locality", "Municipality", "text"],
+                     ["collector", "Tax collector", "text"], ["employees", "Employees", "number"],
+                     ["wages", "Wages", "currency"], ["eit", "Earned income tax", "currency"],
+                     ["lst", "Local services tax", "currency"], ["total", "Total withheld", "currency"],
+                     ["paid", "Paid", "currency"], ["balance", "Balance", "currency"]],
+         "rows": rows,
+         "note": "Earned income tax is withheld at the higher of the work location's non-resident rate and the home "
+                 "municipality's resident rate; the local services tax is the work location's yearly fee spread over "
+                 "the pay periods. The split is worked out from the configured rates."},
+        {"key": "employees", "title": "Employees", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["ssn", "SSN", "text"], ["residencePsd", "Home PSD", "text"],
+                     ["workPsd", "Work PSD", "text"], ["wages", "Wages", "currency"],
+                     ["eit", "Earned income tax", "currency"], ["lst", "Local services tax", "currency"]],
+         "rows": employee_rows},
+    ]
+    return {"rows": rows, "employees": employee_rows, "dueDate": local_quarter_due_date(year, quarter),
+            "formSections": sections, "warnings": warnings}
+
+
+def local_annual_reconciliation(entries: list, *, year: int, payment_records: list, settings: dict) -> dict:
+    """The Act 32 annual local earned income tax reconciliation: per work PSD code, tax withheld by quarter against
+    the year's payments, and the number of W-2s carrying local tax."""
+    by_psd = _local_by_psd(entries)
+    payments = _local_payments(payment_records)
+    rows = []
+    for psd in sorted(by_psd):
+        p = by_psd[psd]
+        total = _money(p["eit"] + p["lst"])
+        paid = _money(payments.get(psd, 0.0))
+        row = {"psd": psd, "locality": p["name"] or NOT_RECORDED, "w2Count": len(p["employees"]),
+               "wages": _money(p["wages"])}
+        for q in (1, 2, 3, 4):
+            row[f"q{q}"] = _money(p["quarters"].get(q, 0.0))
+        row.update({"eit": _money(p["eit"]), "lst": _money(p["lst"]), "total": total, "paid": paid,
+                    "difference": _money(total - paid)})
+        rows.append(row)
+    warnings = _local_warnings(entries, settings)
+    if any(abs(r["difference"]) >= 0.01 for r in rows):
+        warnings.append({"level": "WARNING", "code": "LOCAL_PAYMENTS_DIFFER",
+                         "message": "The year's local tax withheld and the payments recorded don't match for at least "
+                                    f"one PSD code. Check the payments under {RECORDS_FIX}."})
+    sections = [{"key": "psd", "title": "Annual local earned income tax reconciliation", "kind": "table",
+                 "columns": [["psd", "Work PSD code", "text"], ["locality", "Municipality", "text"],
+                             ["w2Count", "W-2s", "number"], ["wages", "Wages", "currency"],
+                             ["q1", "Q1", "currency"], ["q2", "Q2", "currency"], ["q3", "Q3", "currency"],
+                             ["q4", "Q4", "currency"], ["eit", "Earned income tax", "currency"],
+                             ["lst", "Local services tax", "currency"], ["total", "Total withheld", "currency"],
+                             ["paid", "Paid", "currency"], ["difference", "Difference", "currency"]],
+                 "rows": rows,
+                 "note": "Filed with the tax collector with the W-2 local copies (boxes 18 to 20) by the last day of "
+                         "February."}]
+    return {"rows": rows, "dueDate": local_annual_due_date(year), "formSections": sections, "warnings": warnings}

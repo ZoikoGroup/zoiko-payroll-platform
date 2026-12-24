@@ -1354,6 +1354,8 @@ POST,/api/payroll/us/reports/940,worker,create,940,org_admin|payroll_admin,tenan
 POST,/api/payroll/us/reports/941,worker,create,941,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/us/reports/941-schedule-b,worker,create,941-schedule-b,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/us/reports/944-943-check,worker,create,944-943-check,org_admin|payroll_admin,tenant,,,payroll_generated_reports,no,
+POST,/api/payroll/us/reports/local-eit-annual,worker,create,local-eit-annual,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_statutory_records|payslip_items|payslip_revisions,no,
+POST,/api/payroll/us/reports/local-eit-return,worker,create,local-eit-return,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/us/reports/state-withholding-annual,worker,create,state-withholding-annual,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/us/reports/state-withholding-return,worker,create,state-withholding-return,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/us/reports/w2,worker,create,w2,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,

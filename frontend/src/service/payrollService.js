@@ -2415,6 +2415,21 @@ export const generateUsStateWhAnnual = async (payload) => {
   });
 };
 
+export const generateUsLocalEitReturn = async (payload) => {
+  return await api.post("/api/payroll/us/reports/local-eit-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generateUsLocalEitAnnual = async (payload) => {
+  return await api.post("/api/payroll/us/reports/local-eit-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
 export const generateUs944943Check = async (payload) => {
   return await api.post("/api/payroll/us/reports/944-943-check", {
     report_template_id: payload.reportTemplateId,
