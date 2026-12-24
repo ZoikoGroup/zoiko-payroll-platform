@@ -77,6 +77,9 @@ class OvertimeRuleResponse(BaseModel):
     overtime_hourly_rates: Dict[str, str] = Field(default_factory=dict, alias="overtimeHourlyRates")
     # True = overtime counts for income tax only; False = paid untaxed. Never part of statutory contributions either way.
     overtime_income_tax: bool = Field(True, alias="overtimeIncomeTax")
+    # Where overtime starts: "standard_day" (the standard working day) or "category_hours" (each category's expected hours).
+    threshold_source: str = Field("standard_day", alias="thresholdSource")
+    weekly_overtime_enabled: bool = Field(False, alias="weeklyOvertimeEnabled")
 
     @field_validator("overtime_hourly_rates", mode="before")
     @classmethod
@@ -174,6 +177,15 @@ class OvertimeRuleUpdate(BaseModel):
     # {currency: amount per hour}. The whole map is replaced; a currency left out (or blank) has no rate.
     overtime_hourly_rates: Optional[Dict[str, Any]] = Field(None, alias="overtimeHourlyRates")
     overtime_income_tax: Optional[bool] = Field(None, alias="overtimeIncomeTax")
+    threshold_source: Optional[str] = Field(None, alias="thresholdSource")
+    weekly_overtime_enabled: Optional[bool] = Field(None, alias="weeklyOvertimeEnabled")
+
+    @field_validator("threshold_source")
+    @classmethod
+    def _threshold_source(cls, value):
+        if value is not None and value not in ("standard_day", "category_hours"):
+            raise ValueError("thresholdSource must be standard_day or category_hours.")
+        return value
 
     @field_validator("overtime_hourly_rates")
     @classmethod

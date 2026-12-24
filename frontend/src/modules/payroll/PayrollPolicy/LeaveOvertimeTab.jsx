@@ -54,6 +54,12 @@ function StandardDayEditor({ stored, effective, packDefaultMinutes, countryCodes
   );
 }
 
+// Where overtime starts (attendance phase 2). Saved as overtimeRule.thresholdSource.
+export const THRESHOLD_CHOICES = [
+  { value: "standard_day", title: "Standard working day", text: "Everyone: time beyond the standard working day set on the left." },
+  { value: "category_hours", title: "Each category's expected hours", text: "Full Time after its hours, Part Time after its own (for example 4 h)." },
+];
+
 function ToggleRow({ title, text, ...toggle }) {
   return (
     <div className="flex items-start justify-between gap-4">
@@ -168,13 +174,35 @@ function OvertimeRules({ rule, currencies, errors, entitled, onChange }) {
         <NumberField label="Minimum overtime" unit="min" max="1440" disabled={off} value={rule.minimumOvertimeMinutes} error={errors.overtimeMinutes}
           onChange={(v) => onChange({ minimumOvertimeMinutes: v })} help="Extra time shorter than this is not counted at all." />
 
+        <div className="space-y-2 border-t border-border pt-4" data-testid="overtime-threshold">
+          <div className="flex items-center gap-1">
+            <h3 className="text-[13px] font-bold text-foreground">Overtime starts after</h3>
+            <HelpTip text="Countries whose law sets its own overtime hours keep those hours whatever you choose here." />
+          </div>
+          <div role="radiogroup" aria-label="Overtime starts after" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {THRESHOLD_CHOICES.map((c) => {
+              const on = (rule.thresholdSource || "standard_day") === c.value;
+              return (
+                <button key={c.value} type="button" role="radio" aria-checked={on} disabled={off} data-testid={`overtime-threshold-${c.value}`}
+                  onClick={() => onChange({ thresholdSource: c.value })}
+                  className={`rounded-[10px] border px-3 py-2 text-left text-[12px] ${on ? "border-primary bg-primary/5 text-foreground" : "border-border text-foreground-muted"} disabled:opacity-60`}>
+                  <span className="block font-semibold text-foreground">{c.title}</span>{c.text}
+                </button>
+              );
+            })}
+          </div>
+          <ToggleRow title="Also count weekly overtime"
+            text="Hours above the category's weekly hours (for example 40 h) are overtime too. Hours already counted as daily overtime are never paid twice."
+            checked={rule.weeklyOvertimeEnabled === true} disabled={off} onChange={(v) => onChange({ weeklyOvertimeEnabled: v })} />
+        </div>
+
         <div className="space-y-3 border-t border-border pt-4" data-testid="overtime-rate">
           <div className="flex items-center gap-1">
             <h3 className="text-[13px] font-bold text-foreground">Overtime payment rate per hour</h3>
             <HelpTip text="Your organisation's own amount for each overtime hour, in the currency the employee is paid in. Overtime = approved overtime hours × this rate. Salary, Basic, HRA and DA are not used." />
           </div>
           <p className="text-[11px] text-foreground-muted">
-            Overtime is counted for time worked beyond the standard working day. It is paid on top of the monthly gross, as its own line under Earnings.
+            Overtime is counted for time worked beyond {rule.thresholdSource === "category_hours" ? "each category's expected hours" : "the standard working day"}. It is paid on top of the monthly gross, as its own line under Earnings.
           </p>
           {missing.length > 0 && !off && (
             <p role="status" data-testid="overtime-not-set" className="flex items-start gap-2 rounded-[10px] border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-foreground">

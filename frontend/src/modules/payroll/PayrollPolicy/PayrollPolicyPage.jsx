@@ -210,11 +210,13 @@ function draftPayload(draft) {
     }));
   }
   if (payload.overtimeRule) {
-    const { enabled, approvalRequired, minimumOvertimeMinutes, overtimeHourlyRates, overtimeIncomeTax } = payload.overtimeRule;
+    const { enabled, approvalRequired, minimumOvertimeMinutes, overtimeHourlyRates, overtimeIncomeTax, thresholdSource, weeklyOvertimeEnabled } = payload.overtimeRule;
     payload.overtimeRule = {
       enabled, approvalRequired, minimumOvertimeMinutes: Number(minimumOvertimeMinutes),
       overtimeHourlyRates: cleanOvertimeRates(overtimeHourlyRates),
       overtimeIncomeTax: overtimeIncomeTax !== false,
+      thresholdSource: thresholdSource === "category_hours" ? "category_hours" : "standard_day",
+      weeklyOvertimeEnabled: weeklyOvertimeEnabled === true,
     };
   }
   if (payload.employeeCategories) {

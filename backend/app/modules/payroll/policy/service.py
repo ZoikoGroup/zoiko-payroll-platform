@@ -659,7 +659,12 @@ def _policy_overtime_snapshot(policy: PayrollPolicy) -> dict:
         "approval_required": bool(ot.approval_required),
         "overtime_hourly_rates": _rates_text(ot.overtime_hourly_rates),
         "overtime_income_tax": "Income tax only" if getattr(ot, "overtime_income_tax", True) is not False else "Not taxed",
+        "threshold_source": _THRESHOLD_TEXT.get(getattr(ot, "threshold_source", None) or "standard_day"),
+        "weekly_overtime_enabled": bool(getattr(ot, "weekly_overtime_enabled", False)),
     }
+
+
+_THRESHOLD_TEXT = {"standard_day": "Standard working day", "category_hours": "Each category's expected hours"}
 
 
 def _rates_text(rates) -> str | None:
@@ -699,6 +704,8 @@ def _policy_curated_changes(policy: PayrollPolicy, old_scalars: dict, old_overti
             new_val = _rates_text(new_val)
         elif field == "overtime_income_tax":
             new_val = "Income tax only" if new_val is not False else "Not taxed"
+        elif field == "threshold_source":
+            new_val = _THRESHOLD_TEXT.get(new_val or "standard_day")
         if _policy_value_text(old_val) != _policy_value_text(new_val):
             changes.append((f"Overtime · {field.replace('_', ' ').title()}", _policy_value_text(old_val), _policy_value_text(new_val)))
     for key, old_comp in old_allowances.items():

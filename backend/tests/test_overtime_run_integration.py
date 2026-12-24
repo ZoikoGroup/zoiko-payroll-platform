@@ -607,3 +607,26 @@ def test_trinidad_rows_split_paye_wages_and_nis_earnings(db, organization):
                  social_security=D("0"), employer_social_security=D("0"))
     row = service._tt_employee_rows(db, [slip])[0]
     assert row["salaryWages"] == 51250.0 and row["contributionPay"] == 50000.0
+
+
+def test_part_timer_overtime_follows_the_threshold_setting(db, organization):
+    """Attendance phase 2: a Part Time employee (4 h category) working 6 h gets no overtime by default (8 h standard day) and 2 h when
+    the policy says overtime starts after each category's expected hours. The setting is saved, audited and validated."""
+    import pytest
+    from pydantic import ValidationError
+    from app.modules.payroll.policy.schemas import OvertimeRuleUpdate
+    from app.modules.payroll.policy.service import get_active_policy
+    p = get_active_policy(db, organization.id)
+    pt = next((c for c in p.employee_categories if c.category == "part_time"), None)
+    if pt is None:
+        pytest.skip("no Part Time category on the default policy")
+    pt.expected_hours = 4; db.commit()
+    e = _employee(db, organization, employment_type="part_time"); _attend(db, organization, e, [(date(2026, 1, 5), 6)])
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    assert get_active_policy(db, organization.id).overtime_rule.threshold_source == "standard_day"
+    assert _ot(_preview(db, organization, e)) == 0
+    _policy(db, organization, thresholdSource="category_hours")
+    assert get_active_policy(db, organization.id).overtime_rule.threshold_source == "category_hours"
+    assert _ot(_preview(db, organization, e)) == D("500.00")                       # 2 h x 250
+    with pytest.raises(ValidationError):
+        OvertimeRuleUpdate(thresholdSource="weekly")

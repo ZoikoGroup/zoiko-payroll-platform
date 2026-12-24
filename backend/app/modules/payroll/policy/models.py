@@ -22,7 +22,7 @@ explicitly switched onto a non-default policy.
 import enum
 from sqlalchemy import (
     Column, Integer, String, Date, DateTime, Boolean,
-    ForeignKey, Text, UniqueConstraint, Index, JSON, Numeric, true,
+    ForeignKey, Text, UniqueConstraint, Index, JSON, Numeric, true, false,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -275,6 +275,12 @@ class PolicyOvertimeRule(Base):
     # True (default) = overtime counts for the country's income tax only (TDS / PAYE / federal + state ...), never for statutory
     # contributions (PF, ESI, PT, NI, Social Security, CPP ...); False = overtime is paid untaxed. engine/resolver.calculate_payroll.
     overtime_income_tax = Column(Boolean, nullable=False, default=True, server_default=true())
+    # Where overtime starts when the country's pack sets no thresholds (migration a3d8f1c6e9b4, 2026-12-24):
+    # "standard_day" (default) = the policy's standard working day for everyone; "category_hours" = each employee's
+    # category expected hours (Part Time 4h -> overtime after 4h). weekly_overtime_enabled also counts hours above the
+    # category's weekly hours, minus what was already counted per day.
+    threshold_source = Column(String(20), nullable=False, default="standard_day", server_default="standard_day")
+    weekly_overtime_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
 
     # Multiplier-era columns (migration b9e5c1a7d3f4), NO LONGER READ OR WRITTEN since
     # e4b7c2d9f1a6: kept so the change is additive; past payslips carry their own frozen facts.

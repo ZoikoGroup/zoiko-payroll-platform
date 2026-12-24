@@ -152,10 +152,15 @@ def normalize_pack(country: Optional[str], rate_map: dict) -> tuple:
 
 
 def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_day_minutes: int, weekly_working_days: int = 5,
-                 currency: Optional[str] = None) -> dict:
+                 currency: Optional[str] = None, threshold_day_minutes: Optional[int] = None, threshold_label: Optional[str] = None,
+                 weekly_threshold_minutes: Optional[int] = None) -> dict:
     """The overtime rule for a country: {configured, mode ('statutory' | 'organisation_rate'), source, basis, dailyThresholdMin,
     weeklyThresholdMin, tier1Multiplier, tier2Multiplier, tier2AfterWeeklyMin, divisor, divisorSource, hourlyRate, currency, decimals,
-    reason}. configured=False carries the reason; nothing is guessed."""
+    reason, thresholdLabel}. configured=False carries the reason; nothing is guessed.
+
+    Where the pack sets no thresholds of its own, overtime starts after `threshold_day_minutes` (the employee's category expected
+    hours, when the Payroll Policy says so) or else the standard working day; `weekly_threshold_minutes` (Payroll Policy "also count
+    weekly overtime") adds a weekly threshold on top, so the basis becomes "both" and no minute is paid twice."""
     c = (country or "").upper()
     cur = (currency or "").upper() or None
     rm, extras = normalize_pack(c, rate_map)
@@ -188,9 +193,21 @@ def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_d
         basis = "both" if (daily is not None and weekly is not None) else ("daily" if daily is not None else "weekly")
         d_thr, w_thr = daily, weekly
         source_parts.append("pack:thresholds")
+        label = "the country's overtime hours"
     else:
-        basis, d_thr, w_thr = "daily", std, None
-        source_parts.append("policy:standard working day")
+        basis, w_thr = "daily", None
+        if threshold_day_minutes:
+            d_thr = Decimal(int(threshold_day_minutes)) / 60
+            source_parts.append("policy:category expected hours")
+            label = threshold_label or "the category's expected hours"
+        else:
+            d_thr = std
+            source_parts.append("policy:standard working day")
+            label = "Standard working day"
+        if weekly_threshold_minutes:
+            basis, w_thr = "both", Decimal(int(weekly_threshold_minutes)) / 60
+            source_parts.append("policy:weekly hours")
+    pack_weekly = weekly                                  # the statutory hourly divisor never follows the policy's own weekly hours
 
     divisor = divisor_source = None
     if mode == "statutory":
@@ -200,7 +217,7 @@ def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_d
             divisor = _hours_key(rm, "fr_fulltime_monthly_hours")
             divisor_source = "pack:fr_fulltime_monthly_hours" if divisor is not None else None
         if divisor is None:
-            weekly_std = (w_thr if w_thr is not None else std * Decimal(int(weekly_working_days or 5)))
+            weekly_std = (pack_weekly if pack_weekly is not None else std * Decimal(int(weekly_working_days or 5)))
             divisor = weekly_std * 52 / 12          # NOT rounded: 173.333..., so hourly = base x 12 / (weekly hours x 52) exactly
             divisor_source = "policy: weekly standard hours x 52 / 12"
     return {"configured": True, "country": c, "mode": mode, "source": "+".join(source_parts), "basis": basis,
@@ -208,7 +225,7 @@ def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_d
             "weeklyThresholdMin": int((w_thr * 60).to_integral_value()) if w_thr is not None else None,
             "tier1Multiplier": mult1, "tier2Multiplier": mult2,
             "tier2AfterWeeklyMin": int((after * 60).to_integral_value()) if after is not None else None,
-            "standardDayMin": int(standard_day_minutes or 480),
+            "standardDayMin": int(standard_day_minutes or 480), "thresholdLabel": label,
             "divisor": divisor, "divisorSource": divisor_source, "hourlyRate": flat_rate, "currency": cur, "decimals": places,
             "baseLock": extras["baseLock"], "restDayScope": extras["restDayScope"],
             "sundayMultiplier": extras["sundayMultiplier"], "publicHolidayMultiplier": extras["publicHolidayMultiplier"]}
