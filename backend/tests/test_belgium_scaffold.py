@@ -185,7 +185,7 @@ def test_onboarding_refused_with_planned_row_and_an_active_canonical_pack(db):
 
 def test_e2e_belgium_listed_in_tax_schemas_and_an_org_can_select_it(db):
     from app.modules.organizations.models import Organization
-    from tests._mx_employer_helpers import http, make_org, principal
+    from tests._mx_employer_helpers import SUPER_ADMIN, http, make_org, principal
 
     # Gate removal (2026-11-25): like Spain, changing an existing organisation's
     # country is not registry-gated; registration / checkout still need an Active pack.
@@ -196,7 +196,13 @@ def test_e2e_belgium_listed_in_tax_schemas_and_an_org_can_select_it(db):
         assert listing.status_code == 200
         body = listing.json()
         assert {"code": "BE", "name": "Belgium"} in body["countries"] and "BE" in body["schemas"]
-        r = c.put("/api/organizations/me", json={"country": "Belgium"})
+        # Edit Organization (2026-12-24): an Org Admin can't fill an empty country; support (Super Admin) sets it.
+        refused = c.put("/api/organizations/me", json={"country": "Belgium"})
+    assert refused.status_code == 400 and "isn't set" in refused.text, refused.text
+    from types import SimpleNamespace
+
+    with http(db, SimpleNamespace(**vars(SUPER_ADMIN), email="support@example.com")) as c:
+        r = c.put(f"/api/organizations/{t.org.id}", json={"country": "Belgium"})
     assert r.status_code == 200, r.text
     db.expire_all()
     assert db.get(Organization, t.org.id).country == "Belgium"

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   getOrganizationDetails,
   updateOrganizationDetails,
@@ -7,9 +7,10 @@ import {
   uploadOrganizationLogo,
 } from "../../service/orgAdminService";
 import { useOrganization } from "../../context/OrganizationContext";
-import { X, CheckCircle, AlertTriangle, RefreshCw, Upload } from "lucide-react";
+import { X, CheckCircle, AlertTriangle, RefreshCw, Upload, Lock } from "lucide-react";
 import { getRegistrationTaxFields, getJurisdictionCode, getJurisdictionTaxFields, isJurisdictionTaxValueValid } from "../../utils/jurisdictionTax";
-import { getCurrencyForJurisdiction, getCurrencyInfo, getCurrencySelectOptions } from "../../utils/currency";
+import { getCurrencyForJurisdiction, getCurrencyInfo } from "../../utils/currency";
+import { orgProfileForm, orgProfileChanges, orgProfileErrors, orgSaveErrorMessage, ORG_NAME_MAX } from "../../utils/orgProfileEdit";
 
 const styles = `
   @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap');
@@ -66,6 +67,9 @@ const styles = `
   }
   .dark .org-dash .btn-ghost:hover{ background:var(--glass-solid); }
   .dark .org-dash .banner-text{ color:#FFB4C0; }
+  .dark .org-dash .locked-section{ background:rgba(255,255,255,0.03); }
+  .dark .org-dash .save-error{ color:#FCA5A5; background:rgba(248,113,113,0.10); border-color:rgba(248,113,113,0.30); }
+  .dark .org-dash .modal-foot{ background:rgba(255,255,255,0.025); }
   .dark .org-dash .glass{
     box-shadow:0 1px 0 rgba(255,255,255,0.05) inset, 0 20px 40px -26px rgba(0,0,0,0.4);
   }
@@ -272,6 +276,7 @@ const styles = `
   .org-dash .modal{
     width:100%; max-width:560px; max-height:88vh; display:flex; flex-direction:column; overflow:hidden;
   }
+  .org-dash .modal.modal-edit-org{ max-width:760px; max-height:90vh; }
   .org-dash .modal-head{
     display:flex; align-items:flex-start; justify-content:space-between; gap:12px;
     padding:22px 26px 18px; border-bottom:1px solid var(--glass-border);
@@ -284,7 +289,38 @@ const styles = `
     display:flex; align-items:center; justify-content:center;
   }
   .org-dash .modal-close:hover{ color:var(--ink); border-color:rgba(28,24,40,0.18); }
-  .org-dash .modal-body{ padding:20px 26px; overflow-y:auto; display:flex; flex-direction:column; gap:16px; }
+  .org-dash .modal-body{ padding:20px 26px; overflow-y:auto; display:flex; flex-direction:column; gap:16px; flex:1 1 auto; min-height:0; }
+  .org-dash .modal-edit-org .modal-body{ gap:22px; }
+  .org-dash .form-section{ display:flex; flex-direction:column; gap:12px; }
+  .org-dash .form-section + .form-section{ padding-top:18px; border-top:1px solid var(--glass-border); }
+  .org-dash .form-section-title{
+    display:flex; align-items:center; gap:6px; margin:0; font-size:12px; font-weight:700;
+    text-transform:uppercase; letter-spacing:0.06em; color:var(--ink-soft);
+  }
+  .org-dash .form-field .req{ color:var(--danger, #dc2626); }
+  .org-dash .field-hint{ font-size:11.5px; color:var(--ink-faint); margin:5px 0 0; line-height:1.45; }
+  .org-dash .field-error{ font-size:11.5px; color:var(--danger, #dc2626); margin:5px 0 0; }
+  .org-dash .form-field .has-error{ border-color:var(--danger, #dc2626); }
+  .org-dash .locked-section{
+    background:rgba(28,24,40,0.03); border:1px dashed var(--glass-border); border-radius:14px; padding:16px;
+  }
+  .org-dash .form-section + .locked-section{ border-top:1px dashed var(--glass-border); padding-top:16px; }
+  .org-dash .locked-note{ font-size:12px; color:var(--ink-soft); margin:0; line-height:1.5; }
+  .org-dash .locked-label{
+    display:flex; align-items:center; gap:5px; font-size:11.5px; font-weight:600; color:var(--ink-soft);
+    margin-bottom:6px; letter-spacing:0.02em;
+  }
+  .org-dash .locked-value{
+    min-height:40px; display:flex; align-items:center; padding:0 12px; border-radius:11px; font-size:13.5px;
+    color:var(--ink); background:transparent; border:1px solid var(--glass-border); cursor:default; user-select:text;
+  }
+  .org-dash .locked-value.is-empty{ color:var(--ink-faint); font-style:italic; }
+  .org-dash .save-error{
+    display:flex; align-items:flex-start; gap:8px; margin:0 26px 12px; padding:10px 12px; border-radius:10px;
+    font-size:12.5px; color:var(--danger, #b91c1c); background:rgba(220,38,38,0.08); border:1px solid rgba(220,38,38,0.25);
+  }
+  .org-dash .foot-note{ margin-right:auto; align-self:center; font-size:12px; color:var(--ink-faint); }
+  .org-dash .modal-foot .btn:disabled{ opacity:0.55; cursor:not-allowed; }
   .org-dash .logo-picker{ display:flex; align-items:center; gap:16px; }
   .org-dash .logo-preview{
     width:64px; height:64px; border-radius:14px; flex:none; overflow:hidden;
@@ -293,13 +329,23 @@ const styles = `
   }
   .org-dash .logo-preview img{ width:100%; height:100%; object-fit:contain; }
   .org-dash .form-grid{ display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .org-dash .form-grid.form-grid-3{ grid-template-columns:repeat(3, 1fr); }
+  @media (max-width:767px){
+    .org-dash .modal-edit-org .form-grid, .org-dash .modal-edit-org .form-grid.form-grid-3{ grid-template-columns:1fr; }
+    .org-dash .modal.modal-edit-org{ max-height:94vh; }
+    .org-dash .modal-edit-org .modal-head, .org-dash .modal-edit-org .modal-body, .org-dash .modal-edit-org .modal-foot{ padding-left:16px; padding-right:16px; }
+    .org-dash .modal-edit-org .save-error{ margin-left:16px; margin-right:16px; }
+    .org-dash .modal-edit-org .foot-note{ display:none; }
+  }
   .org-dash .form-field label{ display:block; font-size:11.5px; font-weight:600; color:var(--ink-soft); margin-bottom:6px; letter-spacing:0.02em; }
-  .org-dash .form-field input, .org-dash .form-field textarea{
+  .org-dash .form-field input, .org-dash .form-field textarea, .org-dash .modal-edit-org .form-field select{
     width:100%; font-family:'Inter', sans-serif; font-size:13.5px; color:var(--ink);
     background:var(--glass-solid); border:1px solid var(--glass-border); border-radius:11px;
     padding:11px 14px; outline:none; transition:border-color .18s ease, box-shadow .18s ease;
   }
-  .org-dash .form-field input:focus, .org-dash .form-field textarea:focus{
+  .org-dash .modal-edit-org .form-field input, .org-dash .modal-edit-org .form-field select{ min-height:40px; padding:8px 12px; }
+  .org-dash .modal-edit-org .form-field textarea{ padding:9px 12px; resize:vertical; }
+  .org-dash .form-field input:focus, .org-dash .form-field textarea:focus, .org-dash .modal-edit-org .form-field select:focus{
     border-color:rgba(8,124,193,0.5); box-shadow:0 0 0 3px var(--accent-soft);
   }
   .org-dash .form-field .mono{ font-family:'IBM Plex Mono', monospace; font-size:13px; }
@@ -367,23 +413,35 @@ const StatTile = ({ glowColor, label, value, sub, valueColor }) => (
   </div>
 );
 
-const EditField = ({ label, value, onChange, textarea, mono, disabled, hint }) => {
+const EditField = ({ id, label, value, onChange, textarea, mono, required, hint, error, maxLength, type = "text", placeholder }) => {
   const Tag = textarea ? "textarea" : "input";
   return (
     <div className="form-field">
-      <label>{label}</label>
+      <label htmlFor={id}>{label}{required && <span className="req" aria-hidden="true"> *</span>}</label>
       <Tag
-        type="text"
+        id={id}
+        type={textarea ? undefined : type}
         value={value || ""}
         onChange={(e) => onChange(e.target.value)}
-        rows={textarea ? 3 : undefined}
-        className={mono ? "mono" : undefined}
-        disabled={disabled}
+        rows={textarea ? 2 : undefined}
+        className={[mono ? "mono" : "", error ? "has-error" : ""].filter(Boolean).join(" ") || undefined}
+        aria-invalid={error ? "true" : undefined}
+        aria-describedby={error ? `${id}-error` : undefined}
+        maxLength={maxLength}
+        placeholder={placeholder}
       />
-      {hint && <p style={{ fontSize: 11, color: "var(--ink-faint)", marginTop: 4 }}>{hint}</p>}
+      {error ? <p className="field-error" id={`${id}-error`}>{error}</p> : hint ? <p className="field-hint">{hint}</p> : null}
     </div>
   );
 };
+
+// Read-only jurisdiction value with a lock: the organization's country, currency and state drive payroll.
+const LockedField = ({ label, value, empty = "Not set" }) => (
+  <div className="form-field locked-field">
+    <span className="locked-label"><Lock className="w-3 h-3" aria-hidden="true" /> {label}</span>
+    <div className={`locked-value${value ? "" : " is-empty"}`} aria-readonly="true">{value || empty}</div>
+  </div>
+);
 
 function WorkforceRing({ total, active, hrAdmins }) {
   const safeTotal = total || 0;
@@ -475,7 +533,10 @@ export default function OrgAdminOrganizationPage() {
   const [error, setError] = useState(null);
   const [showEdit, setShowEdit] = useState(false);
   const [editForm, setEditForm] = useState({});
+  const [editErrors, setEditErrors] = useState({});
+  const [saveError, setSaveError] = useState(null);
   const [saving, setSaving] = useState(false);
+  const modalBodyRef = useRef(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [toast, setToast] = useState({ msg: null, type: "success" });
 
@@ -499,46 +560,63 @@ export default function OrgAdminOrganizationPage() {
   useEffect(() => { fetchAll(); }, []);
 
   const openEdit = () => {
-    setEditForm({
-      name: org.name || "",
-      industry: org.industry || "",
-      companyType: org.company_type || "",
-      address: org.address || "",
-      city: org.city || "",
-      state: org.state || "",
-      country: org.country || "",
-      currency: org.currency || "",
-      taxIds: { ...(org.tax_identifiers || {}) },
-    });
+    setEditForm(orgProfileForm(org));
+    setEditErrors({});
+    setSaveError(null);
     setShowEdit(true);
   };
 
-  // Registration IDs for the country being edited (TAN, PAN, GSTIN, signatory ...).
-  const editTaxFields = showEdit ? getJurisdictionTaxFields(getJurisdictionCode(editForm.country || org?.country)) : [];
+  // Registration IDs for the organization's (fixed) country: TAN, PAN, GSTIN, signatory ...
+  const editTaxFields = showEdit ? getJurisdictionTaxFields(getJurisdictionCode(org?.country)) : [];
   const editTaxInvalid = editTaxFields.find((f) => !isJurisdictionTaxValueValid(f, (editForm.taxIds || {})[f.key]));
-  const setTaxId = (key, value) => setEditForm({ ...editForm, taxIds: { ...(editForm.taxIds || {}), [key]: value } });
+  const editChanges = showEdit && org ? orgProfileChanges(org, editForm, editTaxFields) : {};
+  const editDirty = Object.keys(editChanges).length > 0;
+  const setField = (key, value) => {
+    setEditForm((f) => ({ ...f, [key]: value }));
+    if (editErrors[key]) setEditErrors((e) => ({ ...e, [key]: undefined }));
+  };
+  const setTaxId = (key, value) => setEditForm((f) => ({ ...f, taxIds: { ...(f.taxIds || {}), [key]: value } }));
+
+  // Close / Cancel / Escape / clicking outside: ask first only when something was typed.
+  const requestCloseEdit = () => {
+    if (saving) return;
+    if (editDirty && !window.confirm("Discard your changes?")) return;
+    setShowEdit(false);
+  };
+
+  // Open at the top every time.
+  useEffect(() => {
+    if (showEdit && modalBodyRef.current) modalBodyRef.current.scrollTop = 0;
+  }, [showEdit]);
+
+  // Escape closes (re-bound each render so it sees the latest form).
+  useEffect(() => {
+    if (!showEdit) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") requestCloseEdit(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const handleSave = async () => {
+    if (saving || !editDirty) return;
+    const errors = orgProfileErrors(editForm, org);
+    setEditErrors(errors);
+    if (Object.keys(errors).length || editTaxInvalid) {
+      setSaveError("Fix the highlighted fields first.");
+      return;
+    }
     setSaving(true);
+    setSaveError(null);
     try {
-      // Send only the IDs that changed; a cleared field is sent blank so it is removed.
-      const before = org.tax_identifiers || {};
-      const taxIdentifiers = {};
-      editTaxFields.forEach((f) => {
-        const now = String((editForm.taxIds || {})[f.key] || "").trim();
-        if (now !== String(before[f.key] || "").trim()) taxIdentifiers[f.key] = now;
-      });
-      const payload = { ...editForm, taxIdentifiers };
-      // Country and currency are fixed after creation; the server refuses a change, so they are not sent.
-      if (org.country) delete payload.country;
-      if (org.country || org.currency) delete payload.currency;
-      await updateOrganizationDetails(payload);
+      // Only the changed profile fields; country, currency and state are never sent.
+      await updateOrganizationDetails(editChanges);
       setShowEdit(false);
-      setToast({ msg: "Organization updated successfully.", type: "success" });
+      setToast({ msg: "Organization details saved.", type: "success" });
       fetchAll();
       refreshOrgContext();
     } catch (err) {
-      setToast({ msg: err.response?.data?.detail || err.message || "Failed to update.", type: "error" });
+      // Keep the modal open with what was typed.
+      setSaveError(orgSaveErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -887,18 +965,18 @@ export default function OrgAdminOrganizationPage() {
       )}
 
       {showEdit && (
-        <div className="modal-overlay" onClick={() => setShowEdit(false)}>
-          <div className="glass modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) requestCloseEdit(); }}>
+          <div className="glass modal modal-edit-org" role="dialog" aria-modal="true" aria-labelledby="edit-org-title">
             <div className="modal-head">
               <div>
-                <h2 className="modal-title">Edit Organization</h2>
-                <p className="modal-sub">Update your organization details</p>
+                <h2 className="modal-title" id="edit-org-title">Edit organization</h2>
+                <p className="modal-sub">Update your organization&apos;s profile. Jurisdiction and payroll settings are fixed.</p>
               </div>
-              <button className="modal-close" onClick={() => setShowEdit(false)}><X className="w-4 h-4" /></button>
+              <button type="button" className="modal-close" onClick={requestCloseEdit} aria-label="Close"><X className="w-4 h-4" /></button>
             </div>
-            <div className="modal-body">
-              <div className="form-field">
-                <label>Organization Logo</label>
+            <div className="modal-body" ref={modalBodyRef}>
+              <section className="form-section">
+                <h3 className="form-section-title">Organization information</h3>
                 <div className="logo-picker">
                   <div className="logo-preview">
                     {org.logo_data_uri ? (
@@ -907,105 +985,107 @@ export default function OrgAdminOrganizationPage() {
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M4 21V7L12 3L20 7V21H4Z" stroke="#fff" strokeWidth="1.7" strokeLinejoin="round" /></svg>
                     )}
                   </div>
-                  <label className="btn btn-ghost" style={{ cursor: uploadingLogo ? "not-allowed" : "pointer" }}>
-                    <Upload className="w-3.5 h-3.5" />
-                    {uploadingLogo ? "Uploading…" : "Upload logo"}
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png,.svg,image/svg+xml"
-                      onChange={handleLogoChange}
-                      disabled={uploadingLogo}
-                      style={{ display: "none" }}
-                    />
-                  </label>
+                  <div>
+                    <label className="btn btn-ghost" style={{ cursor: uploadingLogo ? "not-allowed" : "pointer" }}>
+                      <Upload className="w-3.5 h-3.5" />
+                      {uploadingLogo ? "Uploading…" : "Upload logo"}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png,.svg,image/svg+xml"
+                        onChange={handleLogoChange}
+                        disabled={uploadingLogo}
+                        style={{ display: "none" }}
+                      />
+                    </label>
+                    <p className="field-hint">PNG, JPG or SVG, up to 2 MB. Saved straight away.</p>
+                  </div>
                 </div>
-                <p style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 8 }}>PNG, JPG or SVG, up to 2 MB.</p>
-              </div>
-              <EditField label="Organization Name" value={editForm.name} onChange={(v) => setEditForm({ ...editForm, name: v })} />
-              <EditField label="Company Type" value={editForm.companyType} onChange={(v) => setEditForm({ ...editForm, companyType: v })} />
-              <EditField label="Industry" value={editForm.industry} onChange={(v) => setEditForm({ ...editForm, industry: v })} />
-              <EditField label="Address" value={editForm.address} onChange={(v) => setEditForm({ ...editForm, address: v })} textarea />
-              <div className="form-grid">
-                <EditField label="City" value={editForm.city} onChange={(v) => setEditForm({ ...editForm, city: v })} />
-                <EditField label="State" value={editForm.state} onChange={(v) => setEditForm({ ...editForm, state: v })} />
-              </div>
-              <EditField
-                label="Country"
-                value={editForm.country}
-                onChange={(v) => setEditForm({ ...editForm, country: v })}
-                disabled={Boolean(org.country)}
-                hint={org.country ? "Fixed when the organization was created. Contact support if it was registered wrongly." : undefined}
-              />
-              <div className="form-field">
-                <label>Currency</label>
-                <select
-                  value={editForm.currency || ""}
-                  onChange={(e) => setEditForm({ ...editForm, currency: e.target.value })}
-                  disabled={Boolean(org.country || org.currency)}
-                  className="mono"
-                  style={{
-                    width: "100%", fontFamily: "'IBM Plex Mono', monospace", fontSize: 13,
-                    color: "var(--ink)", background: "var(--glass-solid)",
-                    border: "1px solid var(--glass-border)", borderRadius: 11,
-                    padding: "11px 14px", outline: "none",
-                  }}
-                >
-                  <option value="">Auto-detect from jurisdiction</option>
-                  {getCurrencySelectOptions().map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-                <p style={{ fontSize: 11, color: "var(--ink-faint)", marginTop: 4 }}>
-                  {editForm.country
-                    ? `Jurisdiction default: ${getCurrencyForJurisdiction(getJurisdictionCode(editForm.country))?.code || "N/A"}`
-                    : "Select a country first to see the jurisdiction default"}
+                <EditField id="org-name" label="Organization name" required value={editForm.name} maxLength={ORG_NAME_MAX}
+                  onChange={(v) => setField("name", v)} error={editErrors.name} />
+              </section>
+
+              <section className="form-section">
+                <h3 className="form-section-title">Business information</h3>
+                <div className="form-grid">
+                  <EditField id="org-company-type" label="Company type" value={editForm.companyType}
+                    onChange={(v) => setField("companyType", v)}
+                    hint="Shown on statutory forms (for India, also the employer category)." />
+                  <EditField id="org-industry" label="Industry" value={editForm.industry} onChange={(v) => setField("industry", v)} />
+                </div>
+              </section>
+
+              <section className="form-section">
+                <h3 className="form-section-title">Registered address</h3>
+                <EditField id="org-address" label="Address" value={editForm.address} onChange={(v) => setField("address", v)} textarea />
+                <div className="form-grid">
+                  <EditField id="org-city" label="City" value={editForm.city} onChange={(v) => setField("city", v)} />
+                </div>
+              </section>
+
+              <section className="form-section locked-section" aria-label="Jurisdiction and payroll (read-only)">
+                <h3 className="form-section-title"><Lock className="w-3.5 h-3.5" aria-hidden="true" /> Jurisdiction &amp; payroll</h3>
+                <p className="locked-note">
+                  Organization jurisdiction is permanently fixed. It was set at registration and drives tax, statutory
+                  deductions and contributions. Contact support if it was registered wrongly.
                 </p>
-              </div>
+                <div className="form-grid form-grid-3">
+                  <LockedField label="Country" value={org.country} empty="Not set – contact support" />
+                  <LockedField label="Currency" value={org.currency || getCurrencyForJurisdiction(getJurisdictionCode(org.country))?.code} />
+                  <LockedField label="State / region" value={org.state} />
+                </div>
+              </section>
+
+              <section className="form-section">
+                <h3 className="form-section-title">Contact information</h3>
+                <div className="form-grid">
+                  <EditField id="org-email" label="Contact email" type="email" value={editForm.email}
+                    onChange={(v) => setField("email", v)} error={editErrors.email} placeholder="payroll@company.com" />
+                  <EditField id="org-phone" label="Contact phone" type="tel" value={editForm.phone}
+                    onChange={(v) => setField("phone", v)} error={editErrors.phone} placeholder="+44 7700 900123" />
+                </div>
+              </section>
+
               {editTaxFields.length > 0 && (
-                <div className="form-field">
-                  <label>Tax &amp; registration</label>
-                  <p style={{ fontSize: 11.5, color: "var(--ink-faint)", margin: "0 0 8px" }}>
+                <section className="form-section">
+                  <h3 className="form-section-title">Tax &amp; registration</h3>
+                  <p className="field-hint" style={{ marginTop: -4 }}>
                     Used on payslips, reports and statutory forms. Changes here also update Company Compliance.
                   </p>
-                  {editTaxFields.map((f) => {
-                    const value = (editForm.taxIds || {})[f.key] || "";
-                    const invalid = !isJurisdictionTaxValueValid(f, value);
-                    return f.options ? (
-                      <div className="form-field" key={f.key}>
-                        <label>{f.label}</label>
-                        <select
-                          value={value}
-                          onChange={(e) => setTaxId(f.key, e.target.value)}
-                          style={{
-                            width: "100%", fontSize: 13, color: "var(--ink)", background: "var(--glass-solid)",
-                            border: "1px solid var(--glass-border)", borderRadius: 11, padding: "11px 14px", outline: "none",
-                          }}
-                        >
-                          <option value="">Not set</option>
-                          {f.options.map((o) => <option key={o} value={o}>{o}</option>)}
-                        </select>
-                      </div>
-                    ) : (
-                      <div key={f.key}>
-                        <EditField label={f.primary ? `${f.label} (main tax number)` : f.label} value={value}
+                  <div className="form-grid">
+                    {editTaxFields.map((f) => {
+                      const value = (editForm.taxIds || {})[f.key] || "";
+                      const invalid = !isJurisdictionTaxValueValid(f, value);
+                      return f.options ? (
+                        <div className="form-field" key={f.key}>
+                          <label htmlFor={`org-tax-${f.key}`}>{f.label}</label>
+                          <select id={`org-tax-${f.key}`} value={value} onChange={(e) => setTaxId(f.key, e.target.value)}>
+                            <option value="">Not set</option>
+                            {f.options.map((o) => <option key={o} value={o}>{o}</option>)}
+                          </select>
+                        </div>
+                      ) : (
+                        <EditField key={f.key} id={`org-tax-${f.key}`}
+                          label={f.primary ? `${f.label} (main tax number)` : f.label} value={value}
                           onChange={(v) => setTaxId(f.key, f.complianceOnly ? v : v.toUpperCase())}
-                          mono={!f.complianceOnly} />
-                        {invalid && (
-                          <p style={{ fontSize: 11, color: "var(--danger, #dc2626)", marginTop: -6 }}>
-                            Not a valid {f.label} (e.g. {f.example}).
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                          mono={!f.complianceOnly}
+                          error={invalid ? `Not a valid ${f.label} (e.g. ${f.example}).` : undefined} />
+                      );
+                    })}
+                  </div>
+                </section>
               )}
             </div>
+            {saveError && (
+              <div className="save-error" role="alert">
+                <AlertTriangle className="w-4 h-4" aria-hidden="true" /> {saveError}
+              </div>
+            )}
             <div className="modal-foot">
-              <button className="btn btn-ghost" onClick={() => setShowEdit(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleSave} disabled={saving || Boolean(editTaxInvalid)}
-                title={editTaxInvalid ? `Fix ${editTaxInvalid.label} first` : undefined}>
-                {saving ? "Saving..." : "Save Changes"}
+              <span className="foot-note">{editDirty ? "Unsaved changes" : "No changes yet"}</span>
+              <button type="button" className="btn btn-ghost" onClick={requestCloseEdit} disabled={saving}>Cancel</button>
+              <button type="button" className="btn btn-primary" onClick={handleSave} disabled={saving || !editDirty || Boolean(editTaxInvalid)}
+                title={editTaxInvalid ? `Fix ${editTaxInvalid.label} first` : !editDirty ? "Nothing to save yet" : undefined}>
+                {saving ? "Saving…" : "Save changes"}
               </button>
             </div>
           </div>

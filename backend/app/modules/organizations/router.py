@@ -110,33 +110,75 @@ def _read_logo_data_uri(logo_ref: str | None) -> str | None:
     return f"data:{mime};base64,{encoded}"
 
 
-def _refuse_country_currency_change(org, fields: dict) -> None:
-    """Country and currency are fixed once the organization has them: statutory packs, compliance records and employer
-    registrations are all built for that country. Sending the value it already has is accepted (the edit form posts the
-    whole record); setting one that is still empty is the initial setup. A different value is refused."""
+_PHONE_CHARS = set("0123456789 +-().")
+_PROFILE_TEXT_FIELDS = ("organization_name", "industry", "company_type", "address", "city", "phone")
+
+
+def _same_text(a, b) -> bool:
+    return (a or "").strip().lower() == (b or "").strip().lower()
+
+
+def _refuse_protected_changes(org, fields: dict, *, by_super_admin: bool) -> None:
+    """Jurisdiction fields an ordinary profile edit must never change (statutory packs, tax, contributions, compliance
+    records and reports are all built for them). Resending the value the organization already has is accepted and not
+    written (older screens post the whole record); anything else is refused before any field is saved.
+
+      * country:  fixed once set. An empty country is filled only by a Super Admin (once, through the jurisdiction check).
+      * currency: follows the country; a different currency is refused for everyone.
+      * state:    used by payroll (the German church-tax default, state-scoped packs); only a Super Admin may change it.
+    """
     if "country" in fields:
-        new = (fields["country"] or "").strip()
-        have = (org.country or "").strip()
-        if have and new and new.lower() != have.lower():
-            raise BadRequestException(
-                "The organization's country cannot be changed after it is created. Contact support if the country "
-                "was registered wrongly.")
-        if not new or have:          # empty, or the same country as it already has: nothing to write
+        new, have = (fields["country"] or "").strip(), (org.country or "").strip()
+        if not new or _same_text(new, have):
             fields.pop("country")
+        elif have:
+            raise BadRequestException(
+                "The organization's country is permanently fixed. It was set at registration. Contact support if it "
+                "was registered wrongly.")
+        elif not by_super_admin:
+            raise BadRequestException("The organization's country isn't set. Ask support to set it.")
+        else:
+            fields["country"] = new
     if "currency" in fields:
         new = (fields["currency"] or "").strip().upper()
         current = (org.currency or "").strip().upper()
-        if not current and (org.country or "").strip():
+        country = fields.get("country") or org.country
+        if not current and (country or "").strip():
             from app.core.jurisdiction import get_jurisdiction_code
             from app.modules.payroll.service import get_currency_for_jurisdiction
 
-            current = (get_currency_for_jurisdiction(get_jurisdiction_code(org.country)) or "").upper()
+            current = (get_currency_for_jurisdiction(get_jurisdiction_code(country)) or "").upper()
         if new and current and new != current:
             raise BadRequestException(
-                "The organization's currency cannot be changed after it is created. It follows the organization's "
-                "country.")
+                "The organization's currency cannot be changed. It follows the organization's country.")
         if not new or current:       # empty, or the currency it already has: nothing to write
             fields.pop("currency")
+    if "state" in fields:
+        new, have = (fields["state"] or "").strip(), (org.state or "").strip()
+        if _same_text(new, have):
+            fields.pop("state")
+        elif not by_super_admin:
+            raise BadRequestException(
+                "The organization's state is used by payroll (for example the German church-tax default). Ask "
+                "support to change it.")
+        else:
+            fields["state"] = new or None
+
+
+def _clean_profile_fields(fields: dict) -> None:
+    """Ordinary profile fields: trimmed; an empty name is refused; an empty value clears any other field; the phone may
+    hold digits, spaces and + - ( ) only. Fields that were not sent are never touched."""
+    for key in _PROFILE_TEXT_FIELDS:
+        if key in fields and fields[key] is not None:
+            fields[key] = str(fields[key]).strip()
+    if "organization_name" in fields and not fields["organization_name"]:
+        raise BadRequestException("Organization name is required.")
+    for key in ("industry", "company_type", "address", "city", "phone"):
+        if key in fields and fields[key] == "":
+            fields[key] = None
+    phone = fields.get("phone")
+    if phone and (len(phone) > 40 or not set(phone) <= _PHONE_CHARS):
+        raise BadRequestException("Phone number can contain digits, spaces and + - ( ) . only (at most 40 characters).")
 
 
 # ── Org-scoped (own organization only) ──────────────────────────────────────
@@ -197,7 +239,9 @@ def update_my_organization(
     if fields.get("currency"):
         require_entitlement(MULTI_CURRENCY)(current_user=current_user, db=db)
 
-    _refuse_country_currency_change(org, fields)
+    # Country, currency and state are jurisdiction settings, not profile details: never changed from here.
+    _refuse_protected_changes(org, fields, by_super_admin=False)
+    _clean_profile_fields(fields)
 
     if "country" in fields:
         from app.modules.payroll.engine.tax_resolver import get_jurisdiction_change_block_reason
@@ -471,6 +515,8 @@ def get_my_organization_detail(
         tax_no=org.tax_no,
         registration_number=org.registration_number,
         tax_identifiers=org.tax_identifiers,
+        email=org.email,
+        phone=org.phone,
         logo_data_uri=_read_logo_data_uri(org.logo_path),
         created_at=org.created_at,
         total_employees=total_employees,
@@ -544,7 +590,8 @@ def update_organization(
     if org is None:
         raise NotFoundException("Organization", "id")
     updates = data.model_dump(exclude_unset=True)
-    _refuse_country_currency_change(org, updates)
+    _refuse_protected_changes(org, updates, by_super_admin=True)
+    _clean_profile_fields(updates)
 
     _org_change_labels = {
         "organization_name": "Organization name",
@@ -583,6 +630,10 @@ def update_organization(
         db.refresh(org)
 
     logger.info("Super Admin %s updated organization %s", current_user.email, org.organization_code)
+    for _key in ("country", "state"):
+        if _key in _old_values and _old_values[_key] != getattr(org, _key):
+            logger.warning("Super Admin %s changed the %s of organization %s: %r -> %r", current_user.email, _key,
+                           org.organization_code, _old_values[_key], getattr(org, _key))
 
     # Notify the org's own contact email of any registered-detail changes
     # (old → new), best-effort only — a failed mail never changes the update.

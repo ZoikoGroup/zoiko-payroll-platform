@@ -118,6 +118,8 @@ class OrganizationDetail(BaseModel):
     tax_no: Optional[str] = None
     registration_number: Optional[str] = None
     tax_identifiers: Optional[dict] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
     logo_data_uri: Optional[str] = None
     timezone: str = "UTC"
     domain: Optional[str] = None
