@@ -134,6 +134,13 @@ def docx_to_template(data: bytes) -> dict:
     notes = []
     if result.messages:
         notes.append(f"{len(result.messages)} Word formatting feature(s) have no HTML equivalent and were simplified.")
+    try:
+        from app.modules.payroll.payslip_template_service import missing_required
+        missing = missing_required(body)
+    except HTTPException:
+        missing = []                       # the editor reports the template error itself
+    if missing:
+        notes.append("Before it can be published, add placeholders for: " + ", ".join(missing) + ".")
     return {"htmlContent": f'<div class="payslip-doc">{body}</div>', "cssContent": WORD_BASE_CSS, "notes": notes}
 
 
@@ -431,7 +438,10 @@ h1 { font-size: 16pt; color: var(--ps-primary); margin: 0 0 2px 0; }
 .ps-net-title { font-weight: bold; }
 .ps-net-words { font-size: 8.5pt; font-style: italic; }
 .ps-net-amount { font-size: 16pt; font-weight: bold; color: var(--ps-accent); }
-.ps-footer { border-top: 1px solid #e2e8f0; color: #94a3b8; font-size: 8pt; text-align: center; padding-top: 6px; }"""
+.ps-footer { border-top: 1px solid #e2e8f0; color: #94a3b8; font-size: 8pt; text-align: center; padding-top: 6px; }
+.ps-sum { border: 1px solid #e2e8f0; margin-bottom: 14px; }
+.ps-sum td { padding: 4px 8px; font-size: 9pt; border-bottom: 1px solid #f1f5f9; }
+.ps-sum-k { color: #64748b; width: 30%; }"""
 
 
 def _lines_table(title: str, loop: str, var: str, total_label: str, total_expr: str) -> str:
@@ -502,9 +512,14 @@ def build_from_analysis(choice: dict) -> dict:
         f'<td><span class="ps-net-title">{_text(sections.get("netLabel") or "Net Pay")}</span>{words}</td>'
         '<td align="right" class="ps-net-amount">{{ totals.net_pay_formatted }}</td>'
         "</tr></table>"
+        "{summary}"
         '<p class="ps-footer">{{ disclaimer }}</p>'
         "</div>"
     )
+    # Phase 4: mandatory items the PDF's design doesn't show (employee ID, pay date, the
+    # country's identifiers ...) in a small table above the footer.
+    from app.modules.payroll.payslip_template_service import mandatory_summary_html
+    html_out = html_out.replace("{summary}", mandatory_summary_html(html_out.replace("{summary}", "")))
     config = {
         "primaryColor": choice.get("primaryColor") or "#1E3A8A",
         "accentColor": choice.get("accentColor") or "#FFFFFF",

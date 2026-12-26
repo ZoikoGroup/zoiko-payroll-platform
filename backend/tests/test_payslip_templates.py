@@ -189,8 +189,12 @@ def test_a_payslip_frozen_to_another_orgs_version_is_ignored(db):
 
 # ── validation ───────────────────────────────────────────────────────────────
 
+# The mandatory content (Phase 4): name, ID, company, period, pay date, lines, gross, deductions, net, identifiers.
+_MANDATORY = ("{{ company.name }} {{ employee.id }} {{ payroll.period }} {{ payroll.pay_date }} "
+              "{{ totals.gross_pay_formatted }} {{ totals.total_deductions_formatted }}"
+              "{% for i in employee.identifiers %}{{ i.label }} {{ i.value }}{% endfor %}")
 _GOOD = "<p>{{ employee.name }} {{ totals.net_pay_formatted }}{% for l in earnings %}{% endfor %}" \
-        "{% for l in deductions %}{% endfor %}</p>"
+        "{% for l in deductions %}{% endfor %}" + _MANDATORY + "</p>"
 
 
 @pytest.mark.parametrize("html", [
@@ -631,6 +635,67 @@ def test_similar_pdf_template_prints_nil_for_blank_details():
     assert ">Nil<" in tpl.render_document(built["htmlContent"], built["cssContent"], ctx)
 
 
+def test_publish_refuses_a_template_that_hides_a_mandatory_item(db):
+    """Phase 4 (2026-12-26): placeholders alone are not enough — a condition or a switched-off field that
+    hides a mandatory item is refused at publish; a version that passes is marked with the rules."""
+    org = _org(db, "TPL_MAND")
+    hidden = _GOOD.replace("{{ payroll.pay_date }}", "{% if false %}{{ payroll.pay_date }}{% endif %}")
+    t = tpl.create_template(db, org.id, None, {"name": "Hidden", "htmlContent": hidden, "cssContent": ""})
+    with pytest.raises(HTTPException) as e:
+        tpl.publish_template(db, org.id, t["id"], None)
+    assert _status(e) == 409 and "hides the pay date" in e.value.detail
+    tpl.update_template(db, org.id, t["id"], None, {"htmlContent": _GOOD})
+    tpl.publish_template(db, org.id, t["id"], None)
+    v = db.query(tpl.PayslipTemplateVersion).filter(tpl.PayslipTemplateVersion.template_id == t["id"]).first()
+    assert v.configuration_json["mandatoryRules"] == 1
+    assert tpl.normalize_config({"mandatoryRules": 1})["mandatoryRules"] == 1
+
+
+def test_payslip_missing_its_countrys_identifier_falls_back_with_the_reason_and_old_versions_are_not_checked(db):
+    org = _org(db, "TPL_MREN")
+    item, _run = _payslip(db, org)
+    item.pan, item.uan = "ABCDE1234F", "100200300400"
+    db.commit()
+    # Shows only the PAN row: passes the sample check (one identifier), misses this payslip's UAN.
+    pan_only = _GOOD.replace("{% for i in employee.identifiers %}",
+                             "{% for i in employee.identifiers if i.label == 'PAN / Tax ID' %}")
+    t = tpl.create_template(db, org.id, None, {"name": "PAN only", "htmlContent": pan_only, "cssContent": ""})
+    tpl.publish_template(db, org.id, t["id"], None)
+    tpl.assign_template(db, org.id, None, t["id"], None)
+    with pytest.raises(HTTPException) as e:
+        tpl.render_payslip(db, org.id, item.id)
+    assert _status(e) == 409 and e.value.detail["reason"] == "MANDATORY_MISSING"
+    assert e.value.detail["detail"]["missing"] == ["UAN"] and "UAN" in e.value.detail["message"]
+    assert tpl.template_pdf_or_none(db, item.id, org.id) is None            # the standard PDF is used
+    # A version published before the rules (no flag) renders as before.
+    v = db.query(tpl.PayslipTemplateVersion).filter(tpl.PayslipTemplateVersion.template_id == t["id"]).first()
+    v.configuration_json = {k: val for k, val in v.configuration_json.items() if k != "mandatoryRules"}
+    db.commit()
+    assert "ABCDE1234F" in tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    db.refresh(item)
+    assert (item.gross_pay, item.total_deductions, item.net_pay) == (Decimal("80000"), Decimal("7000"), Decimal("73000"))
+
+
+def test_bank_routing_rows_are_shown_but_not_mandatory():
+    ctx = tpl.sample_context("IN")
+    ctx["employee"]["identifiers"] = [{"label": "PAN / Tax ID", "value": "P1"}, {"label": "IFSC", "value": "I1"}]
+    labels = [label for label, _v in tpl.mandatory_values(ctx)]
+    assert "PAN / Tax ID" in labels and "IFSC" not in labels
+
+
+def test_designer_statutory_section_is_mandatory():
+    lay = tpl.normalize_layout({"sections": [{"key": "statutory", "visible": False}]})
+    assert next(x for x in lay["sections"] if x["key"] == "statutory")["visible"] is True
+    assert {x["key"]: x for x in tpl.layout_sections()}["statutory"]["mandatory"] is True
+
+
+def test_word_import_lists_what_must_be_added_before_publishing():
+    from tests._payslip_import_fixtures import make_docx
+    from app.modules.payroll import payslip_template_import as imp
+    notes = imp.docx_to_template(make_docx())["notes"]
+    assert any(n.startswith("Before it can be published, add placeholders for:") and "the pay date" in n for n in notes)
+
+
 def test_archive_removes_assignments(db):
     org = _org(db, "TPL_ARC")
     item, _run = _payslip(db, org)
@@ -772,7 +837,7 @@ def test_known_placeholders_loops_sets_and_string_methods_are_accepted():
             "{% for line in deductions %}{{ line.label }}{% endfor %}{{ earnings[0].label }}"
             "{% for i in employee.identifiers %}{{ i.label }}: {{ i.value }}{% endfor %}"
             "{% if config.showNetInWords %}{{ totals.net_pay_in_words }}{% endif %}"
-            "<b>{{ totals.net_pay_formatted }}</b>{{ disclaimer }}{{ generated_on }}")
+            "<b>{{ totals.net_pay_formatted }}</b>{{ disclaimer }}{{ generated_on }}" + _MANDATORY)
     fragment, _css, warnings = tpl.validate_template(html, "")
     assert warnings == []
     tpl.preview(html, "", None, "IN")
@@ -782,11 +847,12 @@ def test_a_static_template_saves_with_warnings_but_cannot_be_published(db):
     org = _org(db, "TPL_STATIC")
     static = "<h1>Payslip</h1><p>John Doe</p><p>Net pay: 50,000</p>"
     t = tpl.create_template(db, org.id, None, {"name": "Static", "htmlContent": static, "cssContent": ""})
-    assert len(t["warnings"]) == 4
+    assert len(t["warnings"]) == len(tpl.REQUIRED_PLACEHOLDERS)
     with pytest.raises(HTTPException) as e:
         tpl.publish_template(db, org.id, t["id"], None)
     assert _status(e) == 409
-    for what in ("the employee's name", "net pay", "the earnings lines", "the deduction lines"):
+    for what in ("the employee's name", "net pay", "the earnings lines", "the deduction lines", "the pay date",
+                 "gross pay", "the country's statutory identifiers"):
         assert what in e.value.detail
     # Once the data placeholders are added, it publishes.
     tpl.update_template(db, org.id, t["id"], None, {"htmlContent": _GOOD + "{{ totals.net_pay_formatted }}"})

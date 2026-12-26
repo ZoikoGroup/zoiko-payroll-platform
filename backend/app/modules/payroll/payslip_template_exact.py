@@ -841,9 +841,14 @@ def build_exact(choice: dict) -> dict:
             head_html.append(_block_html(above[i], above_keys[i], gap, styles))
     foot_html = [_block_html(b, below_keys[i], 4, styles) for i, b in enumerate(below)]
 
-    html_out = ('<div class="px">' + "".join(head_html) +
-                f'<div style="margin-top: {table["gapPt"]:g}pt">{table_html}</div>' +
-                "".join(foot_html) + "</div>")
+    body = "".join(head_html) + f'<div style="margin-top: {table["gapPt"]:g}pt">{table_html}</div>'
+    # Phase 4: the mandatory items the company's grid doesn't have (pay date, gross, the
+    # country's identifiers ...) go in a small table under it, so every payslip shows them.
+    from app.modules.payroll.payslip_template_service import mandatory_summary_html
+    shown = [(label, key) for placeholder, label, key in (("employee.pan", "PAN / Tax ID", "pan"),
+                                                          ("employee.ifsc", "IFSC", "ifsc"))
+             if placeholder in body]
+    html_out = '<div class="px">' + body + mandatory_summary_html(body, shown) + "".join(foot_html) + "</div>"
     css = (
         "body { font-family: Arial, Helvetica, sans-serif; color: #000000; background-color: #ffffff; "
         "font-size: 9pt; margin: 0; }\n"
@@ -852,6 +857,8 @@ def build_exact(choice: dict) -> dict:
         "table.px-t { border-collapse: collapse; }\n"
         "table.px-t td { padding: 1pt 4pt; vertical-align: middle; }\n"
         ".px-z, .px-z td { border: none; padding: 0; height: 0; font-size: 1pt; line-height: 0; }\n"
+        "table.ps-sum td { border: 0.5pt solid #999999; padding: 1pt 4pt; }\n"
+        ".ps-sum-k { width: 35%; }\n"
         + styles.css()
     )
     note_text = fields_cfg["note"].get("label") if fields_cfg["note"].get("include") else None

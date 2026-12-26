@@ -117,6 +117,11 @@ check("editor offers the missing-value choice (Nil / dash / zero / blank)",
 check("placeholder help shows the empty_text fallback", editor.includes("or empty_text"));
 check("designer can show Nil for an empty employer section", layoutPanel.includes("employerWhenEmpty"));
 
+// Phase 4 (2026-12-26): mandatory content — the payslip says why the standard layout is shown.
+const stub = read("modules/payroll/PaySlips/PayslipStub.jsx");
+check("payslip window explains a template fallback (409) and stays quiet when none is assigned (404)",
+  stub.includes("err?.status !== 409") && stub.includes("template-fallback-note") && stub.includes("Standard payslip layout shown."));
+
 if (failures.length) {
   console.error(`payslip-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

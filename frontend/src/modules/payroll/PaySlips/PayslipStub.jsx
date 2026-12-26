@@ -84,17 +84,25 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
   // Payslip templates: only when the organisation has assigned one (and the
   // payslip can be shown through it) does the server return a rendered
   // document; otherwise (404/409) the standard statutory payslip stays.
-  const [templateState, setTemplateState] = useState({ id: null, doc: null });
+  const [templateState, setTemplateState] = useState({ id: null, doc: null, fallback: "" });
   const [viewMode, setViewMode] = useState("template");
   useEffect(() => {
     if (!payslip?.id) return undefined;
     let cancelled = false;
     getPayslipRenderedHtml(payslip.id)
-      .then((res) => { if (!cancelled && res?.renderedHtml) setTemplateState({ id: payslip.id, doc: res }); })
-      .catch(() => { /* no template for this payslip: statutory view */ });
+      .then((res) => { if (!cancelled && res?.renderedHtml) setTemplateState({ id: payslip.id, doc: res, fallback: "" }); })
+      .catch((err) => {
+        // 404: no template assigned (statutory view, nothing to say). 409: a template applies but this
+        // payslip can't be shown through it (mandatory item missing, blocked, mismatch) — say why.
+        if (cancelled || err?.status !== 409) return;
+        let reason = "";
+        try { reason = JSON.parse(err.message)?.message || ""; } catch { reason = err.message || ""; }
+        setTemplateState({ id: payslip.id, doc: null, fallback: reason });
+      });
     return () => { cancelled = true; };
   }, [payslip?.id]);
   const templateDoc = templateState.id === payslip?.id ? templateState.doc : null;
+  const templateFallback = templateState.id === payslip?.id ? templateState.fallback : "";
   const showTemplate = viewMode === "template" && !!templateDoc;
   // UK: tax code/basis, NI category, tax period, employer refs and
   // year-to-date totals come from the single-payslip API (ukPayslip).
@@ -367,6 +375,11 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             </div>
           ) : (
           <div className="ps-main px-7 py-6">
+            {templateFallback && (
+              <div role="note" data-testid="template-fallback-note" className="ps-no-print mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
+                <span className="font-semibold">Standard payslip layout shown.</span> {templateFallback}
+              </div>
+            )}
             {payslip.jpCalculationSnapshot?.trace?.testPack && (
               <div role="alert" data-testid="jp-test-banner" className="mb-4 rounded-lg bg-red-700 px-3 py-2 text-center text-[12px] font-bold uppercase tracking-wide text-white">
                 {payslip.jpCalculationSnapshot.trace.testBanner || "TEST DATA – synthetic Japan values, not statutory"}

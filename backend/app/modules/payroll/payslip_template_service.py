@@ -247,7 +247,8 @@ DEFAULT_CONFIG = {
 # payslip's own values. Mandatory sections can never be hidden.
 SECTION_KEYS = ("header", "employee", "earnings", "deductions", "employer", "gross", "total_deductions", "net",
                 "payment", "notes", "statutory", "footer")
-MANDATORY_SECTIONS = frozenset({"header", "employee", "earnings", "deductions", "gross", "total_deductions", "net"})
+MANDATORY_SECTIONS = frozenset({"header", "employee", "earnings", "deductions", "gross", "total_deductions", "net",
+                                "statutory"})
 SECTION_DEFAULT_LABELS = {
     "header": "Payslip", "employee": "Employee details", "earnings": "Earnings", "deductions": "Deductions",
     "employer": "Employer contributions", "gross": "Gross pay", "total_deductions": "Total deductions",
@@ -263,8 +264,8 @@ SECTION_HINTS = {
     "payment": "Payment method, pay date, payment status and (if shown) bank details",
     "notes": "Your organisation's note, the payroll period's note, the employee's note and a payment note; "
              "hidden when all are empty",
-    "statutory": "The country's identifiers and declaration printed on the standard payslip; hidden when there "
-                 "are none",
+    "statutory": "The country's identifiers and declaration printed on the standard payslip (mandatory); "
+                 "hidden only when there are none",
     "footer": "Footer text and the date the payslip was generated",
 }
 _LAYOUT_CHOICES = {
@@ -442,6 +443,59 @@ def empty_text(cfg: dict, symbol) -> str:
     if choice == "zero":
         return _money(symbol, 0)
     return "" if choice == "blank" else "-"
+
+
+def mandatory_values(context: dict) -> List[Tuple[str, str]]:
+    """(description, text) the rendered payslip must contain: the universal
+    items plus each statutory identifier this payslip has a value for."""
+    totals, payroll, employee = context["totals"], context["payroll"], context["employee"]
+    items = [("the company name", context["company"]["name"]), ("the employee's name", employee["name"]),
+             ("the employee ID", employee["id"]), ("the pay period", payroll["period"]),
+             ("the pay date", payroll["pay_date"]), ("gross pay", totals["gross_pay_formatted"]),
+             ("total deductions", totals["total_deductions_formatted"]), ("net pay", totals["net_pay_formatted"])]
+    for ident in employee.get("identifiers") or []:
+        if ident.get("label") not in _NON_STATUTORY_IDENTIFIERS:
+            items.append((ident.get("label") or "an identifier", ident.get("value")))
+    return [(label, str(value)) for label, value in items if value not in (None, "", "-")]
+
+
+def missing_mandatory_output(rendered: str, context: dict) -> List[str]:
+    """Mandatory items whose value does not appear in the rendered payslip
+    (hidden by a field setting or a condition, or never placed)."""
+    from markupsafe import escape
+    return [label for label, value in mandatory_values(context) if str(escape(value)) not in rendered]
+
+
+def mandatory_summary_html(fragment: str, shown_identifiers=()) -> str:
+    """shown_identifiers: (identifier label, field key) pairs a template's own cells
+    already show while that field is switched on — skipped here, listed when off."""
+    """A small 'Payslip details' table with the mandatory items a generated
+    template (PDF import) does not already show — so an imported design always
+    carries them. '' when nothing is missing."""
+    used = _check_jinja(fragment)
+    rows = []
+    for path, expr, label in (("company.name", "company.name", "Company"),
+                              ("employee.id", "employee.id", "Employee ID"),
+                              ("payroll.period", "payroll.period", "Pay period"),
+                              ("payroll.pay_date", "payroll.pay_date", "Pay date"),
+                              ("totals.gross_pay_formatted", "totals.gross_pay_formatted", "Gross pay"),
+                              ("totals.total_deductions_formatted", "totals.total_deductions_formatted",
+                               "Total deductions"),
+                              ("totals.net_pay_formatted", "totals.net_pay_formatted", "Net pay")):
+        if path in used or any(a in used for a in _MANDATORY_ALTERNATIVES.get(path, ())):
+            continue
+        rows.append(f'<tr><td class="ps-sum-k">{label}</td><td class="ps-sum-v">{{{{ {expr} }}}}</td></tr>')
+    if "employee.identifiers" not in used and "statutory.identifiers" not in used:
+        cond = "".join(f" and not (i.label == {label!r} and config.fields.{key}.include)"
+                       for label, key in shown_identifiers)
+        cond = f" if true{cond}" if cond else ""
+        rows.append(f"{{% for i in employee.identifiers{cond} %}}"
+                    '<tr><td class="ps-sum-k">{{ i.label }}</td><td class="ps-sum-v">{{ i.value or empty_text }}</td></tr>'
+                    "{% endfor %}")
+    if not rows:
+        return ""
+    return ('<table class="ps-sum" width="100%" style="margin-top: 6pt; border-collapse: collapse;">'
+            + "".join(rows) + "</table>")
 
 
 def _template_countries(cfg) -> List[str]:
@@ -905,7 +959,7 @@ PLACEHOLDER_SCHEMA = {
     "totals": {"gross_pay": None, "gross_pay_formatted": None, "total_deductions": None,
                "total_deductions_formatted": None, "net_pay": None, "net_pay_formatted": None,
                "net_paid": None, "net_pay_in_words": None, "ctc": _PAIR},
-    "config": {**{key: None for key in DEFAULT_CONFIG}, "pdfFonts": None, "countries": [None], "emptyValue": None,
+    "config": {**{key: None for key in DEFAULT_CONFIG}, "pdfFonts": None, "countries": [None], "emptyValue": None, "mandatoryRules": None,
                "layout": {"blocks": [None], "label": {k: None for k in SECTION_KEYS}, "columns": None,
                           "fontFamily": None, "fontSize": None, "align": None, "logoPosition": None,
                           "borders": None, "spacing": None, "amountWidth": None, "notesText": None,
@@ -919,13 +973,32 @@ PLACEHOLDER_SCHEMA = {
 }
 _ANY = object()          # a template's own variable ({% set %}, macro args, loops over other things)
 _BUILTINS = {"range": _ANY, "loop": _ANY, "caller": _ANY, "varargs": _ANY, "kwargs": _ANY}
-# What a payslip must show before its template can be published.
+# What a payslip must show before its template can be published (Phase 4,
+# 2026-12-26: the universal mandatory content + the country's statutory
+# identifiers). Each entry: placeholder -> description; _MANDATORY_ALTERNATIVES
+# lists other placeholders that show the same thing.
 REQUIRED_PLACEHOLDERS = {
+    "company.name": "the company name",
     "employee.name": "the employee's name",
-    "totals.net_pay_formatted": "net pay",
+    "employee.id": "the employee ID",
+    "payroll.period": "the pay period",
+    "payroll.pay_date": "the pay date",
     "earnings": "the earnings lines",
     "deductions": "the deduction lines",
+    "totals.gross_pay_formatted": "gross pay",
+    "totals.total_deductions_formatted": "total deductions",
+    "totals.net_pay_formatted": "net pay",
+    "employee.identifiers": "the country's statutory identifiers",
 }
+_MANDATORY_ALTERNATIVES = {
+    "totals.gross_pay_formatted": ("totals.gross_pay",),
+    "totals.total_deductions_formatted": ("totals.total_deductions",),
+    "totals.net_pay_formatted": ("totals.net_paid", "totals.net_pay"),
+    "employee.identifiers": ("statutory.identifiers",),
+}
+# Identifier rows that are bank / payment routing, not statutory IDs: shown, but not mandatory.
+_NON_STATUTORY_IDENTIFIERS = frozenset({"IFSC", "Sort Code", "BSB Code", "ABA Routing No.", "ACH Routing No.",
+                                        "Bank/Branch Code", "IBAN", "Payment Mode"})
 
 
 def _resolve(node, scope):
@@ -1015,7 +1088,7 @@ _LINES_EQUIVALENT = {
 def _missing(used: set) -> List[Tuple[str, str]]:
     out = []
     for path, label in REQUIRED_PLACEHOLDERS.items():
-        if path in used:
+        if path in used or any(a in used for a in _MANDATORY_ALTERNATIVES.get(path, ())):
             continue
         alt = _LINES_EQUIVALENT.get(path)
         if alt and all(p in used for p in alt):
@@ -1070,6 +1143,8 @@ def normalize_config(config: Optional[dict]) -> dict:
         out["fields"] = normalize_fields(config["fields"])
     if config.get("pdfFonts") == "full":
         out["pdfFonts"] = "full"
+    if config.get("mandatoryRules"):
+        out["mandatoryRules"] = 1          # published under the Phase 4 rules: every payslip is checked
     if config.get("emptyValue") is not None:
         if config["emptyValue"] not in EMPTY_VALUE_CHOICES:
             raise _bad_request("emptyValue must be one of: " + ", ".join(EMPTY_VALUE_CHOICES) + ".")
@@ -1646,12 +1721,12 @@ def sample_context(country: str = "IN", config: Optional[dict] = None) -> dict:
                      "designation": "Software Engineer", "date_of_joining": "01-Apr-2024",
                      "bank_name": "Example Bank", "bank_account": "XXXXXXXX1234",
                      "ifsc": "EXMP0001234", "pan": "XXXXX1234X",
-                     "identifiers": [{"label": "Tax ID", "value": "XXXXX1234X"}]},
+                     "identifiers": [{"label": "PAN / Tax ID" if country == "IN" else "Tax ID", "value": "XXXXX1234X"}]},
         "payroll": {"period": "June 2026", "pay_date": "30-Jun-2026", "payslip_number": "PS-000001",
                     "total_days": 30, "month_days": 30, "payable_days": 30, "unpaid_days": 0, "country": country},
         "payment": {"mode": payment_mode_label(country), "status": "Paid", "paid_on": "30-Jun-2026"},
         "notes": _notes_view(cfg, "Salary revision effective from this month.", None),
-        "statutory": {"identifiers": [{"label": "Tax ID", "value": "XXXXX1234X"}],
+        "statutory": {"identifiers": [{"label": "PAN / Tax ID" if country == "IN" else "Tax ID", "value": "XXXXX1234X"}],
                       "declaration": _STATUTORY_DECLARATIONS.get(country, "")},
         "currency": {"code": payroll_service._get_currency_code(country), "symbol": symbol},
         "earnings": earning_lines,
@@ -2028,6 +2103,19 @@ def publish_template(db: Session, organization_id: int, template_id: int, actor_
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail="This template cannot be published until it shows " + ", ".join(missing) +
                                    ". Add those placeholders and save the draft again.")
+    # The placeholders are there; check they are actually shown (a field switched
+    # off or a condition can still hide them) on a sample payslip of each country
+    # the template is made for.
+    cfg = normalize_config(latest.configuration_json)
+    for country in (_template_countries(cfg) or [t.jurisdiction_country or "IN"]):
+        ctx = sample_context(country, cfg)
+        hidden = missing_mandatory_output(_render_body(latest.html_content, ctx), ctx)
+        if hidden:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail="This template cannot be published: it hides " + ", ".join(hidden) +
+                                       " (a field is switched off or a condition hides it). Show them and save "
+                                       "the draft again.")
+    latest.configuration_json = {**(latest.configuration_json or {}), "mandatoryRules": 1}
     for v in versions:
         if v.status == "Active":
             v.status = "Archived"
@@ -2368,11 +2456,26 @@ def _payslip_template(db: Session, organization_id: int, payslip_id: int):
     return item, version, frozen, context
 
 
+def _enforce_mandatory(version, context: dict, rendered: str) -> None:
+    """A version published under the Phase 4 rules must show every mandatory
+    item of THIS payslip (its country's identifiers included); otherwise the
+    standard payslip is used, with the reason. Older versions are not checked."""
+    if not (version.configuration_json or {}).get("mandatoryRules"):
+        return
+    missing = missing_mandatory_output(rendered, context)
+    if missing:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={
+            "code": "TEMPLATE_NOT_REPRESENTABLE", "reason": "MANDATORY_MISSING", "detail": {"missing": missing},
+            "message": "The standard payslip is shown because this template doesn't show " + ", ".join(missing) + "."})
+
+
 def render_payslip(db: Session, organization_id: int, payslip_id: int) -> dict:
     """The payslip rendered through its template, for the on-screen view."""
     item, version, frozen, context = _payslip_template(db, organization_id, payslip_id)
+    rendered = render_document(version.html_content, version.css_content, context)
+    _enforce_mandatory(version, context, rendered)
     return {
-        "renderedHtml": render_document(version.html_content, version.css_content, context),
+        "renderedHtml": rendered,
         "metadata": {
             "payslipId": item.id,
             "templateId": version.template_id,
@@ -2388,6 +2491,7 @@ def render_payslip_pdf(db: Session, organization_id: int, payslip_id: int) -> by
     """The payslip as a PDF in its template's layout (same rules as render_payslip)."""
     _item, version, _frozen, context = _payslip_template(db, organization_id, payslip_id)
     body = _render_body(version.html_content, context)
+    _enforce_mandatory(version, context, body)
     return html_to_pdf(body, version.css_content, context["config"])
 
 
