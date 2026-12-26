@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Archive, CheckCircle2, Eye, FileText, Layers, LayoutTemplate, Pencil, Plus, Upload, X } from "lucide-react";
+import { Archive, CheckCircle2, Copy, Eye, FileText, History, Layers, LayoutTemplate, Pencil, PauseCircle, Plus, Upload, X } from "lucide-react";
 import {
   getPayslipTemplates,
   createPayslipTemplate,
   archivePayslipTemplate,
   unassignPayslipTemplate,
+  duplicatePayslipTemplate,
+  deactivatePayslipTemplate,
+  getPayslipTemplateVersions,
 } from "../../../../service/payrollService";
 import { useToast } from "../../ToastContext";
 import PayslipTemplateEditorModal from "./PayslipTemplateEditorModal";
@@ -12,16 +15,80 @@ import PayslipTemplateImportModal from "./PayslipTemplateImportModal";
 import PayslipTemplatePdfImportModal from "./PayslipTemplatePdfImportModal";
 import PayslipTemplatePreviewModal from "./PayslipTemplatePreviewModal";
 import PayslipTemplateAssignmentModal from "./PayslipTemplateAssignmentModal";
-import { countryLabel } from "./templateCountries";
 
 const btn =
   "flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-[12px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
 const btnGhost = `${btn} border border-border bg-surface text-foreground hover:bg-surface-muted`;
 const btnPrimary = `${btn} bg-primary text-white hover:bg-primary/90`;
 
+const fmtWhen = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—");
+const STATUS_BADGE = {
+  Active: "bg-success/10 text-success", Draft: "bg-warning/10 text-warning", Archived: "bg-surface-muted text-foreground-muted",
+};
+
+/** Read-only version history of one template; any version can be previewed. */
+function VersionHistoryModal({ template, onClose, onPreview }) {
+  const [state, setState] = useState({ id: null, versions: [], error: "" });
+  useEffect(() => {
+    if (!template) return undefined;
+    let cancelled = false;
+    getPayslipTemplateVersions(template.id)
+      .then((res) => { if (!cancelled) setState({ id: template.id, versions: res?.versions || [], error: "" }); })
+      .catch((err) => { if (!cancelled) setState({ id: template.id, versions: [], error: err.message || "Could not load the history." }); });
+    return () => { cancelled = true; };
+  }, [template]);
+  if (!template) return null;
+  const loading = state.id !== template.id;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="bg-surface border border-border rounded-[18px] shadow-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3 border-b border-border">
+          <div>
+            <h3 className="text-[15px] font-bold text-foreground">Version history — {template.name}</h3>
+            <p className="text-[12px] text-foreground-muted">Approved payslips keep the version they were issued with.</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close"
+            className="p-1.5 rounded-[10px] text-foreground-muted hover:bg-surface-muted hover:text-foreground cursor-pointer">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="p-5 overflow-y-auto">
+          {loading ? (
+            <p className="text-[12px] text-foreground-muted">Loading…</p>
+          ) : state.error ? (
+            <p className="text-[12px] text-danger">{state.error}</p>
+          ) : (
+            <ol className="space-y-2">
+              {state.versions.map((v) => (
+                <li key={v.id} className="rounded-[12px] border border-border p-3 flex flex-col sm:flex-row sm:items-center gap-2 justify-between">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <strong className="text-[13px] text-foreground">v{v.versionNumber}</strong>
+                      <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${STATUS_BADGE[v.status] || ""}`}>{v.status}</span>
+                    </div>
+                    {v.changeSummary && <p className="text-[12px] text-foreground mt-0.5">{v.changeSummary}</p>}
+                    <p className="text-[11px] text-foreground-muted mt-0.5">
+                      Saved {fmtWhen(v.createdAt)}{v.createdBy ? ` by ${v.createdBy}` : ""}
+                      {v.publishedAt ? ` · Published ${fmtWhen(v.publishedAt)}${v.publishedBy ? ` by ${v.publishedBy}` : ""}` : ""}
+                    </p>
+                  </div>
+                  <button type="button" className={btnGhost}
+                    onClick={() => onPreview({ id: `${template.id}-v${v.id}`, name: `${template.name} — v${v.versionNumber}`, latestVersion: v })}>
+                    <Eye size={12} /> Preview
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function PayslipTemplateDashboard() {
   const { addToast } = useToast();
-  const [data, setData] = useState({ starters: [], templates: [], assignments: [], countries: [], singleCountry: true, fieldCatalogue: [] });
+  const [data, setData] = useState({ starters: [], templates: [], assignments: [], countries: [], categories: [], singleCountry: true, fieldCatalogue: [] });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -30,6 +97,7 @@ export default function PayslipTemplateDashboard() {
   const [importOpen, setImportOpen] = useState(false);
   const [pdfImportKey, setPdfImportKey] = useState(0);   // 0 = closed; a new key remounts a fresh wizard
   const [showArchived, setShowArchived] = useState(false);
+  const [history, setHistory] = useState(null);
 
   const fetchAll = useCallback(() => getPayslipTemplates()
     .then((res) => setData({
@@ -37,6 +105,7 @@ export default function PayslipTemplateDashboard() {
       templates: res?.templates || [],
       assignments: res?.assignments || [],
       countries: res?.countries || [],
+      categories: res?.categories || [],
       singleCountry: res?.singleCountry ?? true,
       fieldCatalogue: res?.fieldCatalogue || [],
     }))
@@ -60,10 +129,11 @@ export default function PayslipTemplateDashboard() {
     }
   };
 
-  const label = (code) => (data.singleCountry && (!code || code === "ALL") ? "All payslips" : countryLabel(code, data.countries));
+
+  const usedFor = (t) => (t.assignedScopes || []).map((s) => (data.singleCountry && s.scopeKey === "ORG_DEFAULT" ? "All payslips" : s.label));
 
   const archive = async (t) => {
-    const where = t.assignedCountries?.length ? ` It is currently used for ${t.assignedCountries.map(label).join(", ")}; those payslips will go back to the standard format.` : "";
+    const where = usedFor(t).length ? ` It is currently used for ${usedFor(t).join(", ")}; those payslips will go back to the standard format.` : "";
     if (!window.confirm(`Archive "${t.name}"?${where} Payslips already issued with it keep it.`)) return;
     setBusy(true);
     try {
@@ -77,13 +147,44 @@ export default function PayslipTemplateDashboard() {
     }
   };
 
-  const unassign = async (a) => {
-    if (!window.confirm(`Stop using "${a.templateName}" for ${label(a.country)}? New payslips will use the standard format.`)) return;
+  const scopeLabel = (a) => (data.singleCountry && a.scopeType === "ORG_DEFAULT" ? "All payslips" : a.label);
+
+  const duplicate = async (t) => {
     setBusy(true);
     try {
-      const res = await unassignPayslipTemplate(a.country);
+      const created = await duplicatePayslipTemplate(t.id);
+      addToast?.(`"${created.name}" created as a draft.`, "success");
+      await load();
+      setEditing(created);
+    } catch (err) {
+      addToast?.(err.message || "Could not copy the template.", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deactivate = async (t) => {
+    if (!window.confirm(`Stop using "${t.name}" for ${usedFor(t).join(", ")}? Those payslips go back to the next `
+      + "matching template or the standard format. The template is kept and can be assigned again; approved payslips keep it.")) return;
+    setBusy(true);
+    try {
+      const res = await deactivatePayslipTemplate(t.id);
       setData((d) => ({ ...d, ...res }));
-      addToast?.(`${label(a.country)} now uses the standard payslip.`, "success");
+      addToast?.(`"${t.name}" is no longer used.`, "success");
+    } catch (err) {
+      addToast?.(err.message || "Could not deactivate the template.", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unassign = async (a) => {
+    if (!window.confirm(`Stop using "${a.templateName}" for ${scopeLabel(a)}? Those payslips use the next matching template or the standard format.`)) return;
+    setBusy(true);
+    try {
+      const res = await unassignPayslipTemplate(a.scopeKey);
+      setData((d) => ({ ...d, ...res }));
+      addToast?.(`${scopeLabel(a)}: assignment removed.`, "success");
     } catch (err) {
       addToast?.(err.message || "Could not remove the assignment.", "error");
     } finally {
@@ -128,7 +229,10 @@ export default function PayslipTemplateDashboard() {
 
       {/* Current assignments */}
       <div className="rounded-[12px] border border-border bg-surface-muted/30 p-4 mb-6">
-        <p className="text-[11px] font-bold uppercase tracking-wider text-foreground-muted mb-2">In use</p>
+        <p className="text-[11px] font-bold uppercase tracking-wider text-foreground-muted mb-1">In use</p>
+        {data.assignments.length > 1 && (
+          <p className="text-[11px] text-foreground-muted mb-2">Most specific first: a payslip uses the first one that matches it.</p>
+        )}
         {data.assignments.length === 0 ? (
           <p className="text-[12px] text-foreground-muted">
             No template assigned. Every payslip uses the standard statutory format.
@@ -136,10 +240,13 @@ export default function PayslipTemplateDashboard() {
         ) : (
           <div className="flex flex-wrap gap-2">
             {data.assignments.map((a) => (
-              <span key={a.country}
+              <span key={a.scopeKey}
                 className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface pl-3 pr-1 py-1 text-[12px] text-foreground">
                 <CheckCircle2 size={12} className="text-success" />
-                <strong>{label(a.country)}</strong>
+                <strong>{scopeLabel(a)}</strong>
+                {a.scopeType === "ORG_DEFAULT" && !data.singleCountry && (
+                  <span className="rounded bg-primary/10 px-1.5 text-[10px] font-semibold text-primary">default</span>
+                )}
                 <span className="text-foreground-muted">{a.templateName} v{a.versionNumber}</span>
                 {a.countryInactive && (
                   <span className="rounded bg-surface-muted px-1.5 text-[10px] text-foreground-muted"
@@ -147,7 +254,7 @@ export default function PayslipTemplateDashboard() {
                     country no longer active
                   </span>
                 )}
-                <button type="button" onClick={() => unassign(a)} disabled={busy} aria-label={`Remove ${label(a.country)}`}
+                <button type="button" onClick={() => unassign(a)} disabled={busy} aria-label={`Remove ${scopeLabel(a)}`}
                   className="rounded-full p-1 text-foreground-muted hover:bg-surface-muted hover:text-foreground cursor-pointer">
                   <X size={12} />
                 </button>
@@ -195,20 +302,26 @@ export default function PayslipTemplateDashboard() {
                 </div>
                 <p className="text-[14px] font-bold text-foreground">{t.name}</p>
                 {t.description && <p className="text-[12px] text-foreground-muted mt-0.5 line-clamp-2">{t.description}</p>}
-                {t.assignedCountries?.length > 0 && (
+                {usedFor(t).length > 0 && (
                   <p className="text-[11px] text-foreground-muted mt-1.5">
-                    Used for: <strong className="text-foreground">{t.assignedCountries.map(label).join(", ")}</strong>
+                    Used for: <strong className="text-foreground">{usedFor(t).join(", ")}</strong>
                   </p>
                 )}
               </div>
               <div className="mt-auto flex items-center gap-1.5 flex-wrap">
                 <button type="button" className={btnGhost} onClick={() => setPreviewing(t)}><Eye size={12} /> Preview</button>
+                <button type="button" className={btnGhost} onClick={() => setHistory(t)}><History size={12} /> Versions</button>
+                <button type="button" className={btnGhost} disabled={busy} onClick={() => duplicate(t)}><Copy size={12} /> Duplicate</button>
                 {!t.isArchived && (
                   <>
                     <button type="button" className={btnGhost} onClick={() => setEditing(t)}><Pencil size={12} /> Edit</button>
                     <button type="button" className={btnGhost} disabled={!t.activeVersion || busy}
                       title={!t.activeVersion ? "Publish the template first" : undefined}
                       onClick={() => setAssigning({ templateId: t.id })}><Layers size={12} /> Assign</button>
+                    {usedFor(t).length > 0 && (
+                      <button type="button" className={btnGhost} disabled={busy} onClick={() => deactivate(t)}
+                        title="Stop using it everywhere, but keep it"><PauseCircle size={12} /> Deactivate</button>
+                    )}
                     <button type="button" className={btnGhost} disabled={busy} onClick={() => archive(t)}><Archive size={12} /> Archive</button>
                   </>
                 )}
@@ -246,6 +359,11 @@ export default function PayslipTemplateDashboard() {
         onClose={() => setEditing(null)}
         onSaved={load}
       />
+      <VersionHistoryModal
+        template={history}
+        onClose={() => setHistory(null)}
+        onPreview={(v) => setPreviewing(v)}
+      />
       <PayslipTemplatePreviewModal
         key={previewing ? `preview-${previewing.id ?? previewing.name}` : "preview-none"}
         template={previewing}
@@ -269,6 +387,7 @@ export default function PayslipTemplateDashboard() {
         request={assigning}
         templates={publishedTemplates}
         countries={data.countries}
+        categories={data.categories}
         singleCountry={data.singleCountry}
         onClose={() => setAssigning(null)}
         onAssigned={(res) => setData((d) => ({ ...d, ...res }))}

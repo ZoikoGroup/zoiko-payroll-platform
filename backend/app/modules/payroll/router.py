@@ -2915,7 +2915,8 @@ def create_payslip_template_from_pdf(payload: dict = Body(...), db: Session = De
 
 
 @payroll_router.post(
-    "/payslip-templates/assignments", summary="Use a published template for one country or all countries",
+    "/payslip-templates/assignments",
+    summary="Use a published template for an employee, an employee category, a country or the organisation default",
     dependencies=_TPL_WRITE,
 )
 def assign_payslip_template(payload: dict = Body(...), db: Session = Depends(get_db),
@@ -2926,16 +2927,19 @@ def assign_payslip_template(payload: dict = Body(...), db: Session = Depends(get
         template_id = int(payload.get("templateId"))
     except (TypeError, ValueError):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="templateId is required.")
-    return tpl.assign_template(db, current_user.organization_id, current_user.id, template_id, payload.get("country"))
+    return tpl.assign_template(db, current_user.organization_id, current_user.id, template_id, payload.get("country"),
+                               scope_type=payload.get("scopeType"), employee_id=payload.get("employeeId"),
+                               category=payload.get("category"))
 
 
 @payroll_router.delete(
     "/payslip-templates/assignments/{country}",
-    summary="Return a country (or ALL) to the standard statutory payslip", dependencies=_TPL_WRITE,
+    summary="Remove one assignment (a scope key such as EMPLOYEE:42 / CATEGORY:intern, a country code or ALL)",
+    dependencies=_TPL_WRITE,
 )
 def unassign_payslip_template(country: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     from app.modules.payroll import payslip_template_service as tpl
-    return tpl.unassign(db, current_user.organization_id, country)
+    return tpl.unassign(db, current_user.organization_id, country, current_user.id)
 
 
 @payroll_router.get(
@@ -2970,7 +2974,37 @@ def publish_payslip_template(template_id: int, db: Session = Depends(get_db), cu
 )
 def archive_payslip_template(template_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     from app.modules.payroll import payslip_template_service as tpl
-    return tpl.archive_template(db, current_user.organization_id, template_id)
+    return tpl.archive_template(db, current_user.organization_id, template_id, current_user.id)
+
+
+@payroll_router.get(
+    "/payslip-templates/{template_id}/versions", summary="A payslip template's version history",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def list_payslip_template_versions(template_id: int, db: Session = Depends(get_db),
+                                   current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_template_service as tpl
+    return tpl.list_versions(db, current_user.organization_id, template_id)
+
+
+@payroll_router.post(
+    "/payslip-templates/{template_id}/duplicate", summary="Copy a payslip template into a new draft",
+    dependencies=_TPL_WRITE,
+)
+def duplicate_payslip_template(template_id: int, db: Session = Depends(get_db),
+                               current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_template_service as tpl
+    return tpl.duplicate_template(db, current_user.organization_id, template_id, current_user.id)
+
+
+@payroll_router.post(
+    "/payslip-templates/{template_id}/deactivate",
+    summary="Stop using a payslip template everywhere (keeps it and its versions)", dependencies=_TPL_WRITE,
+)
+def deactivate_payslip_template(template_id: int, db: Session = Depends(get_db),
+                                current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_template_service as tpl
+    return tpl.deactivate_template(db, current_user.organization_id, template_id, current_user.id)
 
 
 # ── Leave Allocations ──────────────────────────────────────────────────

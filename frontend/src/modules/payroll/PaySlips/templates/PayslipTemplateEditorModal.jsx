@@ -127,9 +127,10 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
   };
 
   const handlePublish = async () => {
-    const usedFor = template.assignedCountries?.length
-      ? ` Payslips for ${template.assignedCountries.join(", ")} that are not yet approved will use the new version.`
-      : " Assign it to a country to start using it.";
+    const scopes = (template.assignedScopes || []).map((sc) => sc.label);
+    const usedFor = scopes.length
+      ? ` Payslips for ${scopes.join(", ")} that are not yet approved will use the new version.`
+      : " Assign it (organisation default, a country, a category or an employee) to start using it.";
     if (!window.confirm(`Publish "${name}"?${usedFor} Payslips already approved keep the version they were issued with.`)) return;
     setSaving(true);
     try {

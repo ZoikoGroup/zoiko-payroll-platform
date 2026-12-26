@@ -3138,6 +3138,7 @@
     "payroll_leave_allocations",
     "payroll_leave_requests",
     "payroll_legal_holds",
+    "payroll_payslip_template_assignments",
     "payroll_super_guarantee_liabilities",
     "payroll_update_form_sends",
     "payroll_ytd_accumulators",
@@ -9047,6 +9048,7 @@
     "payroll_mx_payment_items",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
+    "payroll_payslip_template_assignments",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -17785,6 +17787,7 @@
     "payroll_ni_relief_facts",
     "payroll_nz_corrections",
     "payroll_overtime_approvals",
+    "payroll_payslip_template_assignments",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -19884,7 +19887,7 @@
   {
    "method": "GET",
    "path": "/api/payroll/payslip-templates",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "read",
    "resource": "payslip-templates",
    "principals": [
@@ -19895,13 +19898,16 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments"
+   ],
    "overridden": false
   },
   {
    "method": "POST",
    "path": "/api/payroll/payslip-templates",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "create",
    "resource": "payslip-templates",
    "principals": [
@@ -19912,13 +19918,17 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
    "overridden": false
   },
   {
    "method": "POST",
    "path": "/api/payroll/payslip-templates/assignments",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "create",
    "resource": "assignments",
    "principals": [
@@ -19929,13 +19939,17 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
    "overridden": false
   },
   {
    "method": "DELETE",
    "path": "/api/payroll/payslip-templates/assignments/{country}",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "delete",
    "resource": "assignments",
    "principals": [
@@ -19946,13 +19960,17 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
    "overridden": false
   },
   {
    "method": "POST",
    "path": "/api/payroll/payslip-templates/import",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "create",
    "resource": "import",
    "principals": [
@@ -19963,7 +19981,11 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
    "overridden": false
   },
   {
@@ -19986,7 +20008,7 @@
   {
    "method": "POST",
    "path": "/api/payroll/payslip-templates/import-pdf/create",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "create",
    "resource": "create",
    "principals": [
@@ -19997,7 +20019,11 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
    "overridden": false
   },
   {
@@ -20045,7 +20071,7 @@
   {
    "method": "DELETE",
    "path": "/api/payroll/payslip-templates/{template_id}",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "delete",
    "resource": "payslip-templates",
    "principals": [
@@ -20056,13 +20082,17 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
    "overridden": false
   },
   {
    "method": "GET",
    "path": "/api/payroll/payslip-templates/{template_id}",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "read",
    "resource": "payslip-templates",
    "principals": [
@@ -20073,13 +20103,16 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments"
+   ],
    "overridden": false
   },
   {
    "method": "PUT",
    "path": "/api/payroll/payslip-templates/{template_id}",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "update",
    "resource": "payslip-templates",
    "principals": [
@@ -20090,15 +20123,82 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/payslip-templates/{template_id}/deactivate",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "deactivate",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/payslip-templates/{template_id}/duplicate",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "duplicate",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
    "overridden": false
   },
   {
    "method": "POST",
    "path": "/api/payroll/payslip-templates/{template_id}/publish",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "create",
    "resource": "publish",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_payslip_template_assignments",
+    "payslip_audit_events"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/payslip-templates/{template_id}/versions",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "versions",
    "principals": [
     "org_admin",
     "payroll_admin"
@@ -20238,6 +20338,7 @@
     "payroll_mx_cfdi_documents",
     "payroll_mx_document_access_events",
     "payroll_mx_payment_items",
+    "payroll_payslip_template_assignments",
     "payroll_personal_data_access_events",
     "payslip_audit_events",
     "payslip_items",
@@ -20376,6 +20477,7 @@
     "payroll_mx_cfdi_documents",
     "payroll_mx_document_access_events",
     "payroll_mx_payment_items",
+    "payroll_payslip_template_assignments",
     "payroll_personal_data_access_events",
     "payslip_audit_events",
     "payslip_items",
@@ -20400,6 +20502,7 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_employees",
+    "payroll_payslip_template_assignments",
     "payslip_items",
     "payslip_revisions"
    ],
@@ -20444,6 +20547,7 @@
     "payroll_employees",
     "payroll_mx_cfdi_documents",
     "payroll_mx_payment_items",
+    "payroll_payslip_template_assignments",
     "payslip_access_links",
     "payslip_audit_events",
     "payslip_distributions",
@@ -21958,6 +22062,7 @@
     "payroll_employees",
     "payroll_mx_cfdi_documents",
     "payroll_mx_payment_items",
+    "payroll_payslip_template_assignments",
     "payroll_statutory_records",
     "payslip_access_events",
     "payslip_audit_events",
@@ -22311,6 +22416,7 @@
     "payroll_mx_payment_items",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
+    "payroll_payslip_template_assignments",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -22393,6 +22499,7 @@
     "payroll_mx_cfdi_documents",
     "payroll_mx_document_access_events",
     "payroll_mx_payment_items",
+    "payroll_payslip_template_assignments",
     "payroll_personal_data_access_events",
     "payslip_items",
     "payslip_revisions"

@@ -315,6 +315,105 @@ def test_freezing_without_any_assignment_leaves_the_statutory_payslip(db):
     assert item.template_version_id is None
 
 
+def test_employee_beats_category_beats_country_beats_default_and_freeze_follows(db):
+    """Phase 1 (2026-12-26): employee -> employee category -> country -> organisation default -> standard."""
+    org = _org(db, "TPL_PRIO")
+    item, run = _payslip(db, org)
+    other, _r = _payslip(db, org, name="Ravi Kumar", run=run)
+    emp = db.get(PayrollEmployee, item.employee_id)
+    emp.employment_type = "Part Time"
+    db.commit()
+    default = _published(db, org, "CLASSIC_NAVY", None)
+    country = _published(db, org, "MODERN_EMERALD", "IN")
+    cat = tpl.create_template(db, org.id, None, {"starter": "CLASSIC_NAVY", "name": "Part timers"})
+    tpl.publish_template(db, org.id, cat["id"], None)
+    out = tpl.assign_template(db, org.id, None, cat["id"], None, scope_type="CATEGORY", category="Part Time")
+    assert any(a["scopeKey"] == "CATEGORY:part_time" and a["label"] == "Part Time employees" for a in out["assignments"])
+    one = tpl.create_template(db, org.id, None, {"starter": "MODERN_EMERALD", "name": "Just Asha"})
+    tpl.publish_template(db, org.id, one["id"], None)
+
+    assert tpl.render_payslip(db, org.id, item.id)["metadata"]["templateId"] == cat["id"]
+    out = tpl.assign_template(db, org.id, None, one["id"], None, scope_type="EMPLOYEE", employee_id=item.employee_id)
+    assert [a["scopeType"] for a in out["assignments"]] == ["EMPLOYEE", "CATEGORY", "COUNTRY", "ORG_DEFAULT"]
+    assert out["assignments"][0]["label"].startswith("Asha Rao")
+    assert tpl.render_payslip(db, org.id, item.id)["metadata"]["templateId"] == one["id"]
+    assert tpl.render_payslip(db, org.id, other.id)["metadata"]["templateId"] == country     # full time, IN
+
+    tpl.freeze_run_templates(db, run)
+    db.commit()
+    db.refresh(item)
+    db.refresh(other)
+    assert item.template_version_id == tpl.get_template_detail(db, org.id, one["id"])["activeVersion"]["id"]
+    assert other.template_version_id == tpl.get_template_detail(db, org.id, country)["activeVersion"]["id"]
+
+    tpl.unassign(db, org.id, f"EMPLOYEE:{item.employee_id}")
+    tpl.unassign(db, org.id, "CATEGORY:part_time")
+    tpl.unassign(db, org.id, "IN")
+    assert [a["scopeKey"] for a in tpl.list_templates(db, org.id)["assignments"]] == ["ORG_DEFAULT"]
+    assert default
+
+
+def test_employee_and_category_scopes_refuse_bad_input(db):
+    org_a, org_b = _org(db, "TPL_SCA"), _org(db, "TPL_SCB")
+    item_b, _run = _payslip(db, org_b)
+    t = tpl.create_template(db, org_a.id, None, {"starter": "CLASSIC_NAVY"})
+    tpl.publish_template(db, org_a.id, t["id"], None)
+    with pytest.raises(HTTPException) as e:
+        tpl.assign_template(db, org_a.id, None, t["id"], None, scope_type="EMPLOYEE", employee_id=item_b.employee_id)
+    assert _status(e) == 400 and "isn't in your organisation" in e.value.detail
+    with pytest.raises(HTTPException) as e:
+        tpl.assign_template(db, org_a.id, None, t["id"], None, scope_type="CATEGORY", category="astronaut")
+    assert _status(e) == 400
+    with pytest.raises(HTTPException) as e:
+        tpl.assign_template(db, org_a.id, None, t["id"], None, scope_type="PLANET")
+    assert _status(e) == 400
+
+
+def test_duplicate_deactivate_versions_and_audit(db):
+    from app.modules.payroll.models import PayslipAuditEvent
+
+    org = _org(db, "TPL_DUP")
+    item, _run = _payslip(db, org)
+    tid = _published(db, org)
+    tpl.update_template(db, org.id, tid, None, {"cssContent": "body{color:#333}", "changeSummary": "Darker text"})
+    tpl.publish_template(db, org.id, tid, None)
+
+    history = tpl.list_versions(db, org.id, tid)
+    assert [v["versionNumber"] for v in history["versions"]] == [2, 1]
+    assert [v["status"] for v in history["versions"]] == ["Active", "Archived"]
+    assert history["versions"][0]["changeSummary"] == "Darker text" and history["versions"][0]["effectiveFrom"]
+    assert "htmlContent" in history["versions"][1]                         # old versions can be previewed
+
+    copy = tpl.duplicate_template(db, org.id, tid, None)
+    assert copy["id"] != tid and copy["name"].endswith("(copy)")
+    assert copy["latestVersion"]["status"] == "Draft" and copy["latestVersion"]["versionNumber"] == 1
+    assert copy["latestVersion"]["cssContent"] == "body{color:#333}" and copy["assignedScopes"] == []
+
+    out = tpl.deactivate_template(db, org.id, tid, None)
+    assert out["assignments"] == []
+    assert not next(t for t in out["templates"] if t["id"] == tid)["isArchived"]       # kept, just not used
+    with pytest.raises(HTTPException):
+        tpl.render_payslip(db, org.id, item.id)                             # standard payslip again
+
+    actions = {r.action for r in db.query(PayslipAuditEvent).filter(PayslipAuditEvent.organization_id == org.id)}
+    assert {"template_created", "template_published", "template_assigned", "template_saved",
+            "template_duplicated", "template_deactivated"} <= actions
+
+
+def test_old_assign_and_unassign_calls_still_work(db):
+    """Callers that only pass a country (or ALL) keep working: ALL is the organisation default."""
+    org = _org(db, "TPL_COMPAT")
+    t = tpl.create_template(db, org.id, None, {"starter": "CLASSIC_NAVY"})
+    tpl.publish_template(db, org.id, t["id"], None)
+    out = tpl.assign_template(db, org.id, None, t["id"], "ALL")
+    assert out["assignments"][0]["scopeKey"] == "ORG_DEFAULT" and out["assignments"][0]["label"] == "Organisation default"
+    out = tpl.assign_template(db, org.id, None, t["id"], "IN")
+    assert {a["scopeKey"] for a in out["assignments"]} == {"COUNTRY:IN", "ORG_DEFAULT"}
+    assert tpl.get_template_detail(db, org.id, t["id"])["assignedCountries"] == ["ALL", "IN"]
+    assert tpl.unassign(db, org.id, "ALL")["assignments"][0]["scopeKey"] == "COUNTRY:IN"
+    assert tpl.unassign(db, org.id, "COUNTRY:IN")["assignments"] == []
+
+
 def test_archive_removes_assignments(db):
     org = _org(db, "TPL_ARC")
     item, _run = _payslip(db, org)
@@ -593,7 +692,8 @@ def test_single_country_org_lists_only_its_country_and_refuses_others(db):
             tpl.assign_template(db, org.id, None, t["id"], country)
         assert _status(e) == 400 and "doesn't run payroll" in e.value.detail
     assert tpl.assign_template(db, org.id, None, t["id"], "ALL")["assignments"][0]["country"] == "ALL"
-    assert tpl.assign_template(db, org.id, None, t["id"], "IN")["assignments"][1]["country"] == "IN"
+    # Listed in priority order (most specific first): the country, then the organisation default.
+    assert [a["country"] for a in tpl.assign_template(db, org.id, None, t["id"], "IN")["assignments"]] == ["IN", "ALL"]
 
 
 def test_multi_country_org_lists_each_of_its_countries(db):

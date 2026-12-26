@@ -4105,10 +4105,15 @@ export const publishPayslipTemplate = (id) => api.post(`${PST}/${id}/publish`, {
 export const archivePayslipTemplate = (id) => api.delete(`${PST}/${id}`);
 export const previewPayslipTemplate = (payload) => api.post(`${PST}/preview`, payload);
 export const importPayslipTemplate = (formData) => api.post(`${PST}/import`, formData);
-export const assignPayslipTemplate = (templateId, country) =>
-  api.post(`${PST}/assignments`, { templateId, country: country || "ALL" });
-export const unassignPayslipTemplate = (country) =>
-  api.delete(`${PST}/assignments/${encodeURIComponent(country || "ALL")}`);
+// scope (optional): { scopeType: "ORG_DEFAULT" | "COUNTRY" | "CATEGORY" | "EMPLOYEE", employeeId?, category? }.
+export const assignPayslipTemplate = (templateId, country, scope = {}) =>
+  api.post(`${PST}/assignments`, { templateId, country: country || "ALL", ...scope });
+// key: a scope key from the assignments list (EMPLOYEE:42, CATEGORY:intern, COUNTRY:IN, ORG_DEFAULT) or a country / ALL.
+export const unassignPayslipTemplate = (key) =>
+  api.delete(`${PST}/assignments/${encodeURIComponent(key || "ALL")}`);
+export const getPayslipTemplateVersions = (id) => api.get(`${PST}/${id}/versions`);
+export const duplicatePayslipTemplate = (id) => api.post(`${PST}/${id}/duplicate`, {});
+export const deactivatePayslipTemplate = (id) => api.post(`${PST}/${id}/deactivate`, {});
 // 404 (no template assigned) / 409 (payslip not representable) -> show the standard payslip.
 export const getPayslipRenderedHtml = (payslipId) => api.get(`/api/payroll/payslips/${payslipId}/rendered`);
 // Sample PDF of a template (sample data): what a downloaded payslip will look like.

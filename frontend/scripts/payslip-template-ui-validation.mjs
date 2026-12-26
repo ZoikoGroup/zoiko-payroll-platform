@@ -76,6 +76,22 @@ check("dashboard keeps fieldCatalogue", dashboard.includes("fieldCatalogue: res?
 check("catalogue reaches the editor and the PDF import",
   (dashboard.match(/fieldCatalogue=\{data\.fieldCatalogue\}/g) || []).length === 2);
 
+// Phase 1 (2026-12-26): assignment scopes, version history, duplicate, deactivate.
+const assign = read(`${DIR}PayslipTemplateAssignmentModal.jsx`);
+check("assignment offers default / country / category / employee",
+  ["ORG_DEFAULT", "COUNTRY", "CATEGORY", "EMPLOYEE"].every((v) => assign.includes(`value: "${v}"`)));
+check("assignment sends the scope", assign.includes("scopeType,") && assign.includes("employeeId: Number(employeeId)"));
+check("employee search uses the existing employee list", assign.includes("getEmployees({ search:"));
+check("assignment explains the priority order", assign.includes("one employee, then the employee&apos;s category"));
+check("dashboard removes an assignment by its scope key", dashboard.includes("unassignPayslipTemplate(a.scopeKey)"));
+check("dashboard has Duplicate, Deactivate and Versions",
+  dashboard.includes("duplicatePayslipTemplate(t.id)") && dashboard.includes("deactivatePayslipTemplate(t.id)")
+  && dashboard.includes("getPayslipTemplateVersions(template.id)"));
+check("old versions can be previewed", dashboard.includes("onPreview({ id: `${template.id}-v${v.id}`"));
+check("categories reach the assignment modal", dashboard.includes("categories={data.categories}"));
+check("service exposes the new calls", ["getPayslipTemplateVersions", "duplicatePayslipTemplate",
+  "deactivatePayslipTemplate"].every((f) => service.includes(`export const ${f}`)));
+
 if (failures.length) {
   console.error(`payslip-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

@@ -1227,7 +1227,7 @@ def _version_dict(v: Optional[PayslipTemplateVersion], with_content: bool = True
     return out
 
 
-def _template_dict(t: PayslipTemplate, assigned_countries: List[str]) -> dict:
+def _template_dict(t: PayslipTemplate, assigned_countries: List[str], assigned_scopes: Optional[List[dict]] = None) -> dict:
     versions = list(t.versions)
     latest = versions[-1] if versions else None
     active = next((v for v in reversed(versions) if v.status == "Active"), None)
@@ -1243,6 +1243,8 @@ def _template_dict(t: PayslipTemplate, assigned_countries: List[str]) -> dict:
         "activeVersion": _version_dict(active, with_content=False),
         "hasUnpublishedChanges": bool(latest and latest.status == "Draft"),
         "assignedCountries": assigned_countries,
+        # Every scope this template is used for (employee, category, country, organisation default).
+        "assignedScopes": assigned_scopes or [],
         "updatedAt": (t.updated_at or t.created_at).isoformat() if (t.updated_at or t.created_at) else None,
     }
 
@@ -1260,6 +1262,79 @@ def _get_template(db: Session, organization_id: int, template_id: int) -> Paysli
 def _assignments(db: Session, organization_id: int) -> List[PayslipTemplateAssignment]:
     return db.query(PayslipTemplateAssignment).filter(
         PayslipTemplateAssignment.organization_id == organization_id).all()
+
+
+# ── Assignment scopes ────────────────────────────────────────────────────────
+# First match wins: one employee -> the employee's category -> the payslip's
+# country -> the organisation default -> (none) the standard payslip.
+SCOPE_EMPLOYEE, SCOPE_CATEGORY, SCOPE_COUNTRY, SCOPE_DEFAULT = "EMPLOYEE", "CATEGORY", "COUNTRY", "ORG_DEFAULT"
+SCOPE_ORDER = (SCOPE_EMPLOYEE, SCOPE_CATEGORY, SCOPE_COUNTRY, SCOPE_DEFAULT)
+_NO_COUNTRY = "-"     # jurisdiction_country of an employee / category assignment
+
+
+def _category_labels() -> dict:
+    from app.modules.payroll.policy.models import EmployeeCategoryType
+    return {c.value: c.value.replace("_", " ").title() for c in EmployeeCategoryType}
+
+
+def _category_key(value: Optional[str]) -> str:
+    from app.modules.payroll.short_days import _category_key as key
+    return key(value)
+
+
+def scope_keys_for(country: Optional[str], employee_id: Optional[int], category: Optional[str]) -> List[str]:
+    """The scope keys a payslip is matched against, most specific first."""
+    keys = []
+    if employee_id:
+        keys.append(f"{SCOPE_EMPLOYEE}:{int(employee_id)}")
+    if category:
+        keys.append(f"{SCOPE_CATEGORY}:{_category_key(category)}")
+    if country:
+        c = _normalize_scope(country)
+        if c != ALL_COUNTRIES:
+            keys.append(f"{SCOPE_COUNTRY}:{c}")
+    keys.append(SCOPE_DEFAULT)
+    return keys
+
+
+def _scope_label(a: PayslipTemplateAssignment, employee_names: Optional[dict] = None) -> str:
+    from app.modules.billing.jurisdiction_entitlement import country_name
+    if a.scope_type == SCOPE_EMPLOYEE:
+        return (employee_names or {}).get(a.employee_id) or f"Employee #{a.employee_id}"
+    if a.scope_type == SCOPE_CATEGORY:
+        return _category_labels().get(a.category or "", a.category or "") + " employees"
+    if a.scope_type == SCOPE_COUNTRY:
+        return country_name(a.jurisdiction_country)
+    return "Organisation default"
+
+
+def _employee_names(db: Session, organization_id: int, ids) -> dict:
+    ids = [i for i in set(ids) if i]
+    if not ids:
+        return {}
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll.models import PayrollEmployee
+    rows = (organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.id.in_(ids))
+            .with_entities(PayrollEmployee.id, PayrollEmployee.name, PayrollEmployee.employee_code).all())
+    return {i: f"{n} ({c})" if c else n for i, n, c in rows}
+
+
+def _scope_view(a: PayslipTemplateAssignment, employee_names: dict, codes: set) -> dict:
+    return {
+        "scopeKey": a.scope_key, "scopeType": a.scope_type, "label": _scope_label(a, employee_names),
+        "country": a.jurisdiction_country if a.scope_type in (SCOPE_COUNTRY, SCOPE_DEFAULT) else None,
+        "employeeId": a.employee_id, "category": a.category,
+        "templateId": a.template_id, "templateName": a.template.name if a.template else None,
+        "versionId": a.version_id, "versionNumber": a.version.version_number if a.version else None,
+        # A country the organisation no longer runs payroll in: kept so payslips
+        # already issued there keep their layout; can be removed.
+        "countryInactive": a.scope_type == SCOPE_COUNTRY and a.jurisdiction_country not in codes,
+    }
+
+
+def _sorted_assignments(assignments) -> list:
+    return sorted(assignments, key=lambda a: (SCOPE_ORDER.index(a.scope_type) if a.scope_type in SCOPE_ORDER else 9,
+                                              a.scope_key))
 
 
 def _normalize_scope(country: Optional[str]) -> str:
@@ -1322,42 +1397,49 @@ def _sample_country(db: Optional[Session], organization_id: Optional[int], count
 
 def get_template_detail(db: Session, organization_id: int, template_id: int) -> dict:
     t = _get_template(db, organization_id, template_id)
-    assigned = sorted(a.jurisdiction_country for a in _assignments(db, organization_id) if a.template_id == t.id)
-    return _template_dict(t, assigned)
+    mine = _sorted_assignments([a for a in _assignments(db, organization_id) if a.template_id == t.id])
+    names = _employee_names(db, organization_id, [a.employee_id for a in mine])
+    assigned = sorted(a.jurisdiction_country for a in mine if a.scope_type in (SCOPE_COUNTRY, SCOPE_DEFAULT))
+    return _template_dict(t, assigned, [{"scopeKey": a.scope_key, "label": _scope_label(a, names)} for a in mine])
 
 
 def list_templates(db: Session, organization_id: int) -> dict:
     templates = db.query(PayslipTemplate).filter(
         PayslipTemplate.organization_id == organization_id
     ).order_by(PayslipTemplate.is_archived.asc(), PayslipTemplate.name.asc()).all()
-    assignments = _assignments(db, organization_id)
+    assignments = _sorted_assignments(_assignments(db, organization_id))
+    names = _employee_names(db, organization_id, [a.employee_id for a in assignments])
     by_template: dict = {}
+    scopes_by_template: dict = {}
     for a in assignments:
-        by_template.setdefault(a.template_id, []).append(a.jurisdiction_country)
+        if a.scope_type in (SCOPE_COUNTRY, SCOPE_DEFAULT):
+            by_template.setdefault(a.template_id, []).append(a.jurisdiction_country)
+        scopes_by_template.setdefault(a.template_id, []).append({"scopeKey": a.scope_key, "label": _scope_label(a, names)})
     countries = org_countries(db, organization_id)
     codes = {c["code"] for c in countries}
     return {
         "starters": list_starters(),
         "fieldCatalogue": field_catalogue(),
-        "templates": [_template_dict(t, sorted(by_template.get(t.id, []))) for t in templates],
+        "templates": [_template_dict(t, sorted(by_template.get(t.id, [])), scopes_by_template.get(t.id, []))
+                      for t in templates],
+        "categories": [{"key": k, "label": v} for k, v in _category_labels().items()],
         # Only this organisation's own countries can be chosen; with one
         # country there is nothing to choose and the UI hides the picker.
         "countries": countries,
         "singleCountry": len(countries) <= 1,
-        "assignments": [
-            {"country": a.jurisdiction_country, "templateId": a.template_id,
-             "templateName": a.template.name if a.template else None,
-             "versionId": a.version_id,
-             "versionNumber": a.version.version_number if a.version else None,
-             # A country the organisation no longer runs payroll in: kept so
-             # payslips already issued there keep their layout; can be removed.
-             "countryInactive": a.jurisdiction_country != ALL_COUNTRIES and a.jurisdiction_country not in codes}
-            for a in sorted(assignments, key=lambda a: (a.jurisdiction_country != ALL_COUNTRIES, a.jurisdiction_country))
-        ],
+        # Most specific first: the order a payslip is matched in.
+        "assignments": [_scope_view(a, names, codes) for a in assignments],
     }
 
 
 # ── Mutations ────────────────────────────────────────────────────────────────
+
+def _audit_template_action(db: Session, organization_id: int, action: str, actor_id: Optional[int], **detail) -> None:
+    """Best-effort row in the payslip audit log (payslip_settings.record); committed with the change."""
+    from app.modules.payroll import payslip_settings
+    logger.info("payslip template %s org=%s actor=%s %s", action, organization_id, actor_id, detail)
+    payslip_settings.record(db, organization_id, action, actor_id, detail=detail or None, commit=False)
+
 
 def _unique_code(db: Session, organization_id: int, wanted: Optional[str], name: str) -> str:
     base = re.sub(r"[^A-Z0-9]+", "-", (wanted or name or "TEMPLATE").upper()).strip("-")[:50] or "TEMPLATE"
@@ -1409,6 +1491,7 @@ def create_template(db: Session, organization_id: int, actor_id: Optional[int], 
         html_content=fragment, css_content=css, configuration_json=config,
         change_summary=(data.get("changeSummary") or "Initial draft")[:300], created_by_id=actor_id,
     ))
+    _audit_template_action(db, organization_id, "template_created", actor_id, templateId=t.id, name=t.name, starter=starter_key)
     db.commit()
     db.refresh(t)
     out = get_template_detail(db, organization_id, t.id)
@@ -1452,6 +1535,7 @@ def update_template(db: Session, organization_id: int, template_id: int, actor_i
                 change_summary=(data.get("changeSummary") or "Draft revision")[:300], created_by_id=actor_id,
             ))
     t.updated_at = datetime.utcnow()
+    _audit_template_action(db, organization_id, "template_saved", actor_id, templateId=t.id, name=t.name)
     db.commit()
     db.refresh(t)
     out = get_template_detail(db, organization_id, t.id)
@@ -1489,50 +1573,177 @@ def publish_template(db: Session, organization_id: int, template_id: int, actor_
             a.version_id = latest.id
             a.assigned_by_id = actor_id
     t.updated_at = datetime.utcnow()
+    _audit_template_action(db, organization_id, "template_published", actor_id, templateId=t.id, name=t.name,
+           versionNumber=latest.version_number)
     db.commit()
     return get_template_detail(db, organization_id, t.id)
 
 
+def _scope_for(db: Session, organization_id: int, scope_type: Optional[str], country: Optional[str],
+               employee_id, category: Optional[str]) -> dict:
+    """The assignment row fields for a requested scope; refuses anything outside this organisation."""
+    st = (scope_type or "").strip().upper()
+    if not st:
+        st = SCOPE_DEFAULT if _normalize_scope(country) == ALL_COUNTRIES else SCOPE_COUNTRY
+    if st == SCOPE_DEFAULT:
+        return {"scope_type": st, "scope_key": SCOPE_DEFAULT, "jurisdiction_country": ALL_COUNTRIES,
+                "employee_id": None, "category": None}
+    if st == SCOPE_COUNTRY:
+        code = _org_scope(db, organization_id, country)
+        if code == ALL_COUNTRIES:
+            return _scope_for(db, organization_id, SCOPE_DEFAULT, None, None, None)
+        return {"scope_type": st, "scope_key": f"{SCOPE_COUNTRY}:{code}", "jurisdiction_country": code,
+                "employee_id": None, "category": None}
+    if st == SCOPE_CATEGORY:
+        key = _category_key(category) if category else ""
+        if key not in _category_labels():
+            raise _bad_request("Choose an employee category: " + ", ".join(_category_labels().values()) + ".")
+        return {"scope_type": st, "scope_key": f"{SCOPE_CATEGORY}:{key}", "jurisdiction_country": _NO_COUNTRY,
+                "employee_id": None, "category": key}
+    if st == SCOPE_EMPLOYEE:
+        try:
+            emp_id = int(employee_id)
+        except (TypeError, ValueError):
+            raise _bad_request("Choose the employee this template is for.")
+        from app.core.authz.scopes import organization_scoped
+        from app.modules.payroll.models import PayrollEmployee
+        row = (organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.id == emp_id)
+               .with_entities(PayrollEmployee.id, PayrollEmployee.country_code).first())
+        if row is None:
+            raise _bad_request("That employee isn't in your organisation.")
+        _be_refuse_template_scope((row[1] or "").strip().upper())
+        return {"scope_type": st, "scope_key": f"{SCOPE_EMPLOYEE}:{emp_id}", "jurisdiction_country": _NO_COUNTRY,
+                "employee_id": emp_id, "category": None}
+    raise _bad_request("Scope must be ORG_DEFAULT, COUNTRY, CATEGORY or EMPLOYEE.")
+
+
 def assign_template(db: Session, organization_id: int, actor_id: Optional[int], template_id: int,
-                    country: Optional[str]) -> dict:
+                    country: Optional[str], scope_type: Optional[str] = None, employee_id=None,
+                    category: Optional[str] = None) -> dict:
     t = _get_template(db, organization_id, template_id)
     if t.is_archived:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="This template is archived.")
     active = next((v for v in reversed(list(t.versions)) if v.status == "Active"), None)
     if active is None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Publish the template before assigning it.")
-    scope = _org_scope(db, organization_id, country)
+    fields = _scope_for(db, organization_id, scope_type, country, employee_id, category)
     a = db.query(PayslipTemplateAssignment).filter(
         PayslipTemplateAssignment.organization_id == organization_id,
-        PayslipTemplateAssignment.jurisdiction_country == scope).first()
+        PayslipTemplateAssignment.scope_key == fields["scope_key"]).first()
     if a is None:
-        a = PayslipTemplateAssignment(organization_id=organization_id, jurisdiction_country=scope)
+        a = PayslipTemplateAssignment(organization_id=organization_id, **fields)
         db.add(a)
+    else:
+        for k, v in fields.items():
+            setattr(a, k, v)
     a.template_id, a.version_id, a.assigned_by_id = t.id, active.id, actor_id
+    _audit_template_action(db, organization_id, "template_assigned", actor_id, templateId=t.id, name=t.name,
+           scope=fields["scope_key"], versionNumber=active.version_number)
     db.commit()
     return list_templates(db, organization_id)
 
 
-def unassign(db: Session, organization_id: int, country: Optional[str]) -> dict:
-    scope = _normalize_scope(country)
-    db.query(PayslipTemplateAssignment).filter(
+def _scope_key_from_path(value: Optional[str]) -> str:
+    """DELETE /assignments/{key}: a scope key (EMPLOYEE:42, CATEGORY:intern, COUNTRY:IN, ORG_DEFAULT), or — as
+    before — a bare country code or ALL."""
+    raw = (value or "").strip()
+    head = raw.split(":", 1)[0].upper()
+    if head in (SCOPE_EMPLOYEE, SCOPE_CATEGORY, SCOPE_COUNTRY) and ":" in raw:
+        rest = raw.split(":", 1)[1].strip()
+        if head == SCOPE_COUNTRY:
+            return f"{SCOPE_COUNTRY}:{_normalize_scope(rest)}"
+        return f"{head}:{rest.lower() if head == SCOPE_CATEGORY else rest}"
+    if head == SCOPE_DEFAULT:
+        return SCOPE_DEFAULT
+    c = _normalize_scope(raw)
+    return SCOPE_DEFAULT if c == ALL_COUNTRIES else f"{SCOPE_COUNTRY}:{c}"
+
+
+def unassign(db: Session, organization_id: int, country: Optional[str], actor_id: Optional[int] = None) -> dict:
+    key = _scope_key_from_path(country)
+    removed = db.query(PayslipTemplateAssignment).filter(
         PayslipTemplateAssignment.organization_id == organization_id,
-        PayslipTemplateAssignment.jurisdiction_country == scope).delete(synchronize_session=False)
+        PayslipTemplateAssignment.scope_key == key).delete(synchronize_session=False)
+    if removed:
+        _audit_template_action(db, organization_id, "template_unassigned", actor_id, scope=key)
     db.commit()
     return list_templates(db, organization_id)
 
 
-def archive_template(db: Session, organization_id: int, template_id: int) -> dict:
-    """Archive (never delete: issued payslips may point at its versions) and
-    remove it from every country it was assigned to."""
+def _remove_all_assignments(db: Session, organization_id: int, template_id: int) -> int:
+    return db.query(PayslipTemplateAssignment).filter(
+        PayslipTemplateAssignment.organization_id == organization_id,
+        PayslipTemplateAssignment.template_id == template_id).delete(synchronize_session=False)
+
+
+def deactivate_template(db: Session, organization_id: int, template_id: int, actor_id: Optional[int] = None) -> dict:
+    """Stop using a template everywhere (every assignment removed) but keep it and its versions, ready to be
+    assigned again. Payslips already issued with it keep it."""
     t = _get_template(db, organization_id, template_id)
-    db.query(PayslipTemplateAssignment).filter(
-        PayslipTemplateAssignment.organization_id == organization_id,
-        PayslipTemplateAssignment.template_id == t.id).delete(synchronize_session=False)
+    removed = _remove_all_assignments(db, organization_id, t.id)
+    _audit_template_action(db, organization_id, "template_deactivated", actor_id, templateId=t.id, name=t.name, removed=removed)
+    db.commit()
+    return list_templates(db, organization_id)
+
+
+def archive_template(db: Session, organization_id: int, template_id: int, actor_id: Optional[int] = None) -> dict:
+    """Archive (never delete: issued payslips may point at its versions) and
+    remove it from every scope it was assigned to."""
+    t = _get_template(db, organization_id, template_id)
+    _remove_all_assignments(db, organization_id, t.id)
     t.is_archived = True
     t.updated_at = datetime.utcnow()
+    _audit_template_action(db, organization_id, "template_archived", actor_id, templateId=t.id, name=t.name)
     db.commit()
     return list_templates(db, organization_id)
+
+
+def duplicate_template(db: Session, organization_id: int, template_id: int, actor_id: Optional[int] = None) -> dict:
+    """A new template (Draft v1) copied from this one's latest version. Nothing is assigned."""
+    src = _get_template(db, organization_id, template_id)
+    versions = list(src.versions)
+    latest = versions[-1] if versions else None
+    if latest is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="This template has no content to copy.")
+    name = f"{src.name} (copy)"[:200]
+    t = PayslipTemplate(
+        organization_id=organization_id, code=_unique_code(db, organization_id, None, name), name=name,
+        description=src.description, jurisdiction_country=src.jurisdiction_country,
+        source_starter=src.source_starter, created_by_id=actor_id,
+    )
+    db.add(t)
+    db.flush()
+    db.add(PayslipTemplateVersion(
+        organization_id=organization_id, template_id=t.id, version_number=1, status="Draft",
+        html_content=latest.html_content, css_content=latest.css_content,
+        configuration_json=normalize_config(latest.configuration_json),
+        change_summary=f"Copied from {src.name} v{latest.version_number}"[:300], created_by_id=actor_id,
+    ))
+    _audit_template_action(db, organization_id, "template_duplicated", actor_id, templateId=t.id, name=t.name, fromTemplateId=src.id)
+    db.commit()
+    return get_template_detail(db, organization_id, t.id)
+
+
+def list_versions(db: Session, organization_id: int, template_id: int) -> dict:
+    """Every version, newest first, with who saved / published it — for the history view (read-only)."""
+    from app.modules.auth.models import User
+    t = _get_template(db, organization_id, template_id)
+    versions = list(t.versions)
+    user_ids = {v.created_by_id for v in versions} | {v.published_by_id for v in versions}
+    user_ids.discard(None)
+    users = {}
+    if user_ids:
+        users = {u.id: f"{u.first_name or ''} {u.last_name or ''}".strip() or u.email
+                 for u in db.query(User).filter(User.id.in_(user_ids), User.organization_id == organization_id).all()}
+    out = []
+    for v in reversed(versions):
+        d = _version_dict(v)
+        d.update({"createdAt": v.created_at.isoformat() if v.created_at else None,
+                  "createdBy": users.get(v.created_by_id), "publishedBy": users.get(v.published_by_id),
+                  # Effective from = when it was published (Active versions apply to payslips approved after that).
+                  "effectiveFrom": v.published_at.isoformat() if v.published_at else None})
+        out.append(d)
+    return {"templateId": t.id, "templateName": t.name, "versions": out}
 
 
 # ── Preview / render ─────────────────────────────────────────────────────────
@@ -1615,18 +1826,38 @@ def preview_pdf(html_content: str, css_content: Optional[str], config: Optional[
             "ENGINE_FAILURE", f"This template could not be turned into a PDF: {exc}"))
 
 
-def _resolve_version(db: Session, organization_id: int, country: Optional[str]) -> Optional[PayslipTemplateVersion]:
-    scopes = []
-    if country:
-        scopes.append(_normalize_scope(country))
-    scopes.append(ALL_COUNTRIES)
-    for scope in scopes:
-        a = db.query(PayslipTemplateAssignment).filter(
-            PayslipTemplateAssignment.organization_id == organization_id,
-            PayslipTemplateAssignment.jurisdiction_country == scope).first()
-        if a is not None and a.version is not None and a.version.status == "Active":
-            return a.version
+def _active_assignments(db: Session, organization_id: int) -> dict:
+    """{scope_key: Active version} for this organisation (inactive / missing versions left out)."""
+    out = {}
+    for a in _assignments(db, organization_id):
+        if a.version is not None and a.version.status == "Active":
+            out[a.scope_key] = a.version
+    return out
+
+
+def _pick(active: dict, country: Optional[str], employee_id=None, category: Optional[str] = None
+          ) -> Optional[PayslipTemplateVersion]:
+    for key in scope_keys_for(country, employee_id, category):
+        if key in active:
+            return active[key]
     return None
+
+
+def _resolve_version(db: Session, organization_id: int, country: Optional[str], employee_id=None,
+                     category: Optional[str] = None) -> Optional[PayslipTemplateVersion]:
+    """The Active version for a payslip: employee -> category -> country -> organisation default."""
+    return _pick(_active_assignments(db, organization_id), country, employee_id, category)
+
+
+def _employee_categories(db: Session, organization_id: int, employee_ids) -> dict:
+    ids = [i for i in set(employee_ids) if i]
+    if not ids:
+        return {}
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll.models import PayrollEmployee
+    rows = (organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.id.in_(ids))
+            .with_entities(PayrollEmployee.id, PayrollEmployee.employment_type).all())
+    return {i: t for i, t in rows}
 
 
 def _payslip_template(db: Session, organization_id: int, payslip_id: int):
@@ -1651,7 +1882,8 @@ def _payslip_template(db: Session, organization_id: int, payslip_id: int):
             PayslipTemplateVersion.organization_id == organization_id).first()
         frozen = version is not None
     if version is None:
-        version = _resolve_version(db, organization_id, item.country_code)
+        category = _employee_categories(db, organization_id, [item.employee_id]).get(item.employee_id)
+        version = _resolve_version(db, organization_id, item.country_code, item.employee_id, category)
     if version is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             detail={"code": "TEMPLATE_NOT_ASSIGNED", "message": "No payslip template is assigned.",
@@ -1726,20 +1958,21 @@ def freeze_run_templates(db: Session, run: PayrollRun) -> None:
     with. Runs in a savepoint: a failure is logged and never blocks approval."""
     try:
         with db.begin_nested():
-            cache: dict = {}
             from sqlalchemy import func, or_
 
             items = db.query(PayslipItem).filter(
                 PayslipItem.payroll_run_id == run.id, PayslipItem.template_version_id.is_(None),
                 # Belgium (Block H1 / J2): never pinned — and not even loaded (their snapshots are large).
                 or_(PayslipItem.country_code.is_(None), func.upper(PayslipItem.country_code) != "BE")).all()
+            active = _active_assignments(db, run.organization_id)
+            if not active:
+                return
+            categories = _employee_categories(db, run.organization_id, [it.employee_id for it in items])
             for it in items:
-                key = (it.country_code or "").upper()
-                if key == "BE":     # Belgium (Block H1): never pinned to a template
+                if (it.country_code or "").upper() == "BE":     # Belgium (Block H1): never pinned to a template
                     continue
-                if key not in cache:
-                    cache[key] = _resolve_version(db, run.organization_id, it.country_code)
-                if cache[key] is not None:
-                    it.template_version_id = cache[key].id
+                version = _pick(active, it.country_code, it.employee_id, categories.get(it.employee_id))
+                if version is not None:
+                    it.template_version_id = version.id
     except Exception:  # noqa: BLE001 — presentation only; payroll approval must proceed
         logger.exception("Could not freeze payslip templates for run %s", run.id)

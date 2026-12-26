@@ -3632,14 +3632,21 @@ class PayslipTemplateVersion(Base):
 
 
 class PayslipTemplateAssignment(Base):
-    """Which published template version an organisation's payslips use — for
-    one country, or for every country (jurisdiction_country = 'ALL'). No
-    assignment = the standard statutory payslip."""
+    """Which published template version an organisation's payslips use. Scope
+    (scope_type / scope_key), first match wins: one employee ("EMPLOYEE:42"),
+    an employee category ("CATEGORY:part_time"), one country ("COUNTRY:IN",
+    jurisdiction_country = the code) or the organisation default
+    ("ORG_DEFAULT", jurisdiction_country = 'ALL'). No assignment = the
+    standard statutory payslip."""
     __tablename__ = "payroll_payslip_template_assignments"
 
     id                   = Column(Integer, primary_key=True, index=True)
     organization_id      = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
     jurisdiction_country = Column(String(10), nullable=False, default="ALL", server_default="ALL")
+    scope_type           = Column(String(12), nullable=False, default="COUNTRY", server_default="COUNTRY")
+    employee_id          = Column(Integer, ForeignKey("payroll_employees.id", ondelete="CASCADE"), nullable=True, index=True)
+    category             = Column(String(30), nullable=True)
+    scope_key            = Column(String(60), nullable=False)
     template_id          = Column(Integer, ForeignKey("payroll_payslip_templates.id", ondelete="CASCADE"), nullable=False, index=True)
     version_id           = Column(Integer, ForeignKey("payroll_payslip_template_versions.id", ondelete="CASCADE"), nullable=False)
     assigned_by_id       = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
@@ -3649,7 +3656,7 @@ class PayslipTemplateAssignment(Base):
     version  = relationship("PayslipTemplateVersion")
 
     __table_args__ = (
-        UniqueConstraint("organization_id", "jurisdiction_country", name="uq_payslip_template_assignment"),
+        UniqueConstraint("organization_id", "scope_key", name="uq_payslip_template_assignment_scope"),
     )
 
 
