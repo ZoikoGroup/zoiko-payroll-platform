@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, CheckCircle, Code, Copy, Eye, FileDown, Save, Sliders, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle, Code, Copy, Eye, FileDown, LayoutList, Save, Sliders, X } from "lucide-react";
 import {
   downloadPayslipTemplateSamplePdf,
   previewPayslipTemplate,
@@ -9,6 +9,7 @@ import {
 import { useToast } from "../../ToastContext";
 import PayslipTemplateFieldsPanel from "./PayslipTemplateFieldsPanel";
 import PayslipTemplateDiagnostics from "./PayslipTemplateDiagnostics";
+import PayslipTemplateLayoutPanel from "./PayslipTemplateLayoutPanel";
 
 // Must match payslip_template_service.build_payslip_context / sample_context.
 const PLACEHOLDERS = [
@@ -60,11 +61,12 @@ const tabCls = (on) =>
   `flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-[12px] font-semibold transition-colors cursor-pointer ${
     on ? "bg-primary text-white" : "text-foreground-muted hover:text-foreground hover:bg-surface-muted"}`;
 
-export default function PayslipTemplateEditorModal({ template, fieldCatalogue = [], onClose, onSaved }) {
+export default function PayslipTemplateEditorModal({ template, fieldCatalogue = [], layoutSections = [], onClose, onSaved }) {
   const { addToast } = useToast();
   // Remounted per template (key in the dashboard), so props seed the state.
   const initial = template?.latestVersion || {};
-  const [tab, setTab] = useState("visual");
+  // Designer templates ("Zoiko Sections") open on the Layout tab.
+  const [tab, setTab] = useState(initial.configurationJson?.layout ? "layout" : "visual");
   const [name, setName] = useState(template?.name || "");
   const [description, setDescription] = useState(template?.description || "");
   const [html, setHtml] = useState(initial.htmlContent || "");
@@ -191,6 +193,7 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
           </div>
           <div className="flex items-center gap-2">
             <div className="flex rounded-[10px] border border-border p-0.5">
+              <button type="button" className={tabCls(tab === "layout")} onClick={() => setTab("layout")}><LayoutList size={13} /> Layout</button>
               <button type="button" className={tabCls(tab === "visual")} onClick={() => setTab("visual")}><Sliders size={13} /> Style</button>
               <button type="button" className={tabCls(tab === "html")} onClick={() => setTab("html")}><Code size={13} /> HTML</button>
               <button type="button" className={tabCls(tab === "css")} onClick={() => setTab("css")}># CSS</button>
@@ -225,6 +228,30 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
 
         <div className="flex-1 flex overflow-hidden">
           <div className="w-1/2 border-r border-border flex flex-col">
+            {tab === "layout" && (
+              <div className="flex-1 overflow-y-auto p-5">
+                {config.layout ? (
+                  <>
+                    <PayslipTemplateLayoutPanel layout={config.layout} sections={layoutSections}
+                      onChange={(layout) => setCfg("layout", layout)} />
+                    {html !== (template.latestVersion?.htmlContent || "") && (
+                      <p className="mt-4 text-[11px] text-warning">
+                        You changed this template&apos;s HTML. Layout settings only apply to the parts of the HTML that read
+                        them (config.layout).
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <div className="rounded-[12px] border border-dashed border-border p-5 text-[12px] text-foreground-muted">
+                    <p className="font-semibold text-foreground mb-1">This template is laid out in HTML.</p>
+                    <p>
+                      The section designer works with templates started from the <strong>Zoiko Sections</strong> layout
+                      (Payslip templates → Start from a layout). This one can be changed under Style, HTML and CSS.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
             {tab === "visual" && (
               <div className="flex-1 overflow-y-auto p-5 space-y-5">
                 <div className="grid grid-cols-2 gap-4">

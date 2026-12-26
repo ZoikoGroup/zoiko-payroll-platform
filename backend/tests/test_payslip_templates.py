@@ -414,6 +414,81 @@ def test_old_assign_and_unassign_calls_still_work(db):
     assert tpl.unassign(db, org.id, "COUNTRY:IN")["assignments"] == []
 
 
+def _sections_cfg(**changes):
+    cfg = {**tpl.STARTERS["ZOIKO_SECTIONS"]["configuration"]}
+    cfg["layout"] = {**cfg["layout"], **changes}
+    return cfg
+
+
+def test_layout_is_normalised_and_mandatory_sections_cannot_be_hidden():
+    """Phase 2 (2026-12-26): the section designer's settings."""
+    lay = tpl.normalize_layout({"sections": [
+        {"key": "net", "visible": False, "label": "  Take home  "}, {"key": "notes", "visible": False},
+        {"key": "net"}, {"key": "rocket"}]})
+    keys = [x["key"] for x in lay["sections"]]
+    assert keys[0] == "net" and sorted(keys) == sorted(tpl.SECTION_KEYS) and len(keys) == len(set(keys))
+    assert lay["sections"][0] == {"key": "net", "visible": True, "label": "Take home"}       # mandatory stays visible
+    assert next(x for x in lay["sections"] if x["key"] == "notes")["visible"] is False      # optional can hide
+    for bad in ({"columns": 3}, {"fontSize": 30}, {"borders": "dotted"}, {"page": {"size": "A3"}},
+                {"page": {"marginMm": 1}}, {"amountWidth": 90}):
+        with pytest.raises(HTTPException) as e:
+            tpl.normalize_layout(bad)
+        assert _status(e) == 400
+    assert "layout" not in tpl.normalize_config({"primaryColor": "#112233"})               # other templates unchanged
+
+
+def test_two_columns_pair_earnings_and_deductions_one_column_keeps_them_apart():
+    two = tpl.resolved_layout(tpl.normalize_config(_sections_cfg(columns=2)))
+    assert "pay_tables" in two["blocks"] and "earnings" not in two["blocks"] and "deductions" not in two["blocks"]
+    one = tpl.resolved_layout(tpl.normalize_config(_sections_cfg(columns=1)))
+    assert "pay_tables" not in one["blocks"] and {"earnings", "deductions"} <= set(one["blocks"])
+    assert tpl.resolved_layout(tpl.normalize_config({})) is None
+
+
+def test_sections_template_follows_the_designer_and_shows_the_payslips_own_amounts(db):
+    org = _org(db, "TPL_SECT")
+    item, _run = _payslip(db, org)
+    layout = tpl.normalize_layout({"columns": 1, "sections": [
+        {"key": "net", "label": "Take home"}, {"key": "header"}, {"key": "employee"},
+        {"key": "payment", "visible": False}, {"key": "footer", "visible": False}], "notesText": "Bonus paid next month"})
+    t = tpl.create_template(db, org.id, None, {"starter": "ZOIKO_SECTIONS"})
+    tpl.update_template(db, org.id, t["id"], None, {"configurationJson": {**t["latestVersion"]["configurationJson"],
+                                                                         "layout": layout}})
+    tpl.publish_template(db, org.id, t["id"], None)
+    tpl.assign_template(db, org.id, None, t["id"], None)
+    html = tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    assert html.index("Take home") < html.index("Employee details")
+    assert "Payment method" not in html and "Generated on" not in html
+    assert "Bonus paid next month" in html
+    # Values are the payslip's own, unchanged.
+    data, _i, _r = service.get_payslip_by_id(db, item.id, org.id)
+    assert "₹80,000.00" in html and "₹7,000.00" in html and "₹73,000.00" in html
+    for label, _amount in service.payslip_line_items(dict(data), "IN")[0]:
+        assert label.replace("(", "").split()[0] in html
+    db.refresh(item)
+    assert (item.gross_pay, item.total_deductions, item.net_pay) == (Decimal("80000"), Decimal("7000"), Decimal("73000"))
+
+
+def test_layout_page_and_font_settings_reach_the_pdf():
+    cfg = tpl.normalize_config(_sections_cfg(fontFamily="serif", page={"size": "Letter", "orientation": "landscape",
+                                                                       "marginMm": 15}))
+    assert cfg["pdfFonts"] == "full"
+    assert tpl.page_css(cfg) == "@page { size: Letter landscape; margin: 15mm; } "
+    assert tpl.page_css(tpl.normalize_config({})) == "@page { size: A4; margin: 10mm; } "
+    css = tpl.layout_css(cfg)
+    assert "serif" in css and "font-size: 10pt" in css and tpl.layout_css(tpl.normalize_config({})) == ""
+    s = tpl.STARTERS["ZOIKO_SECTIONS"]
+    ctx = tpl.sample_context("IN", cfg)
+    assert tpl.html_to_pdf(tpl._render_body(s["html"], ctx), s["css"], ctx["config"])[:5] == b"%PDF-"
+
+
+def test_designer_section_list_is_offered_with_mandatory_flags(db):
+    org = _org(db, "TPL_SECL")
+    sections = {x["key"]: x for x in tpl.list_templates(db, org.id)["layoutSections"]}
+    assert set(sections) == set(tpl.SECTION_KEYS)
+    assert sections["net"]["mandatory"] is True and sections["notes"]["mandatory"] is False
+
+
 def test_archive_removes_assignments(db):
     org = _org(db, "TPL_ARC")
     item, _run = _payslip(db, org)

@@ -92,6 +92,18 @@ check("categories reach the assignment modal", dashboard.includes("categories={d
 check("service exposes the new calls", ["getPayslipTemplateVersions", "duplicatePayslipTemplate",
   "deactivatePayslipTemplate"].every((f) => service.includes(`export const ${f}`)));
 
+// Phase 2 (2026-12-26): section designer.
+const layoutPanel = read(`${DIR}PayslipTemplateLayoutPanel.jsx`);
+check("designer reorders by drag and by arrows", layoutPanel.includes("draggable") && layoutPanel.includes("onDrop=")
+  && layoutPanel.includes('aria-label="Move up"') && layoutPanel.includes('aria-label="Move down"'));
+check("mandatory sections show a lock, not a hide button", layoutPanel.includes("m.mandatory ? (") && layoutPanel.includes("<Lock size={13} />"));
+check("designer edits headings, columns, font, spacing, borders, logo and page",
+  ["columns", "fontFamily", "spacing", "borders", "align", "logoPosition", "fontSize", "amountWidth", "marginMm",
+    "orientation", "notesText"].every((k) => layoutPanel.includes(k)));
+check("editor has a Layout tab using the panel", editor.includes('setTab("layout")') && editor.includes("<PayslipTemplateLayoutPanel"));
+check("non-designer templates explain the Zoiko Sections layout", editor.includes("Zoiko Sections"));
+check("section metadata reaches the editor", dashboard.includes("layoutSections={data.layoutSections}"));
+
 if (failures.length) {
   console.error(`payslip-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

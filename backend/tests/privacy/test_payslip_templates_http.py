@@ -39,7 +39,7 @@ def test_owner_builds_publishes_assigns_and_renders(client, world):
     ta = _h(world, "TA")
     r = client.get("/api/payroll/payslip-templates", headers=ta)
     assert r.status_code == 200, r.text
-    assert {s["key"] for s in r.json()["starters"]} == {"CLASSIC_NAVY", "MODERN_EMERALD"}
+    assert {s["key"] for s in r.json()["starters"]} == {"CLASSIC_NAVY", "MODERN_EMERALD", "ZOIKO_SECTIONS"}
 
     r = client.post("/api/payroll/payslip-templates", headers=ta, json={"starter": "CLASSIC_NAVY"})
     assert r.status_code == 201, r.text

@@ -240,6 +240,294 @@ DEFAULT_CONFIG = {
     "disclaimerText": "This is a computer-generated payslip and does not require a signature.",
 }
 
+# ── Section designer (Payslip templates phase 2) ─────────────────────────────
+# configuration_json["layout"]: which sections a "Zoiko Sections" template
+# shows, in which order, with which headings, plus columns / font / spacing /
+# borders / logo position / page. Presentation only: the sections print the
+# payslip's own values. Mandatory sections can never be hidden.
+SECTION_KEYS = ("header", "employee", "earnings", "deductions", "employer", "gross", "total_deductions", "net",
+                "payment", "notes", "statutory", "footer")
+MANDATORY_SECTIONS = frozenset({"header", "employee", "earnings", "deductions", "gross", "total_deductions", "net"})
+SECTION_DEFAULT_LABELS = {
+    "header": "Payslip", "employee": "Employee details", "earnings": "Earnings", "deductions": "Deductions",
+    "employer": "Employer contributions", "gross": "Gross pay", "total_deductions": "Total deductions",
+    "net": "Net pay", "payment": "Payment", "notes": "Notes", "statutory": "Statutory information", "footer": "",
+}
+SECTION_HINTS = {
+    "header": "Logo, company name, address and tax ID, pay period and pay date",
+    "employee": "Name, employee ID, designation, department, joining date, payslip number, days",
+    "earnings": "Every earnings line of the payslip",
+    "deductions": "Every employee deduction line of the payslip",
+    "employer": "Employer-paid amounts the payslip holds (never taken off net pay); hidden when there are none",
+    "gross": "Gross pay", "total_deductions": "Total employee deductions", "net": "Net pay (and in words)",
+    "payment": "Payment method, pay date and (if shown) bank details",
+    "notes": "Your organisation's note; hidden when empty",
+    "statutory": "The country's identifiers printed on the standard payslip; hidden when there are none",
+    "footer": "Footer text and the date the payslip was generated",
+}
+_LAYOUT_CHOICES = {
+    "fontFamily": ("sans", "serif"), "align": ("left", "center"), "logoPosition": ("left", "center", "right"),
+    "borders": ("lines", "boxed", "none"), "spacing": ("compact", "normal", "relaxed"),
+}
+_PAGE_CHOICES = {"size": ("A4", "Letter"), "orientation": ("portrait", "landscape")}
+DEFAULT_LAYOUT = {
+    "sections": [{"key": k, "visible": True, "label": SECTION_DEFAULT_LABELS[k]} for k in SECTION_KEYS],
+    "columns": 2, "fontFamily": "sans", "fontSize": 10, "align": "left", "logoPosition": "left",
+    "borders": "lines", "spacing": "normal", "amountWidth": 30,
+    "page": {"size": "A4", "orientation": "portrait", "marginMm": 10},
+    "notesText": "",
+}
+
+
+def layout_sections() -> List[dict]:
+    """The designer's section list (for the editor)."""
+    return [{"key": k, "label": SECTION_DEFAULT_LABELS[k], "mandatory": k in MANDATORY_SECTIONS,
+             "hint": SECTION_HINTS[k]} for k in SECTION_KEYS]
+
+
+def _int_in(value, lo: int, hi: int, name: str) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise _bad_request(f"layout.{name} must be a whole number from {lo} to {hi}.")
+    if not lo <= n <= hi:
+        raise _bad_request(f"layout.{name} must be a whole number from {lo} to {hi}.")
+    return n
+
+
+def normalize_layout(layout) -> dict:
+    """Validated layout: known sections only, each once, missing ones appended
+    (visible); mandatory sections always visible; every choice checked."""
+    if not isinstance(layout, dict):
+        raise _bad_request("layout must be an object.")
+    out = {**DEFAULT_LAYOUT, "page": {**DEFAULT_LAYOUT["page"]}}
+    seen, sections = set(), []
+    for item in layout.get("sections") or []:
+        key = (item or {}).get("key") if isinstance(item, dict) else None
+        if key not in SECTION_KEYS or key in seen:
+            continue
+        seen.add(key)
+        label = clean_label(item.get("label") if item.get("label") is not None else SECTION_DEFAULT_LABELS[key], 60)
+        sections.append({"key": key, "visible": True if key in MANDATORY_SECTIONS else bool(item.get("visible", True)),
+                         "label": label})
+    for key in SECTION_KEYS:
+        if key not in seen:
+            sections.append({"key": key, "visible": True, "label": SECTION_DEFAULT_LABELS[key]})
+    out["sections"] = sections
+    for name, choices in _LAYOUT_CHOICES.items():
+        if name in layout:
+            if layout[name] not in choices:
+                raise _bad_request(f"layout.{name} must be one of: {', '.join(choices)}.")
+            out[name] = layout[name]
+    if "columns" in layout:
+        out["columns"] = _int_in(layout["columns"], 1, 2, "columns")
+    if "fontSize" in layout:
+        out["fontSize"] = _int_in(layout["fontSize"], 8, 14, "fontSize")
+    if "amountWidth" in layout:
+        out["amountWidth"] = _int_in(layout["amountWidth"], 15, 50, "amountWidth")
+    page = layout.get("page") or {}
+    if not isinstance(page, dict):
+        raise _bad_request("layout.page must be an object.")
+    for name, choices in _PAGE_CHOICES.items():
+        if name in page:
+            if page[name] not in choices:
+                raise _bad_request(f"layout.page.{name} must be one of: {', '.join(choices)}.")
+            out["page"][name] = page[name]
+    if "marginMm" in page:
+        out["page"]["marginMm"] = _int_in(page["marginMm"], 5, 25, "page.marginMm")
+    out["notesText"] = str(layout.get("notesText") or "")[:1000]
+    return out
+
+
+def resolved_layout(cfg: dict) -> Optional[dict]:
+    """The layout as a template reads it: `blocks` = the visible sections in
+    order, with earnings and deductions merged into one side-by-side block
+    ('pay_tables') when there are two columns; `label` = heading per section."""
+    layout = cfg.get("layout")
+    if not layout:
+        return None
+    visible = [s["key"] for s in layout["sections"] if s["visible"]]
+    blocks = []
+    paired = layout["columns"] == 2 and "earnings" in visible and "deductions" in visible
+    for key in visible:
+        if paired and key in ("earnings", "deductions"):
+            if "pay_tables" not in blocks:
+                blocks.append("pay_tables")
+            continue
+        blocks.append(key)
+    return {**layout, "blocks": blocks, "label": {s["key"]: s["label"] for s in layout["sections"]}}
+
+
+def layout_css(cfg: dict) -> str:
+    """CSS from a template's layout settings (added after its own CSS); '' without a layout."""
+    layout = (cfg or {}).get("layout")
+    if not layout:
+        return ""
+    cell, gap = {"compact": (2, 8), "normal": (4, 12), "relaxed": (7, 18)}[layout["spacing"]]
+    family = "Georgia, 'Times New Roman', serif" if layout["fontFamily"] == "serif" else "Arial, Helvetica, sans-serif"
+    css = (f"body {{ font-family: {family}; font-size: {layout['fontSize']}pt; }} "
+           f".zs-lines td, .zs-lines th, .zs-grid td, .zs-sum td {{ padding-top: {cell}px; padding-bottom: {cell}px; }} "
+           f".zs-section {{ margin-top: {gap}px; }} "
+           f".zs-lines .zs-amt {{ width: {layout['amountWidth']}%; }} "
+           f".zs-company {{ text-align: {layout['align']}; }} ")
+    if layout["borders"] == "boxed":
+        css += (".zs-lines, .zs-grid, .zs-sum { border: 1px solid #cbd5e1; } "
+                ".zs-lines td, .zs-grid td, .zs-sum td { border: 1px solid #e2e8f0; } ")
+    elif layout["borders"] == "none":
+        css += ".zs-lines td, .zs-sum td, .zs-footer { border: none; } .zs-lines .zs-total td { border-top: none; } "
+    return css
+
+
+def page_css(cfg: dict) -> str:
+    """@page for the PDF: the layout's size / orientation / margin, else A4 with 10 mm."""
+    page = ((cfg or {}).get("layout") or {}).get("page")
+    if not page:
+        return "@page { size: A4; margin: 10mm; } "
+    orient = " landscape" if page["orientation"] == "landscape" else ""
+    return f"@page {{ size: {page['size']}{orient}; margin: {page['marginMm']}mm; }} "
+
+
+_SECTIONS_HTML = """<div class="zs">
+{% set logo = config.showCompanyLogo and company.logo_data_uri %}
+{% for block in config.layout.blocks %}
+{% if block == 'header' %}
+  <table class="zs-header" width="100%">
+    {% if logo and config.layout.logoPosition == 'center' %}<tr><td colspan="2" align="center"><img src="{{ company.logo_data_uri }}" alt="" class="zs-logo" height="48"></td></tr>{% endif %}
+    <tr>
+      {% if logo and config.layout.logoPosition == 'left' %}<td width="70" valign="top"><img src="{{ company.logo_data_uri }}" alt="" class="zs-logo" height="48"></td>{% endif %}
+      <td valign="top" class="zs-company">
+        <h1>{{ company.name }}</h1>
+        <p>{{ company.address }}</p>
+        {% if company.tax_id %}<p>Tax ID: {{ company.tax_id }}</p>{% endif %}
+      </td>
+      <td valign="top" align="right" width="32%">
+        {% if config.layout.label.header %}<span class="zs-badge">&nbsp;{{ config.layout.label.header }}&nbsp;</span>{% endif %}
+        <p class="zs-strong">{{ payroll.period }}</p>
+        <p class="zs-muted">Pay date: {{ payroll.pay_date }}</p>
+      </td>
+      {% if logo and config.layout.logoPosition == 'right' %}<td width="70" valign="top" align="right"><img src="{{ company.logo_data_uri }}" alt="" class="zs-logo" height="48"></td>{% endif %}
+    </tr>
+  </table>
+  <div class="zs-rule"></div>
+{% elif block == 'employee' %}
+  <div class="zs-section">
+    {% if config.layout.label.employee %}<h2>{{ config.layout.label.employee }}</h2>{% endif %}
+    <table class="zs-grid" width="100%">
+      <tr><td class="zs-k">Name</td><td class="zs-v">{{ employee.name }}</td><td class="zs-k">Employee ID</td><td class="zs-v">{{ employee.id }}</td></tr>
+      <tr><td class="zs-k">Designation</td><td class="zs-v">{{ employee.designation }}</td><td class="zs-k">Department</td><td class="zs-v">{{ employee.department }}</td></tr>
+      <tr><td class="zs-k">Date of joining</td><td class="zs-v">{{ employee.date_of_joining }}</td><td class="zs-k">Payslip no.</td><td class="zs-v">{{ payroll.payslip_number }}</td></tr>
+      <tr><td class="zs-k">Payable days</td><td class="zs-v">{{ payroll.payable_days }}{% if payroll.total_days %} / {{ payroll.total_days }}{% endif %}</td><td class="zs-k">{% if payroll.unpaid_days %}Unpaid days{% endif %}</td><td class="zs-v">{% if payroll.unpaid_days %}{{ payroll.unpaid_days }}{% endif %}</td></tr>
+    </table>
+  </div>
+{% elif block == 'pay_tables' %}
+  <table class="zs-section zs-pair" width="100%"><tr>
+    <td width="50%" valign="top" class="zs-pair-left">
+      <table class="zs-lines" width="100%">
+        <tr><th>{{ config.layout.label.earnings }}</th><th class="zs-amt">Amount</th></tr>
+        {% for line in earnings %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+        <tr class="zs-total"><td>{{ config.layout.label.gross or 'Gross pay' }}</td><td class="zs-amt">{{ totals.gross_pay_formatted }}</td></tr>
+      </table>
+    </td>
+    <td width="50%" valign="top" class="zs-pair-right">
+      <table class="zs-lines" width="100%">
+        <tr><th>{{ config.layout.label.deductions }}</th><th class="zs-amt">Amount</th></tr>
+        {% for line in deductions %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+        <tr class="zs-total"><td>{{ config.layout.label.total_deductions or 'Total deductions' }}</td><td class="zs-amt">{{ totals.total_deductions_formatted }}</td></tr>
+      </table>
+    </td>
+  </tr></table>
+{% elif block == 'earnings' %}
+  <table class="zs-section zs-lines" width="100%">
+    <tr><th>{{ config.layout.label.earnings }}</th><th class="zs-amt">Amount</th></tr>
+    {% for line in earnings %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+  </table>
+{% elif block == 'deductions' %}
+  <table class="zs-section zs-lines" width="100%">
+    <tr><th>{{ config.layout.label.deductions }}</th><th class="zs-amt">Amount</th></tr>
+    {% for line in deductions %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+  </table>
+{% elif block == 'employer' %}
+  {% if employer.epf %}
+  <table class="zs-section zs-lines" width="100%">
+    <tr><th>{{ config.layout.label.employer }}</th><th class="zs-amt">Amount</th></tr>
+    <tr><td>Employer EPF</td><td class="zs-amt">{{ employer.epf.paid_formatted }}</td></tr>
+  </table>
+  <p class="zs-muted zs-small">Paid by the employer in addition to your pay; not deducted from net pay.</p>
+  {% endif %}
+{% elif block == 'gross' %}
+  <table class="zs-section zs-sum" width="100%"><tr><td>{{ config.layout.label.gross }}</td><td class="zs-amt" align="right">{{ totals.gross_pay_formatted }}</td></tr></table>
+{% elif block == 'total_deductions' %}
+  <table class="zs-section zs-sum" width="100%"><tr><td>{{ config.layout.label.total_deductions }}</td><td class="zs-amt" align="right">{{ totals.total_deductions_formatted }}</td></tr></table>
+{% elif block == 'net' %}
+  <table class="zs-section zs-net" width="100%"><tr>
+    <td valign="middle">{{ config.layout.label.net }}{% if config.showNetInWords and totals.net_pay_in_words %}<br><span class="zs-words">{{ totals.net_pay_in_words }}</span>{% endif %}</td>
+    <td valign="middle" align="right" class="zs-net-amount">{{ totals.net_pay_formatted }}</td>
+  </tr></table>
+{% elif block == 'payment' %}
+  <div class="zs-section">
+    {% if config.layout.label.payment %}<h2>{{ config.layout.label.payment }}</h2>{% endif %}
+    <table class="zs-grid" width="100%">
+      <tr><td class="zs-k">Payment method</td><td class="zs-v">{{ payment.mode }}</td><td class="zs-k">Pay date</td><td class="zs-v">{{ payroll.pay_date }}</td></tr>
+      {% if config.showEmployeeBank and employee.bank_name %}<tr><td class="zs-k">Bank</td><td class="zs-v">{{ employee.bank_name }}</td><td class="zs-k">Account</td><td class="zs-v">{{ employee.bank_account }}</td></tr>{% endif %}
+    </table>
+  </div>
+{% elif block == 'notes' %}
+  {% if config.layout.notesText %}
+  <div class="zs-section">
+    {% if config.layout.label.notes %}<h2>{{ config.layout.label.notes }}</h2>{% endif %}
+    <p class="zs-note">{{ config.layout.notesText }}</p>
+  </div>
+  {% endif %}
+{% elif block == 'statutory' %}
+  {% if employee.identifiers %}
+  <div class="zs-section">
+    {% if config.layout.label.statutory %}<h2>{{ config.layout.label.statutory }}</h2>{% endif %}
+    <table class="zs-grid" width="100%">
+      {% for i in employee.identifiers %}<tr><td class="zs-k">{{ i.label }}</td><td class="zs-v">{{ i.value }}</td></tr>{% endfor %}
+    </table>
+  </div>
+  {% endif %}
+{% elif block == 'footer' %}
+  <div class="zs-footer">
+    {% if config.layout.label.footer %}<p class="zs-strong">{{ config.layout.label.footer }}</p>{% endif %}
+    <p>{{ disclaimer }}</p>
+    <p>Generated on {{ generated_on }} · {{ company.name }}</p>
+  </div>
+{% endif %}
+{% endfor %}
+</div>"""
+
+_SECTIONS_CSS = """body { font-family: Arial, Helvetica, sans-serif; color: #1e293b; background-color: #ffffff; font-size: 10pt; margin: 0; }
+.zs { max-width: 820px; margin: 0 auto; padding: 20px; }
+.zs p { margin: 0; }
+.zs h1 { font-size: 16pt; color: var(--ps-primary); margin: 0 0 2px 0; }
+.zs h2 { font-size: 10pt; color: var(--ps-primary); margin: 0 0 4px 0; text-transform: uppercase; letter-spacing: 1px; }
+.zs-badge { background-color: var(--ps-primary); color: #ffffff; font-weight: bold; font-size: 9pt; padding: 3px 6px; }
+.zs-muted { color: #64748b; }
+.zs-strong { font-weight: bold; }
+.zs-small { font-size: 8pt; margin-top: 3px; }
+.zs-rule { border-bottom: 2px solid var(--ps-primary); margin: 8px 0 4px 0; }
+.zs-section { margin-top: 12px; }
+.zs-grid td { padding: 4px 6px; vertical-align: top; }
+.zs-grid .zs-k { color: #64748b; width: 18%; }
+.zs-grid .zs-v { font-weight: bold; width: 32%; }
+.zs-pair-left { padding-right: 6px; }
+.zs-pair-right { padding-left: 6px; }
+.zs-lines { border-collapse: collapse; }
+.zs-lines th { background-color: var(--ps-primary); color: #ffffff; text-align: left; padding: 5px 6px; }
+.zs-lines td { padding: 4px 6px; border-bottom: 1px solid #e2e8f0; }
+.zs-lines .zs-amt { text-align: right; }
+.zs-lines .zs-total td { font-weight: bold; border-top: 2px solid var(--ps-primary); border-bottom: none; }
+.zs-sum { border-collapse: collapse; }
+.zs-sum td { padding: 6px; font-weight: bold; border-bottom: 1px solid #e2e8f0; }
+.zs-net { background-color: var(--ps-primary); color: #ffffff; }
+.zs-net td { padding: 10px 12px; color: #ffffff; }
+.zs-net-amount { font-size: 16pt; font-weight: bold; }
+.zs-words { font-size: 8pt; }
+.zs-note { white-space: pre-line; }
+.zs-footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 8pt; }"""
+
+
 STARTERS = {
     "CLASSIC_NAVY": {
         "name": "Classic Navy",
@@ -254,6 +542,14 @@ STARTERS = {
         "html": _MODERN_EMERALD_HTML,
         "css": _MODERN_EMERALD_CSS,
         "configuration": {**DEFAULT_CONFIG, "primaryColor": "#0F766E", "accentColor": "#ECFDF5"},
+    },
+    "ZOIKO_SECTIONS": {
+        "name": "Zoiko Sections",
+        "description": "Build it with the designer: choose, order and rename sections, columns, font, spacing, borders, "
+                       "logo position and page size. No HTML needed.",
+        "html": _SECTIONS_HTML,
+        "css": _SECTIONS_CSS,
+        "configuration": {**DEFAULT_CONFIG, "layout": DEFAULT_LAYOUT},
     },
 }
 
@@ -481,6 +777,10 @@ PLACEHOLDER_SCHEMA = {
                "total_deductions_formatted": None, "net_pay": None, "net_pay_formatted": None,
                "net_paid": None, "net_pay_in_words": None, "ctc": _PAIR},
     "config": {**{key: None for key in DEFAULT_CONFIG}, "pdfFonts": None,
+               "layout": {"blocks": [None], "label": {k: None for k in SECTION_KEYS}, "columns": None,
+                          "fontFamily": None, "fontSize": None, "align": None, "logoPosition": None,
+                          "borders": None, "spacing": None, "amountWidth": None, "notesText": None,
+                          "page": {"size": None, "orientation": None, "marginMm": None}},
                "fields": {f["key"]: {"include": None, "label": None, "code": None, "side": None}
                           for f in FIELD_CATALOGUE}},
     "disclaimer": None,
@@ -639,6 +939,10 @@ def normalize_config(config: Optional[dict]) -> dict:
         out["fields"] = normalize_fields(config["fields"])
     if config.get("pdfFonts") == "full":
         out["pdfFonts"] = "full"
+    if config.get("layout"):
+        out["layout"] = normalize_layout(config["layout"])
+        if out["layout"]["fontFamily"] == "serif":
+            out["pdfFonts"] = "full"        # the serif face only exists in the full PDF font set
     for key, value in config.items():
         if key not in DEFAULT_CONFIG:
             continue
@@ -731,7 +1035,7 @@ def render_document(fragment: str, css: Optional[str], context: dict) -> str:
     body = _render_body(fragment, context)
     cfg = context.get("config") or DEFAULT_CONFIG
     variables = f":root {{ --ps-primary: {cfg['primaryColor']}; --ps-accent: {cfg['accentColor']}; }}"
-    safe_css = (css or "").replace("</", "<\\/")
+    safe_css = ((css or "") + "\n" + layout_css(cfg)).replace("</", "<\\/")
     return (
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
         f"<meta http-equiv=\"Content-Security-Policy\" content=\"{_CSP}\">"
@@ -839,6 +1143,7 @@ def html_to_pdf(body_html: str, css: Optional[str], cfg: dict) -> bytes:
     import os
     from xhtml2pdf import pisa
 
+    css = (css or "") + "\n" + layout_css(cfg)       # layout templates: font / spacing / borders / widths
     if (cfg or {}).get("pdfFonts") == "full":
         face, font_paths = _full_font_faces()
         styles = _CSS_VAR.sub(lambda m: cfg["primaryColor"] if m.group(1) == "primary" else cfg["accentColor"],
@@ -857,7 +1162,7 @@ def html_to_pdf(body_html: str, css: Optional[str], cfg: dict) -> bytes:
     allowed = {os.path.normcase(os.path.normpath(p)) for p in (fonts or ())}
     document = (
         "<html><head><meta charset=\"utf-8\"><style>"
-        "@page { size: A4; margin: 10mm; } " + face + styles +
+        + page_css(cfg) + face + styles +
         f"</style></head><body>{body_html}</body></html>"
     )
     blocked = []
@@ -1154,7 +1459,7 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
             "net_pay_in_words": amount_in_words(net, country),
             "ctc": _amount_pair(symbol, monthly_ctc),
         },
-        "config": {**cfg, "fields": resolved_fields(cfg)},
+        "config": {**cfg, "fields": resolved_fields(cfg), "layout": resolved_layout(cfg)},
         "disclaimer": cfg["disclaimerText"],
         "generated_on": _fmt_date(date.today()),
     }
@@ -1203,7 +1508,7 @@ def sample_context(country: str = "IN", config: Optional[dict] = None) -> dict:
                    "net_paid": _money(symbol, net),
                    "net_pay_in_words": amount_in_words(net, country),
                    "ctc": _amount_pair(symbol, gross + 1800)},
-        "config": {**cfg, "fields": resolved_fields(cfg)},
+        "config": {**cfg, "fields": resolved_fields(cfg), "layout": resolved_layout(cfg)},
         "disclaimer": cfg["disclaimerText"],
         "generated_on": _fmt_date(date.today()),
     }
@@ -1420,6 +1725,7 @@ def list_templates(db: Session, organization_id: int) -> dict:
     return {
         "starters": list_starters(),
         "fieldCatalogue": field_catalogue(),
+        "layoutSections": layout_sections(),
         "templates": [_template_dict(t, sorted(by_template.get(t.id, [])), scopes_by_template.get(t.id, []))
                       for t in templates],
         "categories": [{"key": k, "label": v} for k, v in _category_labels().items()],

@@ -88,7 +88,7 @@ function VersionHistoryModal({ template, onClose, onPreview }) {
 
 export default function PayslipTemplateDashboard() {
   const { addToast } = useToast();
-  const [data, setData] = useState({ starters: [], templates: [], assignments: [], countries: [], categories: [], singleCountry: true, fieldCatalogue: [] });
+  const [data, setData] = useState({ starters: [], templates: [], assignments: [], countries: [], categories: [], singleCountry: true, fieldCatalogue: [], layoutSections: [] });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -108,6 +108,7 @@ export default function PayslipTemplateDashboard() {
       categories: res?.categories || [],
       singleCountry: res?.singleCountry ?? true,
       fieldCatalogue: res?.fieldCatalogue || [],
+      layoutSections: res?.layoutSections || [],
     }))
     .catch((err) => addToast?.(err.message || "Could not load payslip templates.", "error"))
     .finally(() => setLoading(false)), [addToast]);
@@ -356,6 +357,7 @@ export default function PayslipTemplateDashboard() {
         key={editing ? `edit-${editing.id}` : "edit-none"}
         template={editing}
         fieldCatalogue={data.fieldCatalogue}
+        layoutSections={data.layoutSections}
         onClose={() => setEditing(null)}
         onSaved={load}
       />
