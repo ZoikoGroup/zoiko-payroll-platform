@@ -489,6 +489,102 @@ def test_designer_section_list_is_offered_with_mandatory_flags(db):
     assert sections["net"]["mandatory"] is True and sections["notes"]["mandatory"] is False
 
 
+def _sections_published(db, org, country=None, **config):
+    t = tpl.create_template(db, org.id, None, {"starter": "ZOIKO_SECTIONS"})
+    if config:
+        tpl.update_template(db, org.id, t["id"], None,
+                            {"configurationJson": {**t["latestVersion"]["configurationJson"], **config}})
+    tpl.publish_template(db, org.id, t["id"], None)
+    tpl.assign_template(db, org.id, None, t["id"], country)
+    return t["id"]
+
+
+def test_employer_contributions_are_listed_from_stored_values_and_never_change_net(db):
+    """Phase 3 (2026-12-26): employer-paid amounts are shown, kept apart, never part of net or the tie-out."""
+    org = _org(db, "TPL_EMPR")
+    item, _run = _payslip(db, org)
+    item.employer_pf, item.employer_esi = Decimal("1800"), Decimal("650")
+    db.commit()
+    _sections_published(db, org)
+    ctx, _i = tpl.build_payslip_context(db, org.id, item.id, tpl.STARTERS["ZOIKO_SECTIONS"]["configuration"])
+    assert [(x["label"], x["amount"]) for x in ctx["employer"]["contributions"]] == [
+        ("Employer PF", 1800.0), ("Employer ESI", 650.0)]
+    assert ctx["employer"]["total_formatted"] == "₹2,450.00"
+    assert ctx["totals"]["gross_pay"] == 80000.0 and ctx["totals"]["net_pay"] == 73000.0
+    assert all(line["label"] not in ("Employer PF", "Employer ESI") for line in ctx["deductions"])
+    html = tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    assert "Employer ESI" in html and "Total employer contributions" in html and "₹73,000.00" in html
+    db.refresh(item)
+    assert (item.gross_pay, item.total_deductions, item.net_pay) == (Decimal("80000"), Decimal("7000"), Decimal("73000"))
+
+
+def test_employer_section_is_hidden_when_the_payslip_holds_none_and_labels_follow_the_country(db):
+    org = _org(db, "TPL_EMPN")
+    item, _run = _payslip(db, org)
+    _sections_published(db, org)
+    assert "Employer contributions" not in tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    view = tpl._employer_view("£", "UK",
+                              {"employerNi": 412.5, "employerPension": 120, "employerPf": 0})
+    assert [x["label"] for x in view["contributions"]] == ["Employer Pension", "Employer National Insurance"]
+    assert [x["label"] for x in tpl._employer_view("A$", "AU", {"employerPension": 1})["contributions"]] == [
+        "Superannuation (Employer)"]
+    assert tpl._employer_view("€", "FR", {"employerPf": 5})["contributions"][0]["label"] == "Employer statutory contributions"
+
+
+def test_notes_show_organisation_period_employee_and_payment_notes_but_never_system_markers(db):
+    org = _org(db, "TPL_NOTE")
+    item, run = _payslip(db, org)
+    run.notes = "Salary revision from June <b>"
+    item.notes = "Arrears for May included"
+    db.commit()
+    _sections_published(db, org, layout={**tpl.DEFAULT_LAYOUT, "notesText": "Office closed 15 Aug",
+                                         "paymentNote": "Credited by the last working day"})
+    html = tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    for text in ("Office closed 15 Aug", "Salary revision from June &lt;b&gt;", "Arrears for May included",
+                 "Credited by the last working day"):
+        assert text in html
+    assert "<b>" not in html.split("Salary revision")[1][:20]                     # escaped, never markup
+    item.notes = "[PARTIALLY_CALCULATED] Unavailable: wage_tax"
+    run.notes = "[HK-CORRECTION] original run 4"
+    db.commit()
+    html = tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    assert "PARTIALLY_CALCULATED" not in html and "HK-CORRECTION" not in html and "Office closed" in html
+
+
+def test_payment_status_and_statutory_declaration_come_from_the_payslip(db):
+    from datetime import datetime, timezone
+    org = _org(db, "TPL_PAY")
+    item, _run = _payslip(db, org)
+    _sections_published(db, org)
+    assert "Not yet paid" in tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    item.status, item.paid_at = "Paid", datetime(2026, 6, 30, 10, tzinfo=timezone.utc)
+    db.commit()
+    html = tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    assert "Paid (30-Jun-2026)" in html
+    assert "HMRC" in tpl.render_document(tpl.STARTERS["ZOIKO_SECTIONS"]["html"], tpl.STARTERS["ZOIKO_SECTIONS"]["css"],
+                                         tpl.sample_context("UK", tpl.STARTERS["ZOIKO_SECTIONS"]["configuration"]))
+    assert tpl.sample_context("IN")["statutory"]["declaration"] == ""
+
+
+def test_template_limited_to_countries_is_skipped_for_other_countries_and_refused_for_them(db):
+    org = _org(db, "TPL_CTRY")
+    _add_country(db, org, "UK")
+    item, _run = _payslip(db, org)                                   # an Indian payslip
+    with pytest.raises(HTTPException) as e:
+        tpl.normalize_config({"countries": ["India"]})
+    assert _status(e) == 400
+    uk_only = _sections_published(db, org, countries=["uk"])          # org default, but made for UK only
+    assert tpl.get_template_detail(db, org.id, uk_only)["latestVersion"]["configurationJson"]["countries"] == ["UK"]
+    with pytest.raises(HTTPException) as e:                           # never to a country it isn't made for
+        tpl.assign_template(db, org.id, None, uk_only, "IN")
+    assert _status(e) == 400
+    with pytest.raises(HTTPException) as e:                           # Indian payslip: skipped -> standard payslip
+        tpl.render_payslip(db, org.id, item.id)
+    assert _status(e) == 404
+    any_country = _sections_published(db, org, country="IN")
+    assert tpl.render_payslip(db, org.id, item.id)["metadata"]["templateId"] == any_country
+
+
 def test_archive_removes_assignments(db):
     org = _org(db, "TPL_ARC")
     item, _run = _payslip(db, org)

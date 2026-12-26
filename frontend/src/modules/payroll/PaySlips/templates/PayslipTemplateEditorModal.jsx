@@ -45,6 +45,12 @@ const PLACEHOLDERS = [
     ["{{ other_earnings.amount_formatted }}", "Other earnings"],
     ["{{ other_deductions.amount_formatted }}", "Other deductions"],
     ["{{ employer.epf.paid_formatted }}", "Employer EPF"], ["{{ totals.ctc.paid_formatted }}", "Monthly CTC"],
+    ["{% for line in employer.contributions %}<div>{{ line.label }} {{ line.amount_formatted }}</div>{% endfor %}", "Employer contributions"],
+    ["{{ employer.total_formatted }}", "Employer contributions total"],
+    ["{{ payment.status }}", "Payment status"], ["{{ payment.paid_on }}", "Paid on"],
+    ["{% if notes.period %}{{ notes.period }}{% endif %}", "Pay period note"],
+    ["{% if notes.employee %}{{ notes.employee }}{% endif %}", "Employee note"],
+    ["{{ statutory.declaration }}", "Statutory declaration"],
     ["{{ totals.net_paid }}", "Net paid"], ["{{ payment.mode }}", "Payment mode"],
     ["{{ employee.pan }}", "PAN"], ["{{ employee.ifsc }}", "IFSC"], ["{{ payroll.month_days }}", "Month days"],
     ["{% if config.fields.pan.include %}{{ config.fields.pan.label }}{% endif %}", "Field setting"],
@@ -61,7 +67,7 @@ const tabCls = (on) =>
   `flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-[12px] font-semibold transition-colors cursor-pointer ${
     on ? "bg-primary text-white" : "text-foreground-muted hover:text-foreground hover:bg-surface-muted"}`;
 
-export default function PayslipTemplateEditorModal({ template, fieldCatalogue = [], layoutSections = [], onClose, onSaved }) {
+export default function PayslipTemplateEditorModal({ template, fieldCatalogue = [], layoutSections = [], countries = [], onClose, onSaved }) {
   const { addToast } = useToast();
   // Remounted per template (key in the dashboard), so props seed the state.
   const initial = template?.latestVersion || {};
@@ -108,6 +114,10 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
 
   const edit = (setter) => (value) => { setter(value); setDirty(true); };
   const setCfg = (key, value) => { setConfig((c) => ({ ...c, [key]: value })); setDirty(true); };
+  // "Made for": the countries this template is for (none ticked = any country).
+  const madeFor = config.countries || [];
+  const toggleCountry = (code) =>
+    setCfg("countries", madeFor.includes(code) ? madeFor.filter((c) => c !== code) : [...madeFor, code]);
 
   const save = async () => {
     await updatePayslipTemplate(template.id, { name, description, htmlContent: html, cssContent: css, configurationJson: config });
@@ -278,6 +288,24 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
                     </label>
                   ))}
                 </div>
+                {countries.length > 1 && (
+                  <div className="rounded-[12px] border border-border p-4">
+                    <span className="block text-[12px] font-semibold text-foreground">Made for countries</span>
+                    <span className="block text-[11px] text-foreground-muted mb-2">
+                      Leave all unticked to use this template for any country. When ticked, payslips of other countries
+                      skip it and use the next assignment (or the standard payslip).
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {countries.map((c) => (
+                        <label key={c.code} className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] cursor-pointer ${
+                          madeFor.includes(c.code) ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground-muted"}`}>
+                          <input type="checkbox" className="sr-only" checked={madeFor.includes(c.code)} onChange={() => toggleCountry(c.code)} />
+                          {c.name || c.code}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-foreground-muted mb-1">Footer text</span>
                   <textarea rows={3} maxLength={500} value={config.disclaimerText || ""} onChange={(e) => setCfg("disclaimerText", e.target.value)}

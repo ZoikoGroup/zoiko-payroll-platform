@@ -128,6 +128,16 @@ export default function PayslipTemplateLayoutPanel({ layout, sections = [], onCh
           placeholder="For example: Salary revisions take effect from the next pay period."
           className="w-full rounded-[10px] border border-border bg-surface p-3 text-[12px] text-foreground focus:outline-none focus:border-primary" />
       </label>
+      <label className="block">
+        <span className={caption}>Payment note (Notes section)</span>
+        <textarea rows={2} maxLength={300} value={layout.paymentNote || ""} onChange={(e) => set({ paymentNote: e.target.value })}
+          placeholder="For example: Salaries are credited by the last working day of the month."
+          className="w-full rounded-[10px] border border-border bg-surface p-3 text-[12px] text-foreground focus:outline-none focus:border-primary" />
+      </label>
+      <p className="text-[11px] text-foreground-muted">
+        The Notes section also shows the payroll run&apos;s note and the employee&apos;s own payslip note when they have one.
+        Employer contributions, payment status and statutory details come from the payslip itself.
+      </p>
     </div>
   );
 }

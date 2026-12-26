@@ -260,9 +260,11 @@ SECTION_HINTS = {
     "deductions": "Every employee deduction line of the payslip",
     "employer": "Employer-paid amounts the payslip holds (never taken off net pay); hidden when there are none",
     "gross": "Gross pay", "total_deductions": "Total employee deductions", "net": "Net pay (and in words)",
-    "payment": "Payment method, pay date and (if shown) bank details",
-    "notes": "Your organisation's note; hidden when empty",
-    "statutory": "The country's identifiers printed on the standard payslip; hidden when there are none",
+    "payment": "Payment method, pay date, payment status and (if shown) bank details",
+    "notes": "Your organisation's note, the payroll period's note, the employee's note and a payment note; "
+             "hidden when all are empty",
+    "statutory": "The country's identifiers and declaration printed on the standard payslip; hidden when there "
+                 "are none",
     "footer": "Footer text and the date the payslip was generated",
 }
 _LAYOUT_CHOICES = {
@@ -276,6 +278,7 @@ DEFAULT_LAYOUT = {
     "borders": "lines", "spacing": "normal", "amountWidth": 30,
     "page": {"size": "A4", "orientation": "portrait", "marginMm": 10},
     "notesText": "",
+    "paymentNote": "",
 }
 
 
@@ -336,7 +339,101 @@ def normalize_layout(layout) -> dict:
     if "marginMm" in page:
         out["page"]["marginMm"] = _int_in(page["marginMm"], 5, 25, "page.marginMm")
     out["notesText"] = str(layout.get("notesText") or "")[:1000]
+    out["paymentNote"] = str(layout.get("paymentNote") or "")[:300]
     return out
+
+
+# ── Read-only data sections (Phase 3) ────────────────────────────────────────
+# Employer-paid amounts: the same payslip fields, in the same order, as the run
+# detail panel's "Employer contributions" (RunDetailPanel.jsx), with the same
+# per-country labels (utils/jurisdictionLabels.js). Shown only; never part of
+# gross, deductions, net pay or the tie-out. A country whose employer amounts
+# live only in its calculation snapshot (FR, NL, SE, CH, IE, MX, ...) shows none.
+_NEUTRAL_LABEL_COUNTRIES = frozenset({"FR", "AE", "NZ", "JP"})
+_EMPLOYER_CONTRIBUTIONS = (
+    ("employerPf", "employer_pf", "Employer PF", {"DE": "Employer Pension Insurance"},
+     "Employer statutory contributions"),
+    ("employerEsi", "employer_esi", "Employer ESI",
+     {"DE": "Employer Social Insurance", "CA": "Employer EI Contribution", "ZA": "UIF (Employer)",
+      "PL": "ZUS (Employer: pension, disability, accident)", "MY": "SOCSO + EIS (Employer)",
+      "BE": "ONSS/RSZ (Employer)"}, "Employer social insurance"),
+    ("employerSs", "employer_social_security", "Employer Social Security",
+     {"CA": "Employer CPP Contribution", "BR": "CPP (Employer INSS)", "SA": "GOSI SANED / Unemployment (Employer)"},
+     None),
+    ("employerMedicare", "employer_medicare", "Employer Medicare", {}, None),
+    ("employerPension", "employer_pension", "Employer Pension",
+     {"AU": "Superannuation (Employer)", "HK": "MPF Mandatory Contribution (Employer)",
+      "SA": "GOSI Pension (Employer)", "PL": "PPK (Employer)", "MY": "EPF (Employer)",
+      "KY": "Mandatory Pension (Employer)"}, None),
+    ("employerOccupationalHazard", "employer_occupational_hazard", "Occupational Hazards (Employer)",
+     {"SA": "GOSI Occupational Hazards (Employer)"}, None),
+    ("employerNi", "employer_ni", "Employer National Insurance", {}, None),
+    ("employerPayrollTax", "employer_payroll_tax", "Employer Payroll Tax",
+     {"AU": "State Payroll Tax (Employer)", "ZA": "SDL (Employer)", "PL": "FP/FS, FGŚP, FEP (Employer)",
+      "MY": "HRD Levy (Employer)"}, "Employer levies"),
+    ("employerApprenticeshipLevy", "employer_apprenticeship_levy", "Apprenticeship Levy", {}, None),
+    ("employerFuta", "employer_futa", "FUTA (Employer)", {}, None),
+    ("employerSui", "employer_sui", "SUI (Employer)", {}, None),
+    ("employerStateProgramContributions", "employer_state_programs", "State Payroll Programs (Employer)", {}, None),
+)
+_EMPLOYER_BY_KEY = {row[0]: row for row in _EMPLOYER_CONTRIBUTIONS}
+# The preview's illustrative employer line per country (none where real payslips have none).
+_SAMPLE_EMPLOYER = {"IN": "employerPf", "DE": "employerPf", "UK": "employerNi", "US": "employerSs",
+                    "CA": "employerSs", "AU": "employerPension", "HK": "employerPension", "SA": "employerPension",
+                    "MY": "employerPension", "KY": "employerPension", "PL": "employerEsi", "ZA": "employerEsi"}
+# Extra wording the standard payslip prints for a country (its footer guidance line).
+_STATUTORY_DECLARATIONS = {
+    "UK": "Keep this payslip — you may need it as proof of income. Questions about your tax code: HMRC, "
+          "gov.uk/tax-codes.",
+}
+
+
+def _employer_label(key: str, country: str) -> str:
+    _k, _code, default, by_country, neutral = _EMPLOYER_BY_KEY[key]
+    if country in by_country:
+        return by_country[country]
+    if neutral and country in _NEUTRAL_LABEL_COUNTRIES:
+        return neutral
+    return default
+
+
+def _employer_view(symbol: str, country: str, values: dict) -> dict:
+    """{contributions: [{code, label, amount, amount_formatted}], total, total_formatted} from stored values."""
+    lines = []
+    for key, code, *_rest in _EMPLOYER_CONTRIBUTIONS:
+        amount = Decimal(str(values.get(key) or 0))
+        if amount > 0:
+            lines.append({"code": code, "label": _employer_label(key, country), "amount": float(amount),
+                          "amount_formatted": _money(symbol, amount)})
+    total = sum((Decimal(str(line["amount"])) for line in lines), Decimal("0"))
+    return {"contributions": lines, "total": float(total), "total_formatted": _money(symbol, total) if lines else ""}
+
+
+# System notes (correction markers, block reasons such as "[PARTIALLY_CALCULATED] ...") are never printed.
+_SYSTEM_NOTE = re.compile(r"^\s*(\[|Correction delta of payslip)")
+
+
+def _human_note(text) -> str:
+    text = str(text or "").strip()
+    return "" if not text or _SYSTEM_NOTE.match(text) else text[:1000]
+
+
+def _notes_view(cfg: dict, run_note=None, employee_note=None) -> dict:
+    layout = cfg.get("layout") or {}
+    notes = {"organization": str(layout.get("notesText") or "").strip(), "period": _human_note(run_note),
+             "employee": _human_note(employee_note), "payment": str(layout.get("paymentNote") or "").strip()}
+    notes["any"] = any(notes.values())
+    return notes
+
+
+def _template_countries(cfg) -> List[str]:
+    """configuration_json.countries: the countries a template is for (empty = any)."""
+    return list((cfg or {}).get("countries") or [])
+
+
+def version_fits_country(version, country: Optional[str]) -> bool:
+    allowed = _template_countries(getattr(version, "configuration_json", None))
+    return not allowed or (country or "").strip().upper() in allowed
 
 
 def resolved_layout(cfg: dict) -> Optional[dict]:
@@ -447,10 +544,11 @@ _SECTIONS_HTML = """<div class="zs">
     {% for line in deductions %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
   </table>
 {% elif block == 'employer' %}
-  {% if employer.epf %}
+  {% if employer.contributions %}
   <table class="zs-section zs-lines" width="100%">
     <tr><th>{{ config.layout.label.employer }}</th><th class="zs-amt">Amount</th></tr>
-    <tr><td>Employer EPF</td><td class="zs-amt">{{ employer.epf.paid_formatted }}</td></tr>
+    {% for line in employer.contributions %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+    {% if employer.contributions|length > 1 %}<tr class="zs-subtotal"><td>Total employer contributions</td><td class="zs-amt">{{ employer.total_formatted }}</td></tr>{% endif %}
   </table>
   <p class="zs-muted zs-small">Paid by the employer in addition to your pay; not deducted from net pay.</p>
   {% endif %}
@@ -468,23 +566,28 @@ _SECTIONS_HTML = """<div class="zs">
     {% if config.layout.label.payment %}<h2>{{ config.layout.label.payment }}</h2>{% endif %}
     <table class="zs-grid" width="100%">
       <tr><td class="zs-k">Payment method</td><td class="zs-v">{{ payment.mode }}</td><td class="zs-k">Pay date</td><td class="zs-v">{{ payroll.pay_date }}</td></tr>
+      <tr><td class="zs-k">Payment status</td><td class="zs-v">{{ payment.status }}{% if payment.paid_on %} ({{ payment.paid_on }}){% endif %}</td><td class="zs-k">Payslip no.</td><td class="zs-v">{{ payroll.payslip_number }}</td></tr>
       {% if config.showEmployeeBank and employee.bank_name %}<tr><td class="zs-k">Bank</td><td class="zs-v">{{ employee.bank_name }}</td><td class="zs-k">Account</td><td class="zs-v">{{ employee.bank_account }}</td></tr>{% endif %}
     </table>
   </div>
 {% elif block == 'notes' %}
-  {% if config.layout.notesText %}
+  {% if notes.any %}
   <div class="zs-section">
     {% if config.layout.label.notes %}<h2>{{ config.layout.label.notes }}</h2>{% endif %}
-    <p class="zs-note">{{ config.layout.notesText }}</p>
+    {% if notes.organization %}<p class="zs-note">{{ notes.organization }}</p>{% endif %}
+    {% if notes.period %}<p class="zs-note"><span class="zs-strong">This pay period:</span> {{ notes.period }}</p>{% endif %}
+    {% if notes.employee %}<p class="zs-note"><span class="zs-strong">For you:</span> {{ notes.employee }}</p>{% endif %}
+    {% if notes.payment %}<p class="zs-note"><span class="zs-strong">Payment:</span> {{ notes.payment }}</p>{% endif %}
   </div>
   {% endif %}
 {% elif block == 'statutory' %}
-  {% if employee.identifiers %}
+  {% if statutory.identifiers or statutory.declaration %}
   <div class="zs-section">
     {% if config.layout.label.statutory %}<h2>{{ config.layout.label.statutory }}</h2>{% endif %}
-    <table class="zs-grid" width="100%">
-      {% for i in employee.identifiers %}<tr><td class="zs-k">{{ i.label }}</td><td class="zs-v">{{ i.value }}</td></tr>{% endfor %}
-    </table>
+    {% if statutory.identifiers %}<table class="zs-grid" width="100%">
+      {% for i in statutory.identifiers %}<tr><td class="zs-k">{{ i.label }}</td><td class="zs-v">{{ i.value }}</td></tr>{% endfor %}
+    </table>{% endif %}
+    {% if statutory.declaration %}<p class="zs-muted zs-small">{{ statutory.declaration }}</p>{% endif %}
   </div>
   {% endif %}
 {% elif block == 'footer' %}
@@ -505,6 +608,7 @@ _SECTIONS_CSS = """body { font-family: Arial, Helvetica, sans-serif; color: #1e2
 .zs-badge { background-color: var(--ps-primary); color: #ffffff; font-weight: bold; font-size: 9pt; padding: 3px 6px; }
 .zs-muted { color: #64748b; }
 .zs-strong { font-weight: bold; }
+.zs-subtotal td { font-weight: bold; }
 .zs-small { font-size: 8pt; margin-top: 3px; }
 .zs-rule { border-bottom: 2px solid var(--ps-primary); margin: 8px 0 4px 0; }
 .zs-section { margin-top: 12px; }
@@ -764,7 +868,9 @@ PLACEHOLDER_SCHEMA = {
                  "identifiers": [_IDENTIFIER]},
     "payroll": {"period": None, "pay_date": None, "payslip_number": None, "total_days": None,
                 "month_days": None, "payable_days": None, "unpaid_days": None, "country": None},
-    "payment": {"mode": None},
+    "payment": {"mode": None, "status": None, "paid_on": None},
+    "notes": {"organization": None, "period": None, "employee": None, "payment": None, "any": None},
+    "statutory": {"identifiers": [_IDENTIFIER], "declaration": None},
     "currency": {"code": None, "symbol": None},
     "earnings": [_LINE],
     "deductions": [_LINE],
@@ -772,14 +878,15 @@ PLACEHOLDER_SCHEMA = {
     "deductions_by_code": _AnyKey(_LINE),
     "other_earnings": _BUCKET,
     "other_deductions": _BUCKET,
-    "employer": {"epf": _PAIR},
+    "employer": {"epf": _PAIR, "contributions": [_LINE], "total": None, "total_formatted": None},
     "totals": {"gross_pay": None, "gross_pay_formatted": None, "total_deductions": None,
                "total_deductions_formatted": None, "net_pay": None, "net_pay_formatted": None,
                "net_paid": None, "net_pay_in_words": None, "ctc": _PAIR},
-    "config": {**{key: None for key in DEFAULT_CONFIG}, "pdfFonts": None,
+    "config": {**{key: None for key in DEFAULT_CONFIG}, "pdfFonts": None, "countries": [None],
                "layout": {"blocks": [None], "label": {k: None for k in SECTION_KEYS}, "columns": None,
                           "fontFamily": None, "fontSize": None, "align": None, "logoPosition": None,
                           "borders": None, "spacing": None, "amountWidth": None, "notesText": None,
+                          "paymentNote": None,
                           "page": {"size": None, "orientation": None, "marginMm": None}},
                "fields": {f["key"]: {"include": None, "label": None, "code": None, "side": None}
                           for f in FIELD_CATALOGUE}},
@@ -939,6 +1046,18 @@ def normalize_config(config: Optional[dict]) -> dict:
         out["fields"] = normalize_fields(config["fields"])
     if config.get("pdfFonts") == "full":
         out["pdfFonts"] = "full"
+    if config.get("countries"):
+        raw = config["countries"]
+        if not isinstance(raw, list) or len(raw) > 60:
+            raise _bad_request("countries must be a list of country codes.")
+        codes = []
+        for c in raw:
+            code = str(c or "").strip().upper()
+            if not re.fullmatch(r"[A-Z]{2}", code):
+                raise _bad_request("countries must be two-letter country codes such as IN or UK.")
+            if code not in codes:
+                codes.append(code)
+        out["countries"] = codes
     if config.get("layout"):
         out["layout"] = normalize_layout(config["layout"])
         if out["layout"]["fontFamily"] == "serif":
@@ -1414,6 +1533,7 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
     employer_pf = data.get("employerPf")
 
     from app.modules.payroll.bank_routing import payment_mode_label
+    paid = str(getattr(item.status, "value", item.status) or "") == "Paid"
 
     context = {
         "company": {
@@ -1445,12 +1565,16 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
             "unpaid_days": data.get("unpaidLeaveDays"),
             "country": country,
         },
-        "payment": {"mode": payment_mode_label(country)},
+        "payment": {"mode": payment_mode_label(country), "status": "Paid" if paid else "Not yet paid",
+                    "paid_on": _fmt_date(item.paid_at) if paid and item.paid_at else ""},
+        "notes": _notes_view(cfg, getattr(run, "notes", None), item.notes),
+        "statutory": {"identifiers": identifiers, "declaration": _STATUTORY_DECLARATIONS.get(country, "")},
         "currency": {"code": payroll_service._get_currency_code(country), "symbol": symbol},
         "earnings": earnings,
         "deductions": deductions,
         **_line_views(symbol, earnings, deductions, cfg),
-        "employer": {"epf": _amount_pair(symbol, employer_pf) if employer_pf else None},
+        "employer": {"epf": _amount_pair(symbol, employer_pf) if employer_pf else None,
+                     **_employer_view(symbol, country, data)},
         "totals": {
             "gross_pay": float(gross), "gross_pay_formatted": _money(symbol, gross),
             "total_deductions": float(total_deductions), "total_deductions_formatted": _money(symbol, total_deductions),
@@ -1496,12 +1620,17 @@ def sample_context(country: str = "IN", config: Optional[dict] = None) -> dict:
                      "identifiers": [{"label": "Tax ID", "value": "XXXXX1234X"}]},
         "payroll": {"period": "June 2026", "pay_date": "30-Jun-2026", "payslip_number": "PS-000001",
                     "total_days": 30, "month_days": 30, "payable_days": 30, "unpaid_days": 0, "country": country},
-        "payment": {"mode": payment_mode_label(country)},
+        "payment": {"mode": payment_mode_label(country), "status": "Paid", "paid_on": "30-Jun-2026"},
+        "notes": _notes_view(cfg, "Salary revision effective from this month.", None),
+        "statutory": {"identifiers": [{"label": "Tax ID", "value": "XXXXX1234X"}],
+                      "declaration": _STATUTORY_DECLARATIONS.get(country, "")},
         "currency": {"code": payroll_service._get_currency_code(country), "symbol": symbol},
         "earnings": earning_lines,
         "deductions": deduction_lines,
         **_line_views(symbol, earning_lines, deduction_lines, cfg),
-        "employer": {"epf": _amount_pair(symbol, 1800)},
+        "employer": {"epf": _amount_pair(symbol, 1800),
+                     **_employer_view(symbol, country, {_SAMPLE_EMPLOYER[country]: 1800}
+                                      if country in _SAMPLE_EMPLOYER else {})},
         "totals": {"gross_pay": gross, "gross_pay_formatted": _money(symbol, gross),
                    "total_deductions": ded, "total_deductions_formatted": _money(symbol, ded),
                    "net_pay": net, "net_pay_formatted": _money(symbol, net),
@@ -1933,6 +2062,9 @@ def assign_template(db: Session, organization_id: int, actor_id: Optional[int], 
     if active is None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Publish the template before assigning it.")
     fields = _scope_for(db, organization_id, scope_type, country, employee_id, category)
+    if fields["scope_type"] == SCOPE_COUNTRY and not version_fits_country(active, fields["jurisdiction_country"]):
+        raise _bad_request(f"This template is made for {', '.join(_template_countries(active.configuration_json))} "
+                           f"only, so it can't be assigned to {fields['jurisdiction_country']}.")
     a = db.query(PayslipTemplateAssignment).filter(
         PayslipTemplateAssignment.organization_id == organization_id,
         PayslipTemplateAssignment.scope_key == fields["scope_key"]).first()
@@ -2143,8 +2275,10 @@ def _active_assignments(db: Session, organization_id: int) -> dict:
 
 def _pick(active: dict, country: Optional[str], employee_id=None, category: Optional[str] = None
           ) -> Optional[PayslipTemplateVersion]:
+    """The first assigned Active version, in priority order, made for the payslip's country
+    (a template limited to other countries is skipped, so the next level applies)."""
     for key in scope_keys_for(country, employee_id, category):
-        if key in active:
+        if key in active and version_fits_country(active[key], country):
             return active[key]
     return None
 

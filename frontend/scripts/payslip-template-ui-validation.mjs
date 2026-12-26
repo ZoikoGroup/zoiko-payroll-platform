@@ -104,6 +104,13 @@ check("editor has a Layout tab using the panel", editor.includes('setTab("layout
 check("non-designer templates explain the Zoiko Sections layout", editor.includes("Zoiko Sections"));
 check("section metadata reaches the editor", dashboard.includes("layoutSections={data.layoutSections}"));
 
+// Phase 3 (2026-12-26): read-only data sections and the country limit.
+check("layout panel edits a payment note", layoutPanel.includes("paymentNote"));
+check("editor offers 'Made for countries' from the organisation's countries",
+  editor.includes("Made for countries") && editor.includes('setCfg("countries"') && dashboard.includes("countries={data.countries}"));
+check("placeholder help lists employer contributions, payment status, notes and the declaration",
+  ["employer.contributions", "payment.status", "notes.period", "statutory.declaration"].every((k) => editor.includes(k)));
+
 if (failures.length) {
   console.error(`payslip-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

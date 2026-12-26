@@ -358,6 +358,7 @@ export default function PayslipTemplateDashboard() {
         template={editing}
         fieldCatalogue={data.fieldCatalogue}
         layoutSections={data.layoutSections}
+        countries={data.countries}
         onClose={() => setEditing(null)}
         onSaved={load}
       />
