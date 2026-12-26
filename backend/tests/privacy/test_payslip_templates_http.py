@@ -8,6 +8,8 @@ tenant, the employee persona and the super admin cannot.
 
 from __future__ import annotations
 
+import json
+
 from datetime import date
 from decimal import Decimal
 
@@ -80,6 +82,38 @@ def test_import_parses_multipart_and_refuses_script(client, world):
     r = client.post("/api/payroll/payslip-templates/import", headers=ta,
                     data={"name": "Bad"}, files={"file": ("bad.html", bad, "text/html")})
     assert r.status_code == 400
+
+
+def test_word_html_placeholders_are_listed_then_mapped_on_import(client, world):
+    """Phase 5 (2026-12-26): /import/analyze lists the file's own placeholders with a suggested field (nothing
+    stored); /import rewrites the chosen ones. Only fields from the list are accepted."""
+    ta = _h(world, "TA")
+    html = b"<p>[[Employee Name]] &lt;&lt;Net Pay&gt;&gt; {{ Basic Salary }} [[PAYE]]</p>"
+    r = client.post("/api/payroll/payslip-templates/import/analyze", headers=ta, data={"country": "UK"},
+                    files={"file": ("slip.html", html, "text/html")})
+    assert r.status_code == 200, r.text
+    tokens = {t["text"]: t for t in r.json()["tokens"]}
+    assert tokens["PAYE"]["suggestion"] == "deductions_by_code.tds.amount_formatted or empty_text"
+    assert tokens["Employee Name"]["suggestion"] == "employee.name"
+    assert any(c["label"] == "PAYE" for c in r.json()["choices"])
+    assert client.get("/api/payroll/payslip-templates", headers=ta).json()["templates"] == []      # nothing stored
+    mapping = {t["token"]: t["suggestion"] for t in tokens.values()}
+    r = client.post("/api/payroll/payslip-templates/import", headers=ta,
+                    data={"name": "Mapped", "mapping": json.dumps(mapping)},
+                    files={"file": ("slip.html", html, "text/html")})
+    assert r.status_code == 201, r.text
+    out = r.json()["latestVersion"]["htmlContent"]
+    assert "{{ employee.name }}" in out and "{{ totals.net_pay_formatted }}" in out and "[[" not in out
+    r = client.post("/api/payroll/payslip-templates/import", headers=ta,
+                    data={"name": "Formula", "mapping": json.dumps({"[[PAYE]]": "totals.net_pay * 2"})},
+                    files={"file": ("slip.html", html, "text/html")})
+    assert r.status_code == 400
+    for who in ("TB", "EA", "SA"):
+        if who == "TB":
+            continue
+        r = client.post("/api/payroll/payslip-templates/import/analyze", headers=_h(world, who),
+                        files={"file": ("slip.html", html, "text/html")})
+        assert r.status_code in (401, 403), who
 
 
 def test_other_tenant_employee_and_super_admin_are_refused(client, world):

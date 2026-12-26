@@ -696,6 +696,28 @@ def test_word_import_lists_what_must_be_added_before_publishing():
     assert any(n.startswith("Before it can be published, add placeholders for:") and "the pay date" in n for n in notes)
 
 
+def test_field_list_uses_each_countrys_own_line_names(db):
+    """Phase 5 (2026-12-26): the mapping list names lines the way the country's payslip does."""
+    def labels(c):
+        return {x["label"]: x["value"] for x in tpl.mapping_choices(c)}
+    assert labels("UK")["PAYE"] == labels("IN")["TDS"] == "deductions_by_code.tds.amount_formatted or empty_text"
+    assert "Canada Pension Plan (CPP)" in labels("CA") and "PCB / MTD" in labels("MY")
+    assert all(not v.startswith(("{", "%")) for v in labels("DE").values())
+    org = _org(db, "TPL_CF")
+    assert "IN" in tpl.list_templates(db, org.id)["countryFields"]
+
+
+def test_tokens_keep_as_text_and_known_placeholders_are_left_alone():
+    from app.modules.payroll import payslip_template_import as imp
+    html = "<p>{{ employee.name }} {{ Basic Salary }} [[Unknown thing]]</p>"
+    tokens = {t["text"]: t for t in imp.find_tokens(html, "IN")}
+    assert tokens["employee.name"]["known"] is True and tokens["Basic Salary"]["known"] is False
+    out = imp.apply_mapping(html, {"{{ Basic Salary }}": imp.KEEP_AS_TEXT, "[[Unknown thing]]": ""}, "IN")
+    assert out == "<p>{{ employee.name }} Basic Salary [[Unknown thing]]</p>"
+    with pytest.raises(HTTPException):
+        imp.apply_mapping(html, {"[[Not in file]]": "employee.name"}, "IN")
+
+
 def test_archive_removes_assignments(db):
     org = _org(db, "TPL_ARC")
     item, _run = _payslip(db, org)
@@ -1143,7 +1165,8 @@ def test_pdf_analysis_refuses_long_documents():
 
 
 def test_import_routes_are_payroll_operator_only():
-    for path in ("/payroll/payslip-templates/import-pdf/analyze", "/payroll/payslip-templates/import-pdf/create"):
+    for path in ("/payroll/payslip-templates/import-pdf/analyze", "/payroll/payslip-templates/import-pdf/create",
+                 "/payroll/payslip-templates/import/analyze"):
         calls = _calls(_route(path, "POST").dependant)
         assert get_current_payroll_operator in calls and get_current_super_admin not in calls
     names = {getattr(c, "__qualname__", "") for c in

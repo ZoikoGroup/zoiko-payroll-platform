@@ -4105,6 +4105,8 @@ export const publishPayslipTemplate = (id) => api.post(`${PST}/${id}/publish`, {
 export const archivePayslipTemplate = (id) => api.delete(`${PST}/${id}`);
 export const previewPayslipTemplate = (payload) => api.post(`${PST}/preview`, payload);
 export const importPayslipTemplate = (formData) => api.post(`${PST}/import`, formData);
+// Lists the file's own placeholders ({{ x }}, [[x]], <<x>>) with a suggested field; nothing is stored.
+export const analyzePayslipTemplateImport = (formData) => api.post(`${PST}/import/analyze`, formData);
 // scope (optional): { scopeType: "ORG_DEFAULT" | "COUNTRY" | "CATEGORY" | "EMPLOYEE", employeeId?, category? }.
 export const assignPayslipTemplate = (templateId, country, scope = {}) =>
   api.post(`${PST}/assignments`, { templateId, country: country || "ALL", ...scope });

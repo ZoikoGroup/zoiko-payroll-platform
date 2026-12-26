@@ -1039,6 +1039,7 @@ DELETE,/api/payroll/payslip-templates/assignments/{country},worker,delete,assign
 POST,/api/payroll/payslip-templates/import,worker,create,import,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_payslip_template_assignments|payslip_audit_events,no,
 POST,/api/payroll/payslip-templates/import-pdf/analyze,tenant_config,create,analyze,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/payslip-templates/import-pdf/create,worker,create,create,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_payslip_template_assignments|payslip_audit_events,no,
+POST,/api/payroll/payslip-templates/import/analyze,tenant_config,create,analyze,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/payslip-templates/preview,worker,create,preview,org_admin|payroll_admin,tenant,,,payroll_employees|payslip_items|payslip_revisions,no,
 POST,/api/payroll/payslip-templates/preview-pdf,worker,create,preview-pdf,org_admin|payroll_admin,tenant,,,payroll_employees|payslip_items|payslip_revisions,no,
 DELETE,/api/payroll/payslip-templates/{template_id},worker,delete,payslip-templates,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_payslip_template_assignments|payslip_audit_events,no,

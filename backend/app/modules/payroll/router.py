@@ -2835,6 +2835,21 @@ def preview_payslip_template_pdf(payload: dict = Body(...), db: Session = Depend
 
 
 @payroll_router.post(
+    "/payslip-templates/import/analyze",
+    summary="Read a Word / HTML file and list its placeholders with suggested fields (nothing is stored)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+async def analyze_payslip_template_import(file: UploadFile = File(...), country: Optional[str] = Form(None),
+                                          current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_template_import as importer
+    from app.modules.payroll import payslip_template_service as tpl
+    raw = await file.read(importer.MAX_DOCX_BYTES + 1)
+    converted = importer.convert_upload(file.filename, raw)
+    return {"tokens": importer.find_tokens(converted["htmlContent"], country),
+            "choices": tpl.mapping_choices(country)}
+
+
+@payroll_router.post(
     "/payslip-templates/import", summary="Import an HTML or Word (.docx) payslip template file",
     status_code=status.HTTP_201_CREATED, dependencies=_TPL_WRITE,
 )
@@ -2844,32 +2859,29 @@ async def import_payslip_template(
     code: Optional[str] = Form(None),
     description: Optional[str] = Form(None),
     country: Optional[str] = Form(None),
+    mapping: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    import json as _json
     from fastapi import HTTPException
     from app.modules.payroll import payslip_template_import as importer
     from app.modules.payroll import payslip_template_service as tpl
-    filename = (file.filename or "").lower()
     raw = await file.read(importer.MAX_DOCX_BYTES + 1)
-    data = {"name": name, "code": code, "description": description, "country": country,
-            "changeSummary": f"Imported from {file.filename or 'file'}"}
-    notes = []
-    if filename.endswith(".pdf") or raw[:5] == b"%PDF-":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                            detail="PDF files are imported with 'Import PDF', which builds a template from the design.")
-    if filename.endswith(".docx") or raw[:2] == b"PK":
-        converted = importer.docx_to_template(raw)
-        data.update(htmlContent=converted["htmlContent"], cssContent=converted["cssContent"])
-        notes = converted["notes"]
-    else:
-        if len(raw) > tpl.MAX_HTML_BYTES:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                                detail=f"The file is larger than {tpl.MAX_HTML_BYTES // 1000} KB.")
+    converted = importer.convert_upload(file.filename, raw)
+    html_content = converted["htmlContent"]
+    if mapping:
+        # mapping: {token found by /import/analyze: field value from its choices} (Phase 5).
         try:
-            data.update(htmlContent=raw.decode("utf-8-sig"), cssContent="")
-        except UnicodeDecodeError:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="The file must be UTF-8 encoded HTML or a .docx.")
+            chosen = _json.loads(mapping)
+        except ValueError:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="mapping must be JSON.")
+        html_content = importer.apply_mapping(html_content, chosen, country)
+    data = {"name": name, "code": code, "description": description, "country": country,
+            "htmlContent": html_content, "cssContent": converted["cssContent"],
+            "changeSummary": f"Imported from {file.filename or 'file'}"}
+    # The "add placeholders for ..." note is repeated by create_template's own warnings (after mapping).
+    notes = [n for n in converted["notes"] if not n.startswith("Before it can be published")]
     created = tpl.create_template(db, current_user.organization_id, current_user.id, data)
     created["warnings"] = notes + created.get("warnings", [])
     return created

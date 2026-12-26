@@ -498,6 +498,84 @@ def mandatory_summary_html(fragment: str, shown_identifiers=()) -> str:
             + "".join(rows) + "</table>")
 
 
+# ── Per-country field list (Phase 5) ─────────────────────────────────────────
+# What a Word / HTML placeholder can be mapped to: the common fields plus every
+# earnings / deduction line under the COUNTRY's own name (PAYE, CPP, PCB / MTD,
+# Loonheffing ...). Names come from service.payslip_line_items_coded itself, so
+# they always match the standard payslip. A mapping can only pick from this list
+# (no formulas).
+_COMMON_CHOICES = (
+    ("Company", (("company.name", "Company name"), ("company.address", "Company address"),
+                 ("company.tax_id", "Company tax ID"), ("company.registration_no", "Company registration no."))),
+    ("Employee", (("employee.name", "Employee name"), ("employee.id", "Employee ID"),
+                  ("employee.designation or empty_text", "Designation"),
+                  ("employee.department or empty_text", "Department"),
+                  ("employee.date_of_joining or empty_text", "Date of joining"),
+                  ("employee.bank_name or empty_text", "Bank name"),
+                  ("employee.bank_account or empty_text", "Bank account (masked)"),
+                  ("employee.pan or empty_text", "PAN"), ("employee.ifsc or empty_text", "IFSC"))),
+    ("Pay period", (("payroll.period", "Pay period"), ("payroll.pay_date", "Pay date"),
+                    ("payroll.payslip_number", "Payslip number"), ("payroll.payable_days", "Payable days"),
+                    ("payroll.total_days", "Working days"), ("payroll.unpaid_days", "Unpaid days"),
+                    ("payment.mode", "Payment method"), ("payment.status", "Payment status"),
+                    ("currency.code", "Currency code"))),
+    ("Totals", (("totals.gross_pay_formatted", "Gross pay"),
+                ("totals.total_deductions_formatted", "Total deductions"),
+                ("totals.net_pay_formatted", "Net pay"), ("totals.net_pay_in_words", "Net pay in words"),
+                ("other_earnings.amount_formatted", "Other earnings (lines without their own row)"),
+                ("other_deductions.amount_formatted", "Other deductions (lines without their own row)"),
+                ("employer.total_formatted", "Employer contributions total"))),
+    ("Footer", (("disclaimer", "Footer text"), ("generated_on", "Generated on"))),
+)
+
+
+class _AnyAmount(dict):
+    """Every amount 1 (so every line is listed), every other key absent — only to read line NAMES."""
+    def __missing__(self, key):
+        return 1.0
+
+    def get(self, key, default=None):
+        if key in self:
+            return dict.__getitem__(self, key)
+        return 1.0 if isinstance(default, (int, float)) and not isinstance(default, bool) else default
+
+
+_LINE_NAMES_CACHE: dict = {}
+
+
+def country_line_names(country: Optional[str]) -> dict:
+    """{'earnings': [(code, name)], 'deductions': [(code, name)]} as this country's payslip names them."""
+    from app.modules.payroll import service as payroll_service
+    code = payroll_service._normalize_country(country or "IN")
+    if code not in _LINE_NAMES_CACHE:
+        try:
+            earn, ded = payroll_service.payslip_line_items_coded(_AnyAmount({"country": code, "allowanceItems": []}),
+                                                                 code)
+        except Exception:  # noqa: BLE001 — a country the probe can't read falls back to the generic names
+            logger.exception("Payslip template field list: could not read %s line names", code)
+            earn, ded = [], []
+        seen, out = set(), {"earnings": [], "deductions": []}
+        for side, lines in (("earnings", earn), ("deductions", ded)):
+            for line_code, name, _amount in lines:
+                if (side, line_code) not in seen and not str(line_code).startswith("shg_"):
+                    seen.add((side, line_code))
+                    out[side].append((line_code, re.sub(r"\s*\(\d+(\.\d+)? days?\)$", "", name)))
+        _LINE_NAMES_CACHE[code] = out
+    return _LINE_NAMES_CACHE[code]
+
+
+def mapping_choices(country: Optional[str]) -> List[dict]:
+    """[{value, label, group}] — every field a placeholder can be mapped to, for this country."""
+    out = [{"value": value, "label": label, "group": group}
+           for group, items in _COMMON_CHOICES for value, label in items]
+    names = country_line_names(country)
+    for side, group in (("earnings", "Earnings lines"), ("deductions", "Deduction lines")):
+        for line_code, name in names[side]:
+            out.append({"value": f"{side}_by_code.{line_code}.amount_formatted or empty_text", "label": name,
+                        "group": group})
+    return out
+
+
 def _template_countries(cfg) -> List[str]:
     """configuration_json.countries: the countries a template is for (empty = any)."""
     return list((cfg or {}).get("countries") or [])
@@ -1959,6 +2037,7 @@ def list_templates(db: Session, organization_id: int) -> dict:
     return {
         "starters": list_starters(),
         "fieldCatalogue": field_catalogue(),
+        "countryFields": {c["code"]: mapping_choices(c["code"]) for c in countries},
         "layoutSections": layout_sections(),
         "templates": [_template_dict(t, sorted(by_template.get(t.id, [])), scopes_by_template.get(t.id, []))
                       for t in templates],

@@ -24,6 +24,7 @@ import {
   CreditCard,
   Landmark,
   LifeBuoy,
+  LayoutTemplate,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useOrganization } from "../context/OrganizationContext";
@@ -85,7 +86,12 @@ function buildNavGroups(role) {
       items: [
         { label: "Policy", href: "/payroll/policy", icon: Settings },
         { label: "Payroll Runs", href: "/payroll/payroll-runs", icon: PlayCircle },
-        { label: "Payslips", href: "/payroll/payslips", icon: FileText },
+        // On the payslip templates tab the shortcut below is the highlighted item, not Payslips.
+        { label: "Payslips", href: "/payroll/payslips", icon: FileText, unlessTab: "templates" },
+        // Shortcut to Payslips → Templates & Compliance (Phase 5); template changes are operator-only.
+        ...(OPERATOR_ROLES.has(role)
+          ? [{ label: "Payslip Templates", href: "/payroll/payslips?tab=templates&sub=management", icon: LayoutTemplate }]
+          : []),
       ],
     },
     {
@@ -112,8 +118,13 @@ function buildNavGroups(role) {
   return groups;
 }
 
-function isItemActive(item, pathname) {
-  const clean = item.href.split(/[?#]/)[0];
+function isItemActive(item, pathname, search = "") {
+  const [clean, query = ""] = item.href.split("#")[0].split("?");
+  const current = new URLSearchParams(search);
+  // An item whose link has a ?tab= is active only on that tab; one marked unlessTab steps aside there.
+  const wantedTab = new URLSearchParams(query).get("tab");
+  if (wantedTab && current.get("tab") !== wantedTab) return false;
+  if (item.unlessTab && current.get("tab") === item.unlessTab) return false;
   if (item.end) return pathname === clean;
   return pathname === clean || pathname.startsWith(`${clean}/`);
 }
@@ -138,7 +149,7 @@ function getInitials(name) {
   );
 }
 
-function NavSection({ title, items, pathname, onNavigate, collapsed }) {
+function NavSection({ title, items, pathname, search, onNavigate, collapsed }) {
   return (
     <div>
       {!collapsed && (
@@ -146,7 +157,7 @@ function NavSection({ title, items, pathname, onNavigate, collapsed }) {
       )}
       <div className="space-y-1.5">
         {items.map((item) => {
-          const active = isItemActive(item, pathname);
+          const active = isItemActive(item, pathname, search);
           return (
             <NavLink
               key={item.href}
@@ -174,7 +185,7 @@ function NavSection({ title, items, pathname, onNavigate, collapsed }) {
 }
 
 function SidebarContent({ onNavigate, role, collapsed, onToggleCollapse, closeButtonRef }) {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const navGroups = buildNavGroups(role);
@@ -224,6 +235,7 @@ function SidebarContent({ onNavigate, role, collapsed, onToggleCollapse, closeBu
             title={group.title}
             items={group.items}
             pathname={pathname}
+            search={search}
             onNavigate={onNavigate}
             collapsed={collapsed}
           />

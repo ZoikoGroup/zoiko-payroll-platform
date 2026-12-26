@@ -51,6 +51,104 @@ def _bad(detail: str) -> HTTPException:
     return HTTPException(status.HTTP_400_BAD_REQUEST, detail=detail)
 
 
+# ── Placeholder mapping for Word / HTML (Phase 5) ────────────────────────────
+# A company's own file marks where data goes in its own way: {{ placeholder }},
+# [[Basic Salary]] or <<Net Pay>>. find_tokens() lists them (with a suggested
+# field from the country's field list); apply_mapping() rewrites the chosen ones
+# to placeholders. Only values from mapping_choices() are accepted — no formulas.
+_TOKEN_PATTERNS = (
+    re.compile(r"\{\{\s*(.{1,120}?)\s*\}\}"),
+    re.compile(r"\[\[\s*([^\[\]<>]{1,80}?)\s*\]\]"),
+    re.compile(r"&lt;&lt;\s*([^<>]{1,80}?)\s*&gt;&gt;"),
+)
+MAX_TOKENS = 200
+KEEP_AS_TEXT = "__text__"
+# Any country's line field (the list a mapping was picked from may be another of the org's countries).
+_LINE_CHOICE = re.compile(r"(earnings|deductions)_by_code\.[a-z0-9_]{1,80}\.amount_formatted or empty_text")          # mapping value: print the token's words as plain text
+
+
+def _suggest(text: str, choices: List[dict]) -> Optional[str]:
+    import difflib
+    from app.modules.payroll import payslip_template_exact as exact
+    plain = re.sub(r"[_.]+", " ", _html.unescape(text)).strip()
+    key, _how = exact.match_label(plain)
+    if key:
+        expr = exact._value_expr(key, "amount")
+        values = {c["value"] for c in choices}
+        for candidate in (expr, f"{expr} or empty_text" if expr else None):
+            if candidate in values:
+                return candidate
+    labels = {c["label"].lower(): c["value"] for c in choices}
+    close = difflib.get_close_matches(plain.lower(), list(labels), n=1, cutoff=0.6)
+    return labels[close[0]] if close else None
+
+
+def find_tokens(html_text: str, country: Optional[str] = None) -> List[dict]:
+    """Every distinct placeholder-like token: {token, text, known, suggestion}. `known` = already a valid
+    payslip placeholder (left as it is); the others need a field picked (or stay as plain text)."""
+    from app.modules.payroll import payslip_template_service as tpl
+    choices = tpl.mapping_choices(country)
+    out, seen = [], set()
+    for pattern in _TOKEN_PATTERNS:
+        for m in pattern.finditer(html_text or ""):
+            token = m.group(0)
+            if token in seen:
+                continue
+            seen.add(token)
+            known = False
+            if token.startswith("{{"):
+                try:
+                    tpl._check_jinja(token)
+                    known = True
+                except HTTPException:
+                    known = False
+            out.append({"token": token, "text": _html.unescape(m.group(1)), "known": known,
+                        "suggestion": None if known else _suggest(m.group(1), choices)})
+            if len(out) >= MAX_TOKENS:
+                return out
+    return out
+
+
+def apply_mapping(html_text: str, mapping, country: Optional[str] = None) -> str:
+    """Replace each mapped token with its field placeholder. Unknown tokens / fields are refused."""
+    from app.modules.payroll import payslip_template_service as tpl
+    if not mapping:
+        return html_text
+    if not isinstance(mapping, dict) or len(mapping) > MAX_TOKENS:
+        raise _bad("mapping must be an object of token -> field.")
+    allowed = {c["value"] for c in tpl.mapping_choices(country)}
+    for token, value in mapping.items():
+        if not value:
+            continue
+        if not isinstance(token, str) or token not in html_text:
+            raise _bad("A mapped placeholder was not found in the file.")
+        if value == KEEP_AS_TEXT:
+            # The token's own words as plain text (braces removed, so it can't become template code).
+            inner = next((m.group(1) for p in _TOKEN_PATTERNS for m in [p.fullmatch(token)] if m), token)
+            html_text = html_text.replace(token, _html.escape(re.sub(r"[{}%]", "", _html.unescape(inner))))
+            continue
+        if value not in allowed and not _LINE_CHOICE.fullmatch(str(value)):
+            raise _bad(f"'{value}' is not a payslip field that can be mapped.")
+        html_text = html_text.replace(token, "{{ " + value + " }}")
+    return html_text
+
+
+def convert_upload(filename: str, raw: bytes) -> dict:
+    """{'htmlContent', 'cssContent', 'notes'} from an uploaded .docx or .html file (PDFs are refused)."""
+    from app.modules.payroll import payslip_template_service as tpl
+    name = (filename or "").lower()
+    if name.endswith(".pdf") or raw[:5] == b"%PDF-":
+        raise _bad("PDF files are imported with 'Import PDF', which builds a template from the design.")
+    if name.endswith(".docx") or raw[:2] == b"PK":
+        return docx_to_template(raw)
+    if len(raw) > tpl.MAX_HTML_BYTES:
+        raise _bad(f"The file is larger than {tpl.MAX_HTML_BYTES // 1000} KB.")
+    try:
+        return {"htmlContent": raw.decode("utf-8-sig"), "cssContent": "", "notes": []}
+    except UnicodeDecodeError:
+        raise _bad("The file must be UTF-8 encoded HTML or a .docx.")
+
+
 # ── Word (.docx) ─────────────────────────────────────────────────────────────
 
 WORD_BASE_CSS = """body { font-family: Arial, Helvetica, sans-serif; color: #1e293b; background-color: #ffffff; font-size: 10pt; margin: 0; }

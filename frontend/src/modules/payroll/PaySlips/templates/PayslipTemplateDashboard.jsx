@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, CheckCircle2, Copy, Eye, FileText, History, Layers, LayoutTemplate, Pencil, PauseCircle, Plus, Upload, X } from "lucide-react";
 import {
   getPayslipTemplates,
@@ -8,6 +8,7 @@ import {
   duplicatePayslipTemplate,
   deactivatePayslipTemplate,
   getPayslipTemplateVersions,
+  previewPayslipTemplate,
 } from "../../../../service/payrollService";
 import { useToast } from "../../ToastContext";
 import PayslipTemplateEditorModal from "./PayslipTemplateEditorModal";
@@ -25,6 +26,54 @@ const fmtWhen = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateSt
 const STATUS_BADGE = {
   Active: "bg-success/10 text-success", Draft: "bg-warning/10 text-warning", Archived: "bg-surface-muted text-foreground-muted",
 };
+
+// Gallery filter (Phase 5): what each status chip shows.
+const FILTERS = [
+  ["all", "All", (t) => !t.isArchived],
+  ["published", "Published", (t) => !t.isArchived && !!t.activeVersion],
+  ["draft", "Drafts", (t) => !t.isArchived && (!t.activeVersion || t.hasUnpublishedChanges)],
+  ["archived", "Archived", (t) => t.isArchived],
+];
+
+/** A small live picture of the template (sample data), fetched only once the card scrolls into view. */
+function TemplateThumbnail({ template }) {
+  const ref = useRef(null);
+  const [doc, setDoc] = useState("");
+  // Without IntersectionObserver (old browsers, tests) the picture loads straight away.
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const version = template.latestVersion;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || visible) return undefined;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { setVisible(true); io.disconnect(); }
+    }, { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [visible]);
+  useEffect(() => {
+    if (!visible || !version?.htmlContent) return undefined;
+    let cancelled = false;
+    previewPayslipTemplate({ htmlContent: version.htmlContent, cssContent: version.cssContent,
+      configurationJson: version.configurationJson, country: template.country || "IN" })
+      .then((res) => { if (!cancelled) setDoc(res?.renderedHtml || ""); })
+      .catch(() => { /* no picture: the card still works */ });
+    return () => { cancelled = true; };
+  }, [visible, version, template.country]);
+  return (
+    <div ref={ref} aria-hidden="true"
+      className="relative h-36 overflow-hidden rounded-[10px] border border-border bg-white">
+      {doc ? (
+        // 800px-wide document scaled to the card; sandboxed like every template preview.
+        <iframe srcDoc={doc} title="" sandbox="" tabIndex={-1} referrerPolicy="no-referrer"
+          className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
+          style={{ width: 800, height: 1100, transform: "scale(0.36)" }} />
+      ) : (
+        <div className="h-full w-full animate-pulse bg-surface-muted/40" />
+      )}
+    </div>
+  );
+}
 
 /** Read-only version history of one template; any version can be previewed. */
 function VersionHistoryModal({ template, onClose, onPreview }) {
@@ -96,7 +145,7 @@ export default function PayslipTemplateDashboard() {
   const [assigning, setAssigning] = useState(null); // {templateId?}
   const [importOpen, setImportOpen] = useState(false);
   const [pdfImportKey, setPdfImportKey] = useState(0);   // 0 = closed; a new key remounts a fresh wizard
-  const [showArchived, setShowArchived] = useState(false);
+  const [filter, setFilter] = useState("all");
   const [history, setHistory] = useState(null);
 
   const fetchAll = useCallback(() => getPayslipTemplates()
@@ -193,7 +242,9 @@ export default function PayslipTemplateDashboard() {
     }
   };
 
-  const visible = data.templates.filter((t) => showArchived || !t.isArchived);
+  const filterTest = (FILTERS.find(([key]) => key === filter) || FILTERS[0])[2];
+  const visible = data.templates.filter(filterTest);
+  const countFor = (test) => data.templates.filter(test).length;
   const archivedCount = data.templates.filter((t) => t.isArchived).length;
   const publishedTemplates = useMemo(
     () => data.templates.filter((t) => !t.isArchived && t.activeVersion), [data.templates]);
@@ -268,12 +319,15 @@ export default function PayslipTemplateDashboard() {
       {/* Organisation templates */}
       <div className="flex items-center justify-between mb-3">
         <p className="text-[13px] font-bold text-foreground">Your templates</p>
-        {archivedCount > 0 && (
-          <label className="flex items-center gap-1.5 text-[12px] text-foreground-muted cursor-pointer">
-            <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
-            Show archived ({archivedCount})
-          </label>
-        )}
+        <div role="tablist" aria-label="Filter templates" className="flex flex-wrap items-center gap-1">
+          {FILTERS.filter(([key]) => key !== "archived" || archivedCount > 0).map(([key, label, test]) => (
+            <button key={key} type="button" role="tab" aria-selected={filter === key} onClick={() => setFilter(key)}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                filter === key ? "bg-primary text-white" : "bg-surface-muted text-foreground-muted hover:text-foreground"}`}>
+              {label} ({countFor(test)})
+            </button>
+          ))}
+        </div>
       </div>
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
@@ -281,12 +335,14 @@ export default function PayslipTemplateDashboard() {
         </div>
       ) : visible.length === 0 ? (
         <p className="text-[12px] text-foreground-muted mb-6">
-          No templates yet. Start from a layout below, or import your own HTML.
+          {filter === "all" ? "No templates yet. Start from a layout below, or import your own Word, HTML or PDF design."
+          : "No templates match this filter."}
         </p>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
           {visible.map((t) => (
             <div key={t.id} className={`rounded-[14px] border bg-surface p-4 flex flex-col gap-3 ${t.isArchived ? "border-border opacity-60" : "border-border"}`}>
+              <TemplateThumbnail template={t} />
               <div>
                 <div className="flex items-center gap-1.5 flex-wrap mb-1">
                   <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-muted text-foreground-muted border border-border">{t.code}</span>
@@ -296,6 +352,9 @@ export default function PayslipTemplateDashboard() {
                     <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-success/10 text-success">Published v{t.activeVersion.versionNumber}</span>
                   ) : (
                     <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-warning/10 text-warning">Draft</span>
+                  )}
+                  {(t.assignedScopes || []).some((sc) => sc.scopeKey === "ORG_DEFAULT") && (
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary">Organisation default</span>
                   )}
                   {!t.isArchived && t.activeVersion && t.hasUnpublishedChanges && (
                     <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-warning/10 text-warning">Unpublished changes</span>
@@ -384,6 +443,7 @@ export default function PayslipTemplateDashboard() {
         isOpen={importOpen}
         onClose={() => setImportOpen(false)}
         onImported={async (created) => { await load(); setEditing(created); }}
+        countries={data.countries}
       />
       <PayslipTemplateAssignmentModal
         key={assigning ? `assign-${assigning.templateId ?? "any"}` : "assign-none"}

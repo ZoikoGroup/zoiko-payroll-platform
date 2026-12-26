@@ -20028,6 +20028,23 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/payslip-templates/import/analyze",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "analyze",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/payslip-templates/preview",
    "data_class": "worker",
    "action": "create",

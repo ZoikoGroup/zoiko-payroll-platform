@@ -122,6 +122,21 @@ const stub = read("modules/payroll/PaySlips/PayslipStub.jsx");
 check("payslip window explains a template fallback (409) and stays quiet when none is assigned (404)",
   stub.includes("err?.status !== 409") && stub.includes("template-fallback-note") && stub.includes("Standard payslip layout shown."));
 
+// Phase 5 (2026-12-26): Word / HTML placeholder mapping, gallery, sidebar shortcut.
+const importModal = read(`${DIR}PayslipTemplateImportModal.jsx`);
+const shell = read("components/PayrollShell.jsx");
+check("Word / HTML import reads the file first and maps its placeholders",
+  importModal.includes("analyzePayslipTemplateImport") && importModal.includes('form.append("mapping"')
+  && importModal.includes("Keep the words as plain text") && importModal.includes("<optgroup"));
+check("import mapping uses the organisation's countries' line names", importModal.includes("Line names of")
+  && dashboard.includes("countries={data.countries}"));
+check("gallery has status filters, thumbnails and the organisation-default badge",
+  dashboard.includes("const FILTERS") && dashboard.includes("<TemplateThumbnail") && dashboard.includes("IntersectionObserver")
+  && dashboard.includes("Organisation default"));
+check("sidebar shortcut to payslip templates, operator roles only, highlighted on its tab",
+  shell.includes('"/payroll/payslips?tab=templates&sub=management"') && shell.includes('unlessTab: "templates"')
+  && shell.includes("isItemActive(item, pathname, search)"));
+
 if (failures.length) {
   console.error(`payslip-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);
