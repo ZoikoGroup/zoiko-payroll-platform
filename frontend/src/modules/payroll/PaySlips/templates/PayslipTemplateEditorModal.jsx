@@ -51,10 +51,17 @@ const PLACEHOLDERS = [
     ["{% if notes.period %}{{ notes.period }}{% endif %}", "Pay period note"],
     ["{% if notes.employee %}{{ notes.employee }}{% endif %}", "Employee note"],
     ["{{ statutory.declaration }}", "Statutory declaration"],
+    ["{{ deductions_by_code.tds.amount_formatted or empty_text }}", "Amount, or Nil when missing"],
     ["{{ totals.net_paid }}", "Net paid"], ["{{ payment.mode }}", "Payment mode"],
     ["{{ employee.pan }}", "PAN"], ["{{ employee.ifsc }}", "IFSC"], ["{{ payroll.month_days }}", "Month days"],
     ["{% if config.fields.pan.include %}{{ config.fields.pan.label }}{% endif %}", "Field setting"],
   ] },
+];
+
+// What a template prints where the payslip has no value (a component the employee doesn't have, a blank ID).
+// A template saved before this setting existed has none and keeps the dash.
+const EMPTY_VALUE_OPTIONS = [
+  ["nil", "Nil"], ["dash", "- (dash)"], ["zero", "0.00 in the country's currency"], ["blank", "Leave blank"],
 ];
 
 const TOGGLES = [
@@ -288,6 +295,17 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
                     </label>
                   ))}
                 </div>
+                <label className="block rounded-[12px] border border-border p-4">
+                  <span className="block text-[12px] font-semibold text-foreground">Text for a missing value</span>
+                  <span className="block text-[11px] text-foreground-muted mb-2">
+                    Printed where an employee has no amount for a component (for example no TDS) or an ID is blank.
+                    Display only: totals and net pay never change.
+                  </span>
+                  <select value={config.emptyValue || "dash"} onChange={(e) => setCfg("emptyValue", e.target.value)}
+                    className="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 text-[12px] text-foreground focus:outline-none focus:border-primary">
+                    {EMPTY_VALUE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
                 {countries.length > 1 && (
                   <div className="rounded-[12px] border border-border p-4">
                     <span className="block text-[12px] font-semibold text-foreground">Made for countries</span>

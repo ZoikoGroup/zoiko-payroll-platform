@@ -585,6 +585,52 @@ def test_template_limited_to_countries_is_skipped_for_other_countries_and_refuse
     assert tpl.render_payslip(db, org.id, item.id)["metadata"]["templateId"] == any_country
 
 
+def test_new_templates_print_nil_for_missing_values_and_older_ones_keep_the_dash(db):
+    """Phase 3b (2026-12-26): the missing-value setting (Nil / - / 0.00 / blank)."""
+    org = _org(db, "TPL_NIL")
+    item, _run = _payslip(db, org)                                   # no designation, department or PAN
+    t = tpl.create_template(db, org.id, None, {"starter": "CLASSIC_NAVY"})
+    assert t["latestVersion"]["configurationJson"]["emptyValue"] == "nil"
+    tpl.publish_template(db, org.id, t["id"], None)
+    tpl.assign_template(db, org.id, None, t["id"], None)
+    html = tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    assert "<strong>Nil</strong>" in html and "₹73,000.00" in html
+    # A version saved before the setting existed (no emptyValue) keeps "-".
+    v = db.query(tpl.PayslipTemplateVersion).filter(tpl.PayslipTemplateVersion.template_id == t["id"]).first()
+    v.configuration_json = {k: val for k, val in v.configuration_json.items() if k != "emptyValue"}
+    db.commit()
+    html = tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    assert "<strong>-</strong>" in html and "<strong>Nil</strong>" not in html
+    from app.modules.payroll.money_format import MoneySymbol
+    assert tpl.empty_text({"emptyValue": "zero"}, MoneySymbol("IN", "₹")) == "₹0.00"      # the country's own format
+    assert tpl.empty_text({"emptyValue": "blank"}, MoneySymbol("IN", "₹")) == ""
+    with pytest.raises(HTTPException) as e:
+        tpl.normalize_config({"emptyValue": "none"})
+    assert _status(e) == 400
+    db.refresh(item)
+    assert (item.gross_pay, item.total_deductions, item.net_pay) == (Decimal("80000"), Decimal("7000"), Decimal("73000"))
+
+
+def test_designer_employer_section_can_show_nil_instead_of_hiding(db):
+    org = _org(db, "TPL_ENIL")
+    item, _run = _payslip(db, org)                                   # no employer amounts stored
+    _sections_published(db, org, layout={**tpl.DEFAULT_LAYOUT, "employerWhenEmpty": "nil"})
+    html = tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    assert "No employer contributions this period" in html and ">Nil<" in html
+    with pytest.raises(HTTPException):
+        tpl.normalize_layout({"employerWhenEmpty": "zero"})
+    assert tpl.normalize_layout({})["employerWhenEmpty"] == "hide"
+
+
+def test_similar_pdf_template_prints_nil_for_blank_details():
+    from app.modules.payroll import payslip_template_import as imp
+    built = imp.build_from_analysis({"fields": [{"placeholder": "employee.department", "label": "Dept"}]})
+    assert built["configurationJson"]["emptyValue"] == "nil" and "employee.department or empty_text" in built["htmlContent"]
+    ctx = tpl.sample_context("IN", built["configurationJson"])
+    ctx["employee"]["department"] = ""
+    assert ">Nil<" in tpl.render_document(built["htmlContent"], built["cssContent"], ctx)
+
+
 def test_archive_removes_assignments(db):
     org = _org(db, "TPL_ARC")
     item, _run = _payslip(db, org)

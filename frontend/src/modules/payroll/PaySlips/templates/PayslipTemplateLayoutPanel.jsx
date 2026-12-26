@@ -9,6 +9,7 @@ const SELECTS = [
   ["borders", "Table borders", [["lines", "Row lines"], ["boxed", "Boxed"], ["none", "None"]]],
   ["align", "Company name alignment", [["left", "Left"], ["center", "Centre"]]],
   ["logoPosition", "Logo position", [["left", "Left"], ["center", "Centre"], ["right", "Right"]]],
+  ["employerWhenEmpty", "Employer contributions when there are none", [["hide", "Hide the section"], ["nil", "Show Nil"]]],
 ];
 const PAGE = [
   ["size", "Page size", [["A4", "A4"], ["Letter", "Letter"]]],

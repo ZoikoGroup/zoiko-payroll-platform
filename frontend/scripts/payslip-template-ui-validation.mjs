@@ -111,6 +111,12 @@ check("editor offers 'Made for countries' from the organisation's countries",
 check("placeholder help lists employer contributions, payment status, notes and the declaration",
   ["employer.contributions", "payment.status", "notes.period", "statutory.declaration"].every((k) => editor.includes(k)));
 
+// Phase 3b (2026-12-26): missing-value text.
+check("editor offers the missing-value choice (Nil / dash / zero / blank)",
+  editor.includes('setCfg("emptyValue"') && ["nil", "dash", "zero", "blank"].every((v) => editor.includes(`["${v}"`)));
+check("placeholder help shows the empty_text fallback", editor.includes("or empty_text"));
+check("designer can show Nil for an empty employer section", layoutPanel.includes("employerWhenEmpty"));
+
 if (failures.length) {
   console.error(`payslip-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

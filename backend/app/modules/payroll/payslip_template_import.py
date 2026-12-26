@@ -383,18 +383,18 @@ def analyze_pdf(data: bytes) -> dict:
 
 _PLACEHOLDER_EXPR = {
     "employee.name": "{{ employee.name }}",
-    "employee.id": "{{ employee.id }}",
-    "employee.department": "{{ employee.department }}",
-    "employee.designation": "{{ employee.designation }}",
-    "employee.date_of_joining": "{{ employee.date_of_joining }}",
-    "employee.bank_account": "{{ employee.bank_account }}",
-    "employee.bank_name": "{{ employee.bank_name }}",
+    "employee.id": "{{ employee.id or empty_text }}",
+    "employee.department": "{{ employee.department or empty_text }}",
+    "employee.designation": "{{ employee.designation or empty_text }}",
+    "employee.date_of_joining": "{{ employee.date_of_joining or empty_text }}",
+    "employee.bank_account": "{{ employee.bank_account or empty_text }}",
+    "employee.bank_name": "{{ employee.bank_name or empty_text }}",
     "payroll.pay_date": "{{ payroll.pay_date }}",
     "payroll.period": "{{ payroll.period }}",
     "payroll.payable_days": "{{ payroll.payable_days }}",
     "payroll.total_days": "{{ payroll.total_days }}",
-    "payroll.payslip_number": "{{ payroll.payslip_number }}",
-    "company.registration_no": "{{ company.registration_no }}",
+    "payroll.payslip_number": "{{ payroll.payslip_number or empty_text }}",
+    "company.registration_no": "{{ company.registration_no or empty_text }}",
 }
 
 
@@ -464,7 +464,7 @@ def build_from_analysis(choice: dict) -> dict:
         label = _text(field.get("label") or key)
         if key == "employee.identifiers":
             detail_cells.append("{% for i in employee.identifiers %}"
-                                '<td class="ps-k">{{ i.label }}</td><td class="ps-v">{{ i.value }}</td>'
+                                '<td class="ps-k">{{ i.label }}</td><td class="ps-v">{{ i.value or empty_text }}</td>'
                                 "{% endfor %}")
         elif key in _PLACEHOLDER_EXPR:
             detail_cells.append(f'<td class="ps-k">{label}</td><td class="ps-v">{_PLACEHOLDER_EXPR[key]}</td>')
@@ -513,5 +513,6 @@ def build_from_analysis(choice: dict) -> dict:
         "showNetInWords": bool(sections.get("showNetInWords", True)),
         "disclaimerText": (choice.get("disclaimer") or
                            "This is a computer-generated payslip and does not require a signature.")[:500],
+        "emptyValue": "nil",
     }
     return {"htmlContent": html_out, "cssContent": _BUILT_CSS, "configurationJson": config}

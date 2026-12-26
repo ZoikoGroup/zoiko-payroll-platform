@@ -91,7 +91,7 @@ _CLASSIC_NAVY_HTML = """<div class="payslip">
                                {"label": "Account", "value": employee.bank_account}] if config.showEmployeeBank else []) %}
   <table class="ps-details" width="100%">
     {% for row in details | batch(3, {"label": "", "value": ""}) %}<tr>
-      {% for f in row %}<td width="33%"><span class="ps-label">{{ f.label }}</span><br><strong>{{ f.value or ("-" if f.label else "") }}</strong></td>{% endfor %}
+      {% for f in row %}<td width="33%"><span class="ps-label">{{ f.label }}</span><br><strong>{{ f.value or (empty_text if f.label else "") }}</strong></td>{% endfor %}
     </tr>{% endfor %}
   </table>
 
@@ -174,7 +174,7 @@ _MODERN_EMERALD_HTML = """<div class="payslip">
                               if config.showEmployeeBank else []) %}
   <table class="ps-employee" width="100%">
     {% for row in details | batch(4, {"label": "", "value": ""}) %}<tr>
-      {% for f in row %}<td width="25%"><span class="ps-label">{{ f.label | upper }}</span><br><strong>{{ f.value or ("-" if f.label else "") }}</strong></td>{% endfor %}
+      {% for f in row %}<td width="25%"><span class="ps-label">{{ f.label | upper }}</span><br><strong>{{ f.value or (empty_text if f.label else "") }}</strong></td>{% endfor %}
     </tr>{% endfor %}
   </table>
 
@@ -270,6 +270,7 @@ SECTION_HINTS = {
 _LAYOUT_CHOICES = {
     "fontFamily": ("sans", "serif"), "align": ("left", "center"), "logoPosition": ("left", "center", "right"),
     "borders": ("lines", "boxed", "none"), "spacing": ("compact", "normal", "relaxed"),
+    "employerWhenEmpty": ("hide", "nil"),
 }
 _PAGE_CHOICES = {"size": ("A4", "Letter"), "orientation": ("portrait", "landscape")}
 DEFAULT_LAYOUT = {
@@ -279,6 +280,7 @@ DEFAULT_LAYOUT = {
     "page": {"size": "A4", "orientation": "portrait", "marginMm": 10},
     "notesText": "",
     "paymentNote": "",
+    "employerWhenEmpty": "hide",
 }
 
 
@@ -426,6 +428,22 @@ def _notes_view(cfg: dict, run_note=None, employee_note=None) -> dict:
     return notes
 
 
+# What a template prints where the payslip has no value (a component the
+# employee doesn't have, a missing ID): Nil for new templates; a template
+# saved before this setting existed keeps its dash.
+EMPTY_VALUE_CHOICES = ("nil", "dash", "zero", "blank")
+NEW_TEMPLATE_EMPTY_VALUE = "nil"
+
+
+def empty_text(cfg: dict, symbol) -> str:
+    choice = (cfg or {}).get("emptyValue") or "dash"
+    if choice == "nil":
+        return "Nil"
+    if choice == "zero":
+        return _money(symbol, 0)
+    return "" if choice == "blank" else "-"
+
+
 def _template_countries(cfg) -> List[str]:
     """configuration_json.countries: the countries a template is for (empty = any)."""
     return list((cfg or {}).get("countries") or [])
@@ -550,6 +568,11 @@ _SECTIONS_HTML = """<div class="zs">
     {% for line in employer.contributions %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
     {% if employer.contributions|length > 1 %}<tr class="zs-subtotal"><td>Total employer contributions</td><td class="zs-amt">{{ employer.total_formatted }}</td></tr>{% endif %}
   </table>
+  {% elif config.layout.employerWhenEmpty == 'nil' %}
+  <table class="zs-section zs-lines" width="100%">
+    <tr><th>{{ config.layout.label.employer }}</th><th class="zs-amt">Amount</th></tr>
+    <tr><td>No employer contributions this period</td><td class="zs-amt">{{ empty_text }}</td></tr>
+  </table>
   <p class="zs-muted zs-small">Paid by the employer in addition to your pay; not deducted from net pay.</p>
   {% endif %}
 {% elif block == 'gross' %}
@@ -585,7 +608,7 @@ _SECTIONS_HTML = """<div class="zs">
   <div class="zs-section">
     {% if config.layout.label.statutory %}<h2>{{ config.layout.label.statutory }}</h2>{% endif %}
     {% if statutory.identifiers %}<table class="zs-grid" width="100%">
-      {% for i in statutory.identifiers %}<tr><td class="zs-k">{{ i.label }}</td><td class="zs-v">{{ i.value }}</td></tr>{% endfor %}
+      {% for i in statutory.identifiers %}<tr><td class="zs-k">{{ i.label }}</td><td class="zs-v">{{ i.value or empty_text }}</td></tr>{% endfor %}
     </table>{% endif %}
     {% if statutory.declaration %}<p class="zs-muted zs-small">{{ statutory.declaration }}</p>{% endif %}
   </div>
@@ -709,7 +732,7 @@ FIELD_CATALOGUE = [
     _f("tds", "TDS", "deductions_by_code", "deductions", side="deductions", code="tds"),
     _f("epf", "EPF Deduction", "deductions_by_code", "deductions", side="deductions", code="pf"),
     _f("advance", "Advance Deduction", "deductions_by_code", "deductions", side="deductions", code="advance",
-       hint="No salary-advance deduction is recorded yet, so this shows '-'."),
+       hint="No salary-advance deduction is recorded yet, so this shows the missing-value text (Nil by default)."),
     _f("other_deductions", "Any other", "other_deductions", "deductions", required=True,
        hint="Every deduction line without its own row (LOP, ESI, Professional Tax, ...)."),
     _f("total_deductions", "Total Deductions", "totals.total_deductions_formatted", "deductions"),
@@ -882,16 +905,17 @@ PLACEHOLDER_SCHEMA = {
     "totals": {"gross_pay": None, "gross_pay_formatted": None, "total_deductions": None,
                "total_deductions_formatted": None, "net_pay": None, "net_pay_formatted": None,
                "net_paid": None, "net_pay_in_words": None, "ctc": _PAIR},
-    "config": {**{key: None for key in DEFAULT_CONFIG}, "pdfFonts": None, "countries": [None],
+    "config": {**{key: None for key in DEFAULT_CONFIG}, "pdfFonts": None, "countries": [None], "emptyValue": None,
                "layout": {"blocks": [None], "label": {k: None for k in SECTION_KEYS}, "columns": None,
                           "fontFamily": None, "fontSize": None, "align": None, "logoPosition": None,
                           "borders": None, "spacing": None, "amountWidth": None, "notesText": None,
-                          "paymentNote": None,
+                          "paymentNote": None, "employerWhenEmpty": None,
                           "page": {"size": None, "orientation": None, "marginMm": None}},
                "fields": {f["key"]: {"include": None, "label": None, "code": None, "side": None}
                           for f in FIELD_CATALOGUE}},
     "disclaimer": None,
     "generated_on": None,
+    "empty_text": None,
 }
 _ANY = object()          # a template's own variable ({% set %}, macro args, loops over other things)
 _BUILTINS = {"range": _ANY, "loop": _ANY, "caller": _ANY, "varargs": _ANY, "kwargs": _ANY}
@@ -1046,6 +1070,10 @@ def normalize_config(config: Optional[dict]) -> dict:
         out["fields"] = normalize_fields(config["fields"])
     if config.get("pdfFonts") == "full":
         out["pdfFonts"] = "full"
+    if config.get("emptyValue") is not None:
+        if config["emptyValue"] not in EMPTY_VALUE_CHOICES:
+            raise _bad_request("emptyValue must be one of: " + ", ".join(EMPTY_VALUE_CHOICES) + ".")
+        out["emptyValue"] = config["emptyValue"]
     if config.get("countries"):
         raw = config["countries"]
         if not isinstance(raw, list) or len(raw) > 60:
@@ -1586,6 +1614,7 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
         "config": {**cfg, "fields": resolved_fields(cfg), "layout": resolved_layout(cfg)},
         "disclaimer": cfg["disclaimerText"],
         "generated_on": _fmt_date(date.today()),
+        "empty_text": empty_text(cfg, symbol),
     }
     return context, item
 
@@ -1640,6 +1669,7 @@ def sample_context(country: str = "IN", config: Optional[dict] = None) -> dict:
         "config": {**cfg, "fields": resolved_fields(cfg), "layout": resolved_layout(cfg)},
         "disclaimer": cfg["disclaimerText"],
         "generated_on": _fmt_date(date.today()),
+        "empty_text": empty_text(cfg, symbol),
     }
 
 
@@ -1905,6 +1935,7 @@ def create_template(db: Session, organization_id: int, actor_id: Optional[int], 
     html_content = data.get("htmlContent") or (starter or STARTERS["CLASSIC_NAVY"])["html"]
     css_content = data.get("cssContent") if data.get("htmlContent") else (starter or STARTERS["CLASSIC_NAVY"])["css"]
     config = data.get("configurationJson") or (starter or STARTERS["CLASSIC_NAVY"])["configuration"]
+    config = {"emptyValue": NEW_TEMPLATE_EMPTY_VALUE, **config}     # new templates print Nil unless told otherwise
     fragment, css, warnings = validate_template(html_content, css_content)
     config = normalize_config(config)
     country = _org_scope(db, organization_id, data.get("country"))

@@ -297,6 +297,23 @@ def test_unmapped_line_lands_in_any_other_and_totals_tie_out(analysed):
     assert "Other Earnings" in html and "₹2,000.00" in html          # the bonus, now in Other Earnings
 
 
+def test_missing_component_prints_nil_and_old_templates_keep_their_dash(analysed):
+    """Phase 3b (2026-12-26): a component the employee doesn't have (Advance here) prints the template's
+    missing-value text — Nil for new templates; amounts the payslip has are unchanged."""
+    _name, _pdf, a = analysed
+    built = _built(a)
+    assert built["configurationJson"]["emptyValue"] == "nil"
+    html = tpl.preview(built["htmlContent"], built["cssContent"], built["configurationJson"], "IN")["renderedHtml"]
+    assert ">Nil<" in html.replace(" ", "") and "₹6,200.00" in html and "₹69,600.00" in html
+    for choice, text in (("dash", ">-<"), ("zero", ">₹0.00<")):
+        cfg = {**built["configurationJson"], "emptyValue": choice}
+        out = tpl.preview(built["htmlContent"], built["cssContent"], cfg, "IN")["renderedHtml"].replace(" ", "")
+        assert text in out and ">Nil<" not in out
+    old = {k: v for k, v in built["configurationJson"].items() if k != "emptyValue"}     # saved before the setting
+    out = tpl.preview(built["htmlContent"], built["cssContent"], old, "IN")["renderedHtml"].replace(" ", "")
+    assert ">-<" in out and ">Nil<" not in out
+
+
 # ── safety ───────────────────────────────────────────────────────────────────
 
 def test_hostile_analysis_is_refused_or_neutralised(analysed):
