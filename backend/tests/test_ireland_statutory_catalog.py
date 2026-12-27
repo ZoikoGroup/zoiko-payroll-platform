@@ -485,7 +485,10 @@ _COMPONENT_RE = re.compile(r'\("([a-z_]+)", "[^"]*", \[')
 def _ireland_seed_calls():
     source = _IE_SEED_SCRIPT.read_text(encoding="utf-8")
     start = source.index("Ireland (ZP-IE-ENG-001) — Revenue Online System (ROS) templates.")
-    return _SEED_CALL_RE.findall(source[start:])
+    # Only run(), which holds the Ireland block: the Caribbean seeds (their own functions since Caribbean reports
+    # P1, 2026-12-27) follow it in the file.
+    end = source.find("\ndef ", start)
+    return _SEED_CALL_RE.findall(source[start:end if end != -1 else None])
 
 
 def test_ie_seeds_ros_templates():
