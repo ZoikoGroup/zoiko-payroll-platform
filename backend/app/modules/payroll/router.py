@@ -6850,6 +6850,38 @@ def generate_bs_nib_payment_evidence(
     )
 
 
+@payroll_router.post(
+    "/bahamas/reports/nib-arrears", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Bahamas NIB payment and arrears reconciliation for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bs_nib_arrears(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bs_nib_arrears(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/bahamas/reports/nib-annual-statement", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Bahamas employee annual NIB statement for one employee and calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bs_nib_annual_statement(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bs_nib_annual_statement(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.financial_year or "",
+        actor_id=current_user.id,
+    )
+
+
 # ── Cayman Islands: monthly Pension contribution submission generation
 # (Caribbean forms gap-closure, country #7 — the last of the 7,
 # 2026-09-23). The Wage/Gratuity Statement needs no dedicated endpoint —

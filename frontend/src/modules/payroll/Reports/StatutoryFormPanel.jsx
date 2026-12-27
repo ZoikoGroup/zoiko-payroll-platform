@@ -14,6 +14,8 @@ import {
   generateAuSuperstream,
   generateBsC10,
   generateBsNibPaymentEvidence,
+  generateBsNibArrears,
+  generateBsNibAnnualStatement,
   generateDoIr3,
   generateDoIr4,
   generateDoTssSuir,
@@ -114,7 +116,8 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //                             exceptions per month or quarter of a financial year
 //   au_fy                     Australia STP Update Event and STP Finalisation per financial year
 //   au_employee_year / au_employee  Australia income statement per employee and financial year / TFN declaration
-//   bs_month                  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence)
+//   bs_month / bs_employee_year  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence,
+//                             NIB payment and arrears) / annual NIB statement per employee and calendar year
 //   do_month / do_year        one employer-wide document per calendar month (Dominican Republic IR-3, IR-4, IR-17,
 //                             TSS SUIR, TSS payment, TSS novelties, INFOTEP) / per year (IR-13 annual declaration)
 //   uk_employee               one UK P45 / P60 per employee (P60: tax-year end; P45: the employee's leaving date)
@@ -304,7 +307,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       const byTaxYear = {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
-        au_employee_year: generateAuIncomeStatement,
+        au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
@@ -419,6 +422,7 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 const PERIOD_GENERATORS = {
   BS_C10: ["month", generateBsC10],
   BS_NIB_PAYMENT_EVIDENCE: ["month", generateBsNibPaymentEvidence],
+  BS_NIB_ARREARS: ["month", generateBsNibArrears],
   DO_IR3: ["month", generateDoIr3],
   DO_IR4: ["month", generateDoIr4],
   DO_TSS_SUIR: ["month", generateDoTssSuir],
@@ -686,7 +690,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
-    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4",
+    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>

@@ -1981,6 +1981,20 @@ export const generateBsC10 = async (payload) => {
   });
 };
 
+// Caribbean reports P4 (2026-12-27): NIB payment and arrears per month; annual NIB statement per employee and year.
+export const generateBsNibArrears = async (payload) => {
+  return await api.post("/api/payroll/bahamas/reports/nib-arrears", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBsNibAnnualStatement = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/bahamas/reports/nib-annual-statement", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
+
 export const generateBsNibPaymentEvidence = async (payload) => {
   return await api.post("/api/payroll/bahamas/reports/nib-payment-evidence", {
     report_template_id: payload.reportTemplateId,

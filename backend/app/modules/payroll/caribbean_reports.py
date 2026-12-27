@@ -570,3 +570,155 @@ def bb_nis_schedule_sections(rows: list, ceiling: float, payments: list, period_
          "rows": payment_rows(payments), "note": f"Typed in under {BB_RECORDS_FIX} -> NIS payment."},
     ]
     return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+# ── The Bahamas (Caribbean reports P4) ─────────────────────────────────────────────────────────────────────────────
+BS_RECORDS_FIX = "Payroll -> Reports -> The Bahamas -> Statutory records"
+
+
+def bs_missing_employer_ids(nib_employer) -> list:
+    if nib_employer:
+        return []
+    return [warning("WARNING", "NIB_EMPLOYER_MISSING",
+                    f"Your NIB employer number isn't set. NIB needs it on every return. Add it under {EMPLOYER_FIX} -> "
+                    "NIB Employer Number.")]
+
+
+def bs_c10_sections(rows: list, ceiling: float, payments: list, period_label: str) -> dict:
+    """NIB employer return / C10 schedule (specimen): per employee the NIB number, gross, insurable wages (capped at
+    the ceiling the payroll engine used), employee 4.65% and employer 6.65% contributions and the total, matched to
+    the NIB payment recorded."""
+    out_rows, warnings = [], []
+    for r in rows:
+        gross = money(r["insurableEarnings"])
+        ee, er = money(r["nibEmployee"]), money(r["nibEmployer"])
+        out_rows.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "nib": mask_id(r.get("nibNumber")),
+                         "gross": gross, "insurable": money(min(gross, ceiling)), "nibEmployee": ee,
+                         "nibEmployer": er, "totalNib": money(ee + er)})
+    keys = ("gross", "insurable", "nibEmployee", "nibEmployer", "totalNib")
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in keys}
+    if out_rows:
+        out_rows.append({"employee": "Total", "nib": "", **totals, "total": True})
+    paid, balance, result, pay_warnings = payment_check("C10", totals["totalNib"], payments, "the NIB", BS_RECORDS_FIX,
+                                                        period_label)
+    warnings += pay_warnings
+    no_nib = [r for r in rows if not r.get("nibNumber")]
+    if no_nib:
+        warnings.append(warning("WARNING", "NIB_MISSING",
+                                f"No NIB number is recorded for {names(no_nib)}. Add it under {EMPLOYEE_FIX}."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_BS_PAY", "No finalized Bahamas pay in this month: the C10 is nil."))
+    summary = [
+        {"key": "due", "label": "NIB due (employee + employer)", "value": totals["totalNib"], "type": "currency"},
+        {"key": "paid", "label": "Paid to the NIB (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "NIB contribution schedule (C10)", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["nib", "NIB number", "text"], ["gross", "Gross wages", "currency"],
+                     ["insurable", "Insurable wages", "currency"], ["nibEmployee", "Employee", "currency"],
+                     ["nibEmployer", "Employer", "currency"], ["totalNib", "Total", "currency"]],
+         "rows": out_rows,
+         "note": f"Insurable wages are capped at {ceiling:,.2f} a month (the ceiling payroll used for the month)."},
+        {"key": "payment", "title": "Payment", "kind": "list", "rows": summary},
+        {"key": "payments", "title": "NIB payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {BS_RECORDS_FIX} -> NIB payment."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+def bs_annual_statement_sections(employee: dict, quarters: list, year: int) -> dict:
+    """Employee annual NIB statement (specimen): by quarter the weeks credited, insurable wages and the employee and
+    employer contributions, with the year's totals.
+
+    quarters: [{quarter 1-4, weeks, insurable, nibEmployee, nibEmployer}]."""
+    warnings, rows = [], []
+    for q in quarters:
+        rows.append({"quarter": f"Q{q['quarter']} {year}", "weeks": q["weeks"], "insurable": money(q["insurable"]),
+                     "nibEmployee": money(q["nibEmployee"]), "nibEmployer": money(q["nibEmployer"]),
+                     "totalNib": money(q["nibEmployee"] + q["nibEmployer"])})
+    rows.append({"quarter": "Total", "weeks": sum(r["weeks"] for r in rows),
+                 **{k: money(sum(r[k] for r in rows)) for k in ("insurable", "nibEmployee", "nibEmployer", "totalNib")},
+                 "total": True})
+    if not employee.get("nib"):
+        warnings.append(warning("WARNING", "NIB_MISSING",
+                                f"{employee['name']} has no NIB number. Add it under {EMPLOYEE_FIX}."))
+    if not any(q["weeks"] for q in quarters):
+        warnings.append(warning("INFO", "NO_BS_PAY", f"{employee['name']} has no finalized Bahamas pay in {year}."))
+    sections = [
+        {"key": "employee", "title": "Employee", "kind": "list", "rows": [
+            {"key": "name", "label": "Employee", "value": employee["name"]},
+            {"key": "nib", "label": "NIB number", "value": mask_id(employee.get("nib"))}]},
+        {"key": "quarters", "title": f"Contributions in {year}", "kind": "table",
+         "columns": [["quarter", "Quarter", "text"], ["weeks", "Weeks credited", "text"],
+                     ["insurable", "Insurable wages", "currency"], ["nibEmployee", "Employee", "currency"],
+                     ["nibEmployer", "Employer", "currency"], ["totalNib", "Total", "currency"]],
+         "rows": rows,
+         "note": "Weeks credited = the contribution weeks (Mondays) in each month with NIB paid on finalized payroll."},
+    ]
+    return {"formSections": sections, "warnings": warnings}
+
+
+def bs_arrears_sections(rows: list, arrears: list, payments: list, period_label: str) -> dict:
+    """NIB payment and arrears reconciliation (specimen): per employee the employee share due, deducted, the employer
+    share and arrears (an employee share not deducted on time, borne by the employer and never taken back from pay),
+    with the total due against the NIB paid.
+
+    rows: the month's C10 rows; arrears: active BS_NIB_ARREARS_ITEM records for the month (employee_name set)."""
+    by_employee: dict = {}
+    for rec in arrears:
+        by_employee.setdefault(rec.employee_id, []).append(rec)
+    out_rows, warnings = [], []
+    seen = set()
+    for r in rows:
+        recs = by_employee.get(r["employeeId"]) or []
+        seen.add(r["employeeId"])
+        arrears_amount = money(sum(float((a.data or {}).get("amount") or 0) for a in recs))
+        out_rows.append({"employeeId": r["employeeId"], "employee": r["employeeName"],
+                         "employeeDue": money(r["nibEmployee"]), "deducted": money(r["nibEmployee"]),
+                         "employerShare": money(r["nibEmployer"]), "arrears": arrears_amount,
+                         "totalDue": money(r["nibEmployee"] + r["nibEmployer"] + arrears_amount)})
+    for employee_id, recs in by_employee.items():
+        if employee_id in seen:
+            continue
+        arrears_amount = money(sum(float((a.data or {}).get("amount") or 0) for a in recs))
+        out_rows.append({"employeeId": employee_id, "employee": recs[0].employee_name, "employeeDue": 0.0,
+                         "deducted": 0.0, "employerShare": 0.0, "arrears": arrears_amount, "totalDue": arrears_amount})
+    keys = ("employeeDue", "deducted", "employerShare", "arrears", "totalDue")
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in keys}
+    if out_rows:
+        out_rows.append({"employee": "Total", **totals, "total": True})
+    paid, balance, result, pay_warnings = payment_check("NIB and arrears", totals["totalDue"], payments, "the NIB",
+                                                        BS_RECORDS_FIX, period_label)
+    warnings += pay_warnings
+    if totals["arrears"]:
+        warnings.append(warning("INFO", "ARREARS_EMPLOYER_BORNE",
+                                f"Arrears of {totals['arrears']:,.2f} are borne by the employer: they are never taken "
+                                "back from the employee's later pay."))
+    summary = [
+        {"key": "due", "label": "Total due (contributions + arrears)", "value": totals["totalDue"], "type": "currency"},
+        {"key": "paid", "label": "Paid to the NIB (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "NIB payment and arrears", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["employeeDue", "Employee share due", "currency"],
+                     ["deducted", "Deducted", "currency"], ["employerShare", "Employer share", "currency"],
+                     ["arrears", "Arrears (employer borne)", "currency"], ["totalDue", "Total due", "currency"]],
+         "rows": out_rows,
+         "note": f"Arrears are typed in under {BS_RECORDS_FIX} -> NIB arrears for the month they belong to."},
+        {"key": "payment", "title": "Payment", "kind": "list", "rows": summary},
+        {"key": "payments", "title": "NIB payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments)},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+def mondays_in_month(year: int, month: int) -> int:
+    first = date(year, month, 1)
+    days = (date(year + (month == 12), month % 12 + 1, 1) - first).days
+    return sum(1 for d in range(days) if (first.toordinal() + d) % 7 == 1)   # date.toordinal() % 7 == 1 is a Monday

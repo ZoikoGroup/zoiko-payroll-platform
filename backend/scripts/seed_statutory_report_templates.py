@@ -1009,6 +1009,23 @@ def _bs_templates():
                      ("total_nib_due", "Total NIB Due", "currency", "PAYSLIP_ITEM", "social_security", None),
                  ]),
              ]),
+        # Caribbean reports P4 (2026-12-27): payment and arrears reconciliation per month; annual statement per employee.
+        dict(template_key="BS-NIB-ARREARS", name="NIB Payment and Arrears Reconciliation", report_type="BS_NIB_ARREARS",
+             document_scope="AGGREGATE",
+             description="Monthly: per employee the employee share due and deducted, the employer share and arrears "
+                         "(borne by the employer), against the NIB payment recorded.",
+             components=[employer, ("totals", "NIB Due and Paid", [
+                 ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_nib_due", "Total Due", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ("total_arrears", "Arrears (Employer Borne)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ("total_paid", "Paid to the NIB", "currency", "PAYSLIP_ITEM", "social_security", None),
+             ])]),
+        dict(template_key="BS-NIB-ANNUAL-STATEMENT", name="Employee Annual NIB Statement",
+             report_type="BS_NIB_ANNUAL_STATEMENT", document_scope="PER_EMPLOYEE",
+             description="Yearly, per employee: weeks credited, insurable wages and employee / employer NIB by quarter.",
+             components=[employer, ("employee_info", "Employee Information", [
+                 ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+             ])]),
     ]
 
 
