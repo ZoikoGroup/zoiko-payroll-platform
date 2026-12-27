@@ -158,6 +158,18 @@ for (const page of ["modules/organization-admin/SubscriptionPage.jsx", "componen
     src.includes("<ContactSalesDialog") && !src.includes('href="mailto:'));
 }
 
+// ── Sign-up address: always a plain /register, the step lives in the history entry (Back / refresh still work) ──
+const registerPage = read("pages/RegisterPage.jsx");
+need("Register: no ?step= is written to the address", !registerPage.includes("setSearchParams") && !/step:\s*String\(/.test(registerPage));
+need("Register: the step is kept in the history entry (location state) and read back first",
+  registerPage.includes("registerStep: target") && registerPage.includes("location.state?.registerStep")
+  && registerPage.includes('parseStep(stateStep ?? searchParams.get("step"))'));
+need("Register: Continue/Back push a history entry; corrections and the provider return replace it",
+  /function goToStep[\s\S]*?showStep\(target\);/.test(registerPage)
+  && registerPage.includes("showStep(step, { replace: true })")
+  && /showStep\(isPrivateRelay \? Math\.min\(firstOpen, 2\) : firstOpen, \{ replace: true \}\)/.test(registerPage));
+need("Register: an old ?step= / error query is tidied away", registerPage.includes("if (location.search || stateStep !== step)"));
+
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);
