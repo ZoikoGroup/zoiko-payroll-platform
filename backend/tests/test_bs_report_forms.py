@@ -230,8 +230,9 @@ def test_bs_filing_calendar_2026_c10_due_15th_of_next_month():
     from scripts.seed_statutory_report_templates import bs_filing_calendar_2026
 
     rows = {(r[0], r[1]): r[3] for r in bs_filing_calendar_2026()}
-    assert len(rows) == 12
-    assert {r[0] for r in rows} == {"BS_C10"}
+    assert len(rows) == 24
+    assert {r[0] for r in rows} == {"BS_C10", "BS_NIB_ARREARS"}
+    assert rows[("BS_NIB_ARREARS", "2026-05")] == rows[("BS_C10", "2026-05")]
     assert rows[("BS_C10", "2026-01")] == date(2026, 2, 15)
     assert rows[("BS_C10", "2026-12")] == date(2027, 1, 15)
     assert service.bs_nib_payment_due_date(2026, 6) == date(2026, 7, 15)
@@ -326,3 +327,16 @@ def test_bs_specimen_c10_arrears_and_annual_statement(db, organization):
     assert quarters["Q3 2026"]["nibEmployee"] == 167.25 and quarters["Q1 2026"]["weeks"] == 0
     assert quarters["Total"]["nibEmployee"] == 501.75 and statement.reporting_year == "2026"
     assert service._catalog_generator("BS", "BS_NIB_ANNUAL_STATEMENT") == "bs_employee_year"
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def _assert_form_pdfs_print(db, organization_id):
+    """Caribbean reports P6: every form generated in the test prints as a form-style PDF."""
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    reports = [r for r in db.query(GeneratedReport).filter(GeneratedReport.organization_id == organization_id).all()
+               if r.report_type in uk_ca_form_pdf.FORMS]
+    assert reports
+    for r in reports:
+        assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization_id, r)[:4] == b"%PDF", r.report_type

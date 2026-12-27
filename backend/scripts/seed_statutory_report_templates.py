@@ -234,7 +234,25 @@ def bs_filing_calendar_2026():
     rows = []
     for month in range(1, 13):
         label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
-        rows.append(("BS_C10", f"2026-{month:02d}", label, date(2026 + (month == 12), month % 12 + 1, 15)))
+        for report_type in ("BS_C10", "BS_NIB_ARREARS"):     # arrears reconciled with the same payment (P6, 2026-12-27)
+            rows.append((report_type, f"2026-{month:02d}", label, date(2026 + (month == 12), month % 12 + 1, 15)))
+    return rows
+
+
+def ky_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for the Cayman Islands' 2026 pension filings (Caribbean
+    reports P6, 2026-12-27): the pension remittance schedule and its reconciliation for month M by the 15th of M+1
+    (a weekend moves to the next working day), the same date the reports print. Health premiums are due on the
+    insurer's own terms, so they have no calendar rows."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        for report_type in ("KY_PENSION_SUBMISSION", "KY_PENSION_RECON"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.ky_pension_due_date(2026, month)))
     return rows
 
 
@@ -356,7 +374,7 @@ def do_filing_calendar_2026():
     rows = []
     for month in range(1, 13):
         label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
-        for report_type in ("DO_IR3", "DO_IR4"):
+        for report_type in ("DO_IR3", "DO_IR4", "DO_IR17"):      # IR-17 added in Caribbean reports P6 (2026-12-27)
             rows.append((report_type, f"2026-{month:02d}", label, service.do_ir3_due_date(2026, month)))
         for report_type in ("DO_TSS_SUIR", "DO_TSS_PAYMENT", "DO_INFOTEP"):
             rows.append((report_type, f"2026-{month:02d}", label, service.do_tss_payment_due_date(2026, month)))
@@ -2462,7 +2480,7 @@ def seed_barbados(db):
 
     print("Seeding Barbados TAMIS Monthly PAYE return, employer-wide (real per-employee rows computed by generate_bb_tamis_monthly_paye)...")
     _seed_template(
-        db, template_key="BB-TAMIS-MONTHLY-PAYE", name="TAMIS Monthly PAYE Return", report_type="BB_TAMIS_MONTHLY_PAYE",
+        db, template_key="BB-TAMIS-MONTHLY-PAYE", name="A47:004 — Monthly PAYE Remittance (TAMIS)", report_type="BB_TAMIS_MONTHLY_PAYE",
         country="BB", reporting_year="2026", document_scope="AGGREGATE",
         components=[
             ("employer_info", "Employer Information", [
@@ -2596,6 +2614,17 @@ def seed_cayman_islands(db):
     ])
     for spec in _ky_templates(employer):
         _seed_template(db, country="KY", reporting_year="2026", **spec)
+
+    # Caribbean reports P6 (2026-12-27): pension due dates, seeded as Draft for a Super Admin to activate.
+    ky_rows = ky_filing_calendar_2026()
+    for report_type, period_key, period_label, due in ky_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="KY", reportType=report_type, reportingYear="2026",
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  seeded {len(ky_rows)} Cayman Islands due dates (Draft).")
 
 
 def _ky_templates(employer) -> list:
@@ -2814,7 +2843,7 @@ def seed_bahamas(db):
                 periodKey=period_key, periodLabel=period_label, dueDate=due,
             ), actor_id=None,
         )
-    print("  seeded 12 Bahamas due dates (Draft).")
+    print("  seeded 24 Bahamas due dates (Draft).")
 
 
 def seed_hong_kong(db):

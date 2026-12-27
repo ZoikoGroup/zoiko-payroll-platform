@@ -2341,7 +2341,7 @@ def test_uk_ca_form_pdfs_read_the_stored_report_and_print_the_full_ni_number_or_
                      "not the CRA / Revenu Québec / Service Canada filing"):
         assert expected in text, expected
 
-    with pytest.raises(BadRequestException, match="not a UK, Canada, Australia or United States form"):
+    with pytest.raises(BadRequestException, match="not a UK, Canada, Australia, United States or Caribbean form"):
         uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, SimpleNamespace(report_type="FORM_130"))
 
 

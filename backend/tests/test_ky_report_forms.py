@@ -320,3 +320,58 @@ def test_ky_specimen_pension_and_health_reports(db, organization):
     codes = [w["code"] for w in premium["validation"]]
     assert "PREMIUM_NOT_DEDUCTED" in codes and "HEALTH_PREMIUM_MISSING" in codes
     assert service._catalog_generator("KY", "KY_HEALTH_PREMIUM") == "ky_month"
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def test_ky_filing_calendar_2026_pension_due_15th_of_next_month():
+    """Caribbean reports P6: pension schedule and reconciliation for month M by the 15th of M+1 (weekend -> Monday)."""
+    from scripts.seed_statutory_report_templates import ky_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in ky_filing_calendar_2026()}
+    assert len(rows) == 24
+    assert rows[("KY_PENSION_SUBMISSION", "2026-01")] == rows[("KY_PENSION_RECON", "2026-01")] == date(2026, 2, 16)
+    assert rows[("KY_PENSION_SUBMISSION", "2026-05")] == date(2026, 6, 15)
+    assert all(d.weekday() < 5 for d in rows.values())
+
+
+def test_caribbean_forms_print_as_form_pdfs_with_the_full_id_on_the_pdf_only(db, organization):
+    """Caribbean reports P6: every DO / BB / BS / KY Category A and B form has a form-style PDF (backend and frontend
+    lists agree); the member number stays masked in the report and the PDF prints the full one, falling back to the
+    older NIB member field when the pension member number is blank."""
+    from pathlib import Path
+
+    from app.modules.payroll import uk_ca_form_pdf
+
+    caribbean = {t for t, (country, *_rest) in uk_ca_form_pdf.FORMS.items() if country in ("DO", "BB", "BS", "KY")}
+    assert len(caribbean) == 18
+    renderer = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "modules" / "payroll" / "Reports"
+                / "templateReportRenderer.js").read_text(encoding="utf-8")
+    assert all(f'"{t}"' in renderer for t in caribbean)
+
+    creator = _make_user(db, "creator_kypdf@test.example.com")
+    approver = _make_user(db, "approver_kypdf@test.example.com")
+    _make_company(db, organization.id, country="KY")
+    employee = _make_ky_employee(db, organization.id, code="KYPDF", name="Old Field", country_code="KY",
+                                 compliance_fields={"nib_member_number": "pen-445566"})
+    _make_ky_run_with_payslip(db, organization.id, employee.id, date(2026, 5, 29), employee_name="Old Field",
+                              gross_pay=5400, employee_pension=270, employer_pension=270)
+    report = service.generate_ky_pension_submission(
+        db, organization.id, _build_ky_pension_submission_template(db, creator, approver, key="KY-PDF").id, 2026, 5,
+        actor_id=creator.id)
+    assert report.rendered_data["formSections"][1]["rows"][0]["member"] == "XXX-XX5566"
+    assert uk_ca_form_pdf._full_ids(db, organization.id, [employee.id],
+                                    ("pension_member_number", "nib_member_number")) == {employee.id: "PEN-445566"}
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"
+    assert uk_ca_form_pdf.filename(report) == "Pension-schedule-2026.pdf"
+
+
+def _assert_form_pdfs_print(db, organization_id):
+    """Caribbean reports P6: every form generated in the test prints as a form-style PDF."""
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    reports = [r for r in db.query(GeneratedReport).filter(GeneratedReport.organization_id == organization_id).all()
+               if r.report_type in uk_ca_form_pdf.FORMS]
+    assert reports
+    for r in reports:
+        assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization_id, r)[:4] == b"%PDF", r.report_type

@@ -392,6 +392,7 @@ def test_bb_specimen_a47_004_nis_schedule_and_annual_reconciliation_with_payment
         1477.92, 1477.92, 0.0)
     assert months["May"]["remitted"] == "Not recorded" and months["Total"]["withheld"] == 1477.92
     assert "PAYE_NOT_FULLY_REMITTED" not in [w["code"] for w in annual["validation"]]
+    _assert_form_pdfs_print(db, organization.id)
 
 
 def test_bb_a47_001_declaration_from_the_employee_fields_and_a_new_version_each_time(db, organization):
@@ -412,3 +413,16 @@ def test_bb_a47_001_declaration_from_the_employee_fields_and_a_new_version_each_
     db.refresh(first)
     assert first.status == "Superseded" and second.rendered_data["validation"] == []
     assert service._catalog_generator("BB", "BB_A47_001") == "bb_a47"
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def _assert_form_pdfs_print(db, organization_id):
+    """Caribbean reports P6: every form generated in the test prints as a form-style PDF."""
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    reports = [r for r in db.query(GeneratedReport).filter(GeneratedReport.organization_id == organization_id).all()
+               if r.report_type in uk_ca_form_pdf.FORMS]
+    assert reports
+    for r in reports:
+        assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization_id, r)[:4] == b"%PDF", r.report_type

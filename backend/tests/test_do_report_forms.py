@@ -416,8 +416,8 @@ def test_do_filing_calendar_2026_has_the_catalogue_due_dates():
     from scripts.seed_statutory_report_templates import do_filing_calendar_2026
 
     rows = {(r[0], r[1]): r[3] for r in do_filing_calendar_2026()}
-    assert len(rows) == 12 * 5 + 1
-    assert rows[("DO_IR3", "2026-01")] == rows[("DO_IR4", "2026-01")] == date(2026, 2, 10)
+    assert len(rows) == 12 * 6 + 1
+    assert rows[("DO_IR3", "2026-01")] == rows[("DO_IR4", "2026-01")] == rows[("DO_IR17", "2026-01")] == date(2026, 2, 10)
     assert rows[("DO_IR3", "2026-09")] == date(2026, 10, 12)                       # Sat 10 Oct -> Mon 12
     assert rows[("DO_TSS_SUIR", "2026-07")] == rows[("DO_TSS_PAYMENT", "2026-07")] == rows[("DO_INFOTEP", "2026-07")] \
         == date(2026, 8, 5)
@@ -504,6 +504,7 @@ def test_do_specimen_ir4_ir3_ir17_and_tss_with_payments_and_masked_cedula(db, or
     assert funds["Total"]["total"] == pay["amountDue"]["total"]
     assert pay["payment"]["amountPaid"] == 70000.0 and pay["payment"]["receiptReference"] == "N-77"
     assert "PAYMENT_SHORT" in [w["code"] for w in pay["validation"]]
+    _assert_form_pdfs_print(db, organization.id)
 
 
 def test_do_ir13_annual_declaration_compares_the_year_with_the_annual_scale(db, organization, monkeypatch):
@@ -540,3 +541,16 @@ def test_do_ir13_annual_declaration_compares_the_year_with_the_annual_scale(db, 
     assert "YEAR_NOT_CLOSED" not in [w["code"] for w in full.rendered_data["validation"]]
     assert full.reporting_period == "2026" and full.rendered_data["dueDate"] == "2027-03-01"
     assert service._catalog_generator("DO", "IR13") == "do_year"
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def _assert_form_pdfs_print(db, organization_id):
+    """Caribbean reports P6: every form generated in the test prints as a form-style PDF."""
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    reports = [r for r in db.query(GeneratedReport).filter(GeneratedReport.organization_id == organization_id).all()
+               if r.report_type in uk_ca_form_pdf.FORMS]
+    assert reports
+    for r in reports:
+        assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization_id, r)[:4] == b"%PDF", r.report_type
