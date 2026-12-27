@@ -1,0 +1,372 @@
+"""Dominican Republic, Barbados, The Bahamas and Cayman Islands statutory reports
+(Categories A and B of the 2026 specimen packs; Caribbean reports P2-P5,
+2026-12-27): the sections, checks and warnings each report shows.
+
+Pure functions: the generators in service.py read finalized payroll
+(Approved / Authorized / Paid / Closed runs), the employee records and the
+statutory records typed in under Payroll -> Reports -> <country> -> Statutory
+records, and pass plain rows here. Nothing here changes how a tax or
+contribution is worked out, and a missing number never blocks payroll: the
+report says what is missing and where to add it.
+
+Identity numbers (cedula, NSS, TIN, NIS, NIB, pension member number) are masked
+on screen and in Excel / CSV; the form PDF prints the full number.
+"""
+from datetime import date
+
+NOT_RECORDED = "Not recorded"
+
+EMPLOYEE_FIX = "Payroll -> Employees -> the employee -> Statutory details"
+EMPLOYER_FIX = "My Organization -> Edit organization -> Tax & registration"
+
+
+def money(value) -> float:
+    return round(float(value or 0), 2)
+
+
+def mask_id(value) -> str:
+    """An identity number as shown on screen: only its last four characters (XXX-XXXX567-8 for a cedula)."""
+    text = str(value or "").strip()
+    if not text:
+        return NOT_RECORDED
+    keep, seen, out = 4, 0, []
+    for ch in reversed(text):
+        if ch.isalnum():
+            seen += 1
+            out.append(ch if seen <= keep else "X")
+        else:
+            out.append(ch)
+    return "".join(reversed(out))
+
+
+def names(rows: list, limit: int = 5) -> str:
+    listed = [r.get("employeeName") or "an employee" for r in rows[:limit]]
+    more = len(rows) - len(listed)
+    return ", ".join(listed) + (f" and {more} more" if more > 0 else "")
+
+
+def warning(level: str, code: str, message: str) -> dict:
+    return {"level": level, "code": code, "message": message}
+
+
+def payment_rows(payments: list) -> list:
+    """Active payment statutory records as table rows (date, amount, reference)."""
+    rows = []
+    for p in payments:
+        d = p.data or {}
+        rows.append({"paidDate": d.get("paidDate"), "amount": d.get("amount"),
+                     "reference": d.get("reference") or d.get("notificationNumber") or d.get("acknowledgement")})
+    return sorted(rows, key=lambda r: r["paidDate"] or "")
+
+
+PAYMENT_COLUMNS = [["paidDate", "Paid on", "date"], ["amount", "Amount", "currency"], ["reference", "Reference", "text"]]
+
+
+def payment_check(label: str, due: float, payments: list, payee: str, fix: str, period_label: str) -> tuple:
+    """(paid or None, balance or "Not recorded", result text, warnings) for an amount due and the payments recorded."""
+    if not payments:
+        warnings = [] if not due else [warning(
+            "WARNING", "PAYMENT_NOT_RECORDED",
+            f"No payment to {payee} is recorded for {period_label}. Record it under {fix} once it is paid.")]
+        return None, NOT_RECORDED, "No payment recorded" if due else "Nothing due", warnings
+    paid = money(sum(float((p.data or {}).get("amount") or 0) for p in payments))
+    balance = money(due - paid)
+    if abs(balance) < 0.01:
+        return paid, 0.0, "Paid in full", []
+    if balance > 0:
+        return paid, balance, "Underpaid", [warning(
+            "WARNING", "PAYMENT_SHORT",
+            f"{label}: {payee} was paid {paid:,.2f}, {balance:,.2f} less than the {due:,.2f} due for {period_label}.")]
+    return paid, balance, "Overpaid", [warning(
+        "WARNING", "PAYMENT_OVER",
+        f"{label}: {payee} was paid {paid:,.2f}, {-balance:,.2f} more than the {due:,.2f} due for {period_label}.")]
+
+
+def employee_details(employer_name, ids: list) -> list:
+    """formDetails: the employer and its numbers (label, value) - None shows as "Not recorded"."""
+    details = [{"key": "employer", "label": "Employer", "value": employer_name or NOT_RECORDED}]
+    for key, label, value in ids:
+        details.append({"key": key, "label": label, "value": value or NOT_RECORDED})
+    return details
+
+
+# ── Dominican Republic (Caribbean reports P2) ──────────────────────────────────────────────────────────────────────
+DO_RECORDS_FIX = "Payroll -> Reports -> Dominican Republic -> Statutory records"
+
+
+def do_missing_employer_ids(rnc, tss_number=None, need_tss=False) -> list:
+    out = []
+    if not rnc:
+        out.append(warning("WARNING", "RNC_MISSING",
+                           f"Your RNC isn't set. DGII needs it on every return. Add it under {EMPLOYER_FIX} -> RNC."))
+    if need_tss and not tss_number:
+        out.append(warning("INFO", "TSS_EMPLOYER_MISSING",
+                           f"Your TSS employer registration number isn't set; the RNC is used. Add it under "
+                           f"{EMPLOYER_FIX} -> TSS employer registration number."))
+    return out
+
+
+def do_ir4_sections(rows: list, months_in_year: int = 12) -> dict:
+    """IR-4 (specimen: employee withholding detail): per employee the cedula, gross, TSS deducted, taxable salary,
+    annualised taxable salary and ISR withheld, with totals. Taxable = gross - employee SFS - employee AFP (the payroll
+    engine's own ISR base)."""
+    out_rows, warnings = [], []
+    for r in rows:
+        tss = money(r["sfsEmployee"] + r["pensionEmployee"])
+        taxable = money(r["grossPay"] - tss)
+        out_rows.append({"employeeId": r["employeeId"], "employee": r["employeeName"],
+                         "cedula": mask_id(r.get("cedula")), "gross": money(r["grossPay"]), "tss": tss,
+                         "taxable": taxable, "annualTaxable": money(taxable * months_in_year),
+                         "isr": money(r["isrWithheld"])})
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in ("gross", "tss", "taxable", "annualTaxable", "isr")}
+    if out_rows:
+        out_rows.append({"employee": "Total", "cedula": "", **totals, "total": True})
+    no_id = [r for r in rows if not r.get("cedula")]
+    if no_id:
+        warnings.append(warning("WARNING", "CEDULA_MISSING",
+                                f"No cedula is recorded for {names(no_id)}. DGII matches IR-4 lines by cedula. Add it "
+                                f"under {EMPLOYEE_FIX}."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_DO_PAY", "No finalized Dominican Republic pay in this month: IR-4 is nil."))
+    sections = [{
+        "key": "ir4", "title": "IR-4 employee withholding detail", "kind": "table",
+        "columns": [["employee", "Employee", "text"], ["cedula", "Cedula", "text"], ["gross", "Gross salary", "currency"],
+                    ["tss", "TSS deducted (SFS + AFP)", "currency"], ["taxable", "Taxable salary", "currency"],
+                    ["annualTaxable", "Annualised taxable", "currency"], ["isr", "ISR withheld", "currency"]],
+        "rows": out_rows,
+        "note": "From finalized Dominican Republic payslips paid in the month. The IR-3 return declares the ISR total.",
+    }]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+def do_ir3_sections(totals: dict, ir4_totals, payments: list, period_label: str) -> dict:
+    """IR-3 (specimen: monthly withholding return): the month's salaries and ISR withheld, checked against the IR-4
+    generated for the same month and the DGII payment recorded."""
+    warnings = []
+    isr = money(totals["isr"])
+    if ir4_totals is None:
+        ir4_isr, ir4_result = NOT_RECORDED, "No IR-4 generated"
+        if totals["employees"]:
+            warnings.append(warning("WARNING", "IR4_NOT_GENERATED",
+                                    f"No IR-4 has been generated for {period_label}. IR-3 must equal the IR-4 detail; "
+                                    "generate it under Payroll -> Reports -> Dominican Republic -> IR-4."))
+    else:
+        ir4_isr = money(ir4_totals.get("total_isr_withheld"))
+        if abs(ir4_isr - isr) < 0.01:
+            ir4_result = "Matches"
+        else:
+            ir4_result = "Differs - generate IR-4 again"
+            warnings.append(warning("WARNING", "IR4_DIFFERS",
+                                    f"The IR-4 for {period_label} shows ISR {ir4_isr:,.2f}, but finalized payroll now "
+                                    f"shows {isr:,.2f} (the payroll changed after IR-4 was generated). Generate IR-4 again."))
+    paid, balance, paid_result, pay_warnings = payment_check("IR-3", isr, payments, "DGII", DO_RECORDS_FIX, period_label)
+    warnings += pay_warnings
+    summary = [
+        {"key": "employees", "label": "Employees paid", "value": totals["employees"]},
+        {"key": "gross", "label": "Salaries paid", "value": money(totals["gross"]), "type": "currency"},
+        {"key": "tss", "label": "TSS deducted (SFS + AFP, employee)", "value": money(totals["tss"]), "type": "currency"},
+        {"key": "taxable", "label": "Taxable salaries", "value": money(totals["taxable"]), "type": "currency"},
+        {"key": "isr", "label": "ISR withheld from salaries", "value": isr, "type": "currency"},
+        {"key": "paid", "label": "Paid to DGII (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance (ISR - paid)", "value": balance, "type": "currency"},
+    ]
+    checks = [
+        {"check": "IR-3 ISR equals the IR-4 total", "ir3": isr, "other": ir4_isr, "result": ir4_result},
+        {"check": "ISR withheld paid to DGII", "ir3": isr, "other": paid if paid is not None else NOT_RECORDED,
+         "result": paid_result},
+    ]
+    sections = [
+        {"key": "summary", "title": "IR-3 withholding return", "kind": "list", "rows": summary,
+         "note": "From finalized Dominican Republic payslips paid in the month."},
+        {"key": "checks", "title": "Reconciliation", "kind": "table",
+         "columns": [["check", "Check", "text"], ["ir3", "IR-3", "currency"], ["other", "Compared with", "currency"],
+                     ["result", "Result", "text"]], "rows": checks},
+        {"key": "payments", "title": "DGII payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {DO_RECORDS_FIX} -> DGII payment (IR-3)."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "paid": paid}
+
+
+def do_ir13_sections(rows: list, annual_tax, year_closed: bool, year: int) -> dict:
+    """IR-13 (specimen: annual declaration): per employee for the calendar year, remuneration, TSS, taxable salary,
+    ISR withheld over the year and the ISR the annual scale gives on the year's taxable salary, with the difference.
+
+    rows: per employee {employeeId, employeeName, cedula, grossPay, sfsEmployee, pensionEmployee, isrWithheld, months}.
+    annual_tax: taxable -> ISR on the annual scale, or None when the scale isn't configured."""
+    warnings, out_rows, differs = [], [], []
+    for r in rows:
+        tss = money(r["sfsEmployee"] + r["pensionEmployee"])
+        taxable = money(r["grossPay"] - tss)
+        withheld = money(r["isrWithheld"])
+        scale = money(annual_tax(taxable)) if annual_tax is not None else None
+        diff = money(withheld - scale) if scale is not None else None
+        if diff is not None and abs(diff) >= 1:
+            differs.append(r)
+        out_rows.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "cedula": mask_id(r.get("cedula")),
+                         "months": r.get("months"), "gross": money(r["grossPay"]), "tss": tss, "taxable": taxable,
+                         "isr": withheld, "scaleIsr": scale if scale is not None else NOT_RECORDED,
+                         "difference": diff if diff is not None else NOT_RECORDED})
+    keys = ("gross", "tss", "taxable", "isr")
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in keys}
+    if out_rows:
+        scale_total = (money(sum(r["scaleIsr"] for r in out_rows)) if annual_tax is not None else NOT_RECORDED)
+        out_rows.append({"employee": "Total", "cedula": "", "months": "", **totals, "scaleIsr": scale_total,
+                         "difference": money(totals["isr"] - scale_total) if annual_tax is not None else NOT_RECORDED,
+                         "total": True})
+    if not year_closed:
+        warnings.append(warning("INFO", "YEAR_NOT_CLOSED",
+                                f"{year} is not closed: December {year} has no finalized Dominican Republic payroll yet, "
+                                "so these are the figures so far. Generate IR-13 again after December is finalized."))
+    if annual_tax is None:
+        warnings.append(warning("WARNING", "ANNUAL_SCALE_NOT_CONFIGURED",
+                                "The ISR annual scale isn't configured for the Dominican Republic, so the year-end ISR "
+                                "can't be compared. The ISR withheld is still shown."))
+    if differs:
+        warnings.append(warning("INFO", "ISR_YEAR_DIFFERENCE",
+                                f"ISR withheld over the year differs from the annual scale for {names(differs)} (pay "
+                                "changed during the year, or the employee joined or left mid-year). Review before "
+                                "filing; payroll is not changed."))
+    no_id = [r for r in rows if not r.get("cedula")]
+    if no_id:
+        warnings.append(warning("WARNING", "CEDULA_MISSING",
+                                f"No cedula is recorded for {names(no_id)}. Add it under {EMPLOYEE_FIX}."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_DO_PAY", f"No finalized Dominican Republic pay in {year}."))
+    sections = [{
+        "key": "ir13", "title": f"IR-13 annual declaration {year}", "kind": "table",
+        "columns": [["employee", "Employee", "text"], ["cedula", "Cedula", "text"], ["months", "Months paid", "text"],
+                    ["gross", "Remuneration", "currency"], ["tss", "TSS (employee)", "currency"],
+                    ["taxable", "Taxable salary", "currency"], ["isr", "ISR withheld", "currency"],
+                    ["scaleIsr", "ISR per annual scale", "currency"], ["difference", "Difference", "currency"]],
+        "rows": out_rows,
+        "note": "From every finalized Dominican Republic payslip paid in the calendar year.",
+    }]
+    return {"formSections": sections, "warnings": warnings, "totals": {**totals, "employees": len(rows)}}
+
+
+def do_ir17_sections(items: list, period_label: str) -> dict:
+    """IR-17 (specimen: other withholdings / supplementary pay): the month's items typed in as IR-17 records, each with
+    its value, rate and tax. No item means IR-17 isn't required this month."""
+    rows, warnings = [], []
+    for rec in items:
+        d = rec.data or {}
+        rows.append({"employeeId": rec.employee_id, "employee": rec.employee_name, "item": d.get("description"),
+                     "value": money(d.get("value")), "rate": f"{float(d.get('ratePct') or 0):g}%",
+                     "tax": money(d.get("tax"))})
+    rows.sort(key=lambda r: (r["employee"] or "", r["item"] or ""))
+    totals = {"value": money(sum(r["value"] for r in rows)), "tax": money(sum(r["tax"] for r in rows))}
+    if rows:
+        rows.append({"employee": "Total", "item": "", "rate": "", **totals, "total": True})
+    else:
+        warnings.append(warning("INFO", "IR17_NOT_REQUIRED",
+                                f"No IR-17 item is recorded for {period_label}: IR-17 is not required this month. "
+                                f"Payments outside salary (for example a company vehicle) are recorded under "
+                                f"{DO_RECORDS_FIX} -> IR-17 supplementary payment."))
+    sections = [{
+        "key": "ir17", "title": "IR-17 other withholdings", "kind": "table",
+        "columns": [["employee", "Beneficiary", "text"], ["item", "Payment or benefit", "text"],
+                    ["value", "Value", "currency"], ["rate", "Rate", "text"], ["tax", "Tax withheld", "currency"]],
+        "rows": rows, "note": f"Typed in under {DO_RECORDS_FIX}. Payroll does not calculate these.",
+    }]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "itemCount": len(items)}
+
+
+def do_tss_suir_sections(rows: list, ceilings: dict, novelties: list) -> dict:
+    """TSS SUIR payroll (specimen): per employee the NSS (the cedula when no NSS is recorded), salary, and the SFS, AFP
+    and SRL bases each capped at its own ceiling, with the contributions; plus the month's novelties (hires and exits).
+
+    ceilings: {"sfs", "afp", "srl"} monthly ceilings the payroll engine used."""
+    out_rows, warnings = [], []
+    for r in rows:
+        salary = money(r["contributionPay"])
+        nss = r.get("nss") or r.get("cedula")
+        out_rows.append({
+            "employeeId": r["employeeId"], "employee": r["employeeName"], "nss": mask_id(nss),
+            "salary": salary, "sfsBase": money(min(salary, ceilings["sfs"])),
+            "afpBase": money(min(salary, ceilings["afp"])), "srlBase": money(min(salary, ceilings["srl"])),
+            "sfs": money(r["sfsEmployee"] + r["sfsEmployer"]), "afp": money(r["pensionEmployee"] + r["pensionEmployer"]),
+            "srl": money(r["srlEmployer"]),
+        })
+    keys = ("salary", "sfsBase", "afpBase", "srlBase", "sfs", "afp", "srl")
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in keys}
+    if out_rows:
+        out_rows.append({"employee": "Total", "nss": "", **totals, "total": True})
+    no_nss = [r for r in rows if not (r.get("nss") or r.get("cedula"))]
+    if no_nss:
+        warnings.append(warning("WARNING", "NSS_MISSING",
+                                f"No NSS or cedula is recorded for {names(no_nss)}. TSS identifies workers by NSS. Add "
+                                f"it under {EMPLOYEE_FIX}."))
+    capped = [r for r in out_rows[:-1] if r["salary"] > min(ceilings.values())] if out_rows else []
+    if not rows:
+        warnings.append(warning("INFO", "NO_DO_PAY", "No finalized Dominican Republic pay in this month: TSS SUIR is nil."))
+    sections = [
+        {"key": "suir", "title": "TSS SUIR payroll", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["nss", "NSS", "text"], ["salary", "Salary", "currency"],
+                     ["sfsBase", "SFS base", "currency"], ["afpBase", "AFP base", "currency"],
+                     ["srlBase", "SRL base", "currency"], ["sfs", "SFS (employee + employer)", "currency"],
+                     ["afp", "AFP (employee + employer)", "currency"], ["srl", "SRL (employer)", "currency"]],
+         "rows": out_rows,
+         "note": (f"Each base is the salary up to its monthly ceiling: SFS {ceilings['sfs']:,.2f}, AFP "
+                  f"{ceilings['afp']:,.2f}, SRL {ceilings['srl']:,.2f}."
+                  + (f" {len(capped)} employee(s) earn above at least one ceiling." if capped else ""))},
+        {"key": "novelties", "title": "Novelties (hires and exits)", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["event", "Novelty", "text"], ["eventDate", "Date", "date"],
+                     ["reportBy", "Report to TSS by", "date"]],
+         "rows": [{"employeeId": n["employeeId"], "employee": n["employeeName"],
+                   "event": "Hire" if n["event"] == "HIRE" else "Exit", "eventDate": n["eventDate"],
+                   "reportBy": n["reportBy"]} for n in novelties],
+         "note": "From each employee's joining and leaving date. Other novelties (salary changes, leave) are entered "
+                 "in SUIR directly."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+def do_tss_payment_sections(due: dict, payments: list, tss_totals, period_label: str) -> dict:
+    """TSS notification and payment (specimen): the month's TSS by fund, employee and employer share, the total due,
+    and the payment recorded; checked against the TSS SUIR generated for the month."""
+    funds = [
+        {"fund": "AFP (pension)", "employee": due["pensionEmployee"], "employer": due["pensionEmployer"]},
+        {"fund": "SFS (health)", "employee": due["sfsEmployee"], "employer": due["sfsEmployer"]},
+        {"fund": "SRL (occupational risk)", "employee": 0.0, "employer": due["srlEmployer"]},
+        {"fund": "INFOTEP", "employee": 0.0, "employer": due["infotepEmployer"]},
+    ]
+    for f in funds:
+        f["total"] = money(f["employee"] + f["employer"])
+    funds.append({"fund": "Total", "employee": money(sum(f["employee"] for f in funds)),
+                  "employer": money(sum(f["employer"] for f in funds)), "total": money(due["total"])})
+    paid, balance, result, warnings = payment_check("TSS", money(due["total"]), payments, "TSS", DO_RECORDS_FIX,
+                                                    period_label)
+    if tss_totals is None and due["total"]:
+        warnings.append(warning("INFO", "TSS_SUIR_NOT_GENERATED",
+                                f"No TSS SUIR payroll has been generated for {period_label} yet."))
+    elif tss_totals is not None:
+        suir = money(sum(money(tss_totals.get(k)) for k in (
+            "total_sfs_employee", "total_sfs_employer", "total_pension_employee", "total_pension_employer",
+            "total_srl_employer")))
+        own = money(due["total"] - due["infotepEmployer"])
+        if abs(suir - own) >= 0.01:
+            warnings.append(warning("WARNING", "TSS_SUIR_DIFFERS",
+                                    f"The TSS SUIR for {period_label} totals {suir:,.2f} but finalized payroll now shows "
+                                    f"{own:,.2f} (before INFOTEP). Generate TSS SUIR again."))
+    summary = [
+        {"key": "due", "label": "Total due to TSS", "value": money(due["total"]), "type": "currency"},
+        {"key": "paid", "label": "Paid (recorded)", "value": paid if paid is not None else NOT_RECORDED, "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "funds", "title": "TSS notification by fund", "kind": "table",
+         "columns": [["fund", "Fund", "text"], ["employee", "Employee share", "currency"],
+                     ["employer", "Employer share", "currency"], ["total", "Total", "currency"]], "rows": funds},
+        {"key": "payment", "title": "Payment", "kind": "list", "rows": summary},
+        {"key": "payments", "title": "TSS payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {DO_RECORDS_FIX} -> TSS payment."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "paid": paid}
+
+
+def year_closed(last_pay_date, year: int, today=None) -> bool:
+    """A calendar year counts as closed once December has finalized pay or the year is over."""
+    today = today or date.today()
+    return bool(last_pay_date and last_pay_date.month == 12 and last_pay_date.year == year) or today > date(year, 12, 31)

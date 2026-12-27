@@ -2030,6 +2030,22 @@ export const generateDoTssNovelties = async (payload) => {
   });
 };
 
+// Caribbean reports P2 (2026-12-27): IR-17 per month, IR-13 annual declaration per calendar year.
+export const generateDoIr17 = async (payload) => {
+  return await api.post("/api/payroll/do/reports/ir17", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoIr13Annual = async (payload) => {
+  return await api.post("/api/payroll/do/reports/ir13-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
 export const generateDoInfotep = async (payload) => {
   return await api.post("/api/payroll/do/reports/infotep", {
     report_template_id: payload.reportTemplateId,

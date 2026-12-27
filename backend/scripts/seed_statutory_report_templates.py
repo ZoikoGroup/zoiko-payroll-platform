@@ -427,6 +427,14 @@ def _do_templates():
              components=[employer, ("totals", "INFOTEP (Employer 1%)", placeholders(
                  ("total_employee_count", "Employee Count", "number"), ("total_gross_pay", "Total Gross Pay", "currency"),
                  ("total_infotep_employer", "Total INFOTEP (Employer)", "currency")))]),
+        # Caribbean reports P2 (2026-12-27): supplementary payments and benefits typed in as IR-17 items.
+        dict(template_key="DO-IR17", name="DGII IR-17 — Other Withholdings", report_type="DO_IR17",
+             document_scope="AGGREGATE", regulatory_authority="DGII",
+             description="Monthly, when there is something to declare (due the 10th of the next month): payments and "
+                         "benefits outside salary recorded as IR-17 items, with their value, rate and tax.",
+             components=[employer, ("totals", "IR-17 Totals", placeholders(
+                 ("total_items", "Items", "number"), ("total_value", "Total Value", "currency"),
+                 ("total_tax", "Total Tax Withheld", "currency")))]),
         dict(template_key="DO-PAYSLIP", name="Employee Payslip", report_type="DO_PAYSLIP", document_scope="PER_EMPLOYEE",
              regulatory_authority="Ministerio de Trabajo",
              description="Every pay run: pay period, gross pay, ISR, SFS and pension deducted, net pay and the employer's "

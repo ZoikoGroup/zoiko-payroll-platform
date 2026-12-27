@@ -20,6 +20,8 @@ import {
   generateDoTssPayment,
   generateDoTssNovelties,
   generateDoInfotep,
+  generateDoIr17,
+  generateDoIr13Annual,
   generateTtMonthlyReturn,
   generateTtNibttData,
   generateTtNisRemittance,
@@ -112,8 +114,8 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   au_fy                     Australia STP Update Event and STP Finalisation per financial year
 //   au_employee_year / au_employee  Australia income statement per employee and financial year / TFN declaration
 //   bs_month                  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence)
-//   do_month                  one employer-wide document per calendar month (Dominican Republic IR-3, IR-4, TSS/SUIR,
-//                             TSS payment, TSS novelties, INFOTEP)
+//   do_month / do_year        one employer-wide document per calendar month (Dominican Republic IR-3, IR-4, IR-17,
+//                             TSS SUIR, TSS payment, TSS novelties, INFOTEP) / per year (IR-13 annual declaration)
 //   uk_employee               one UK P45 / P60 per employee (P60: tax-year end; P45: the employee's leaving date)
 //   uk_eps / uk_tax_month     one UK EPS / PAYE-NIC payment statement per tax month (6th - 5th)
 //   uk_tax_year               one UK statutory pay record, P32 or P11D / P11D(b) per tax year
@@ -421,6 +423,8 @@ const PERIOD_GENERATORS = {
   DO_TSS_PAYMENT: ["month", generateDoTssPayment],
   DO_TSS_NOVELTIES: ["month", generateDoTssNovelties],
   DO_INFOTEP: ["month", generateDoInfotep],
+  DO_IR17: ["month", generateDoIr17],
+  IR13: ["year", generateDoIr13Annual],
   TT_MONTHLY_RETURN: ["month", generateTtMonthlyReturn],
   TT_NIBTT_DATA: ["month", generateTtNibttData],
   TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
@@ -718,7 +722,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

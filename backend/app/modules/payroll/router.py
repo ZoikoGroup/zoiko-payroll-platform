@@ -6765,6 +6765,37 @@ def generate_do_ir13(
     )
 
 
+@payroll_router.post(
+    "/do/reports/ir17", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic DGII IR-17 other withholdings return for a month, from the IR-17 items recorded",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_ir17(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_ir17(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/do/reports/ir13-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Dominican Republic DGII IR-13 annual declaration for a calendar year, one row per employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_ir13_annual(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_ir13_annual(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
 # ── The Bahamas: C10 monthly NIB contribution statement (non-
 # hospitality) generation (Caribbean forms gap-closure, country #6,
 # 2026-09-23).

@@ -12410,6 +12410,7 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "DO_TSS_NOVELTIES": [("employer_info", "Employer Information"), ("totals", "Hires and Exits")],
     "DO_TSS_PAYMENT": [("employer_info", "Employer Information"), ("totals", "TSS Due for the Month")],
     "DO_INFOTEP": [("employer_info", "Employer Information"), ("totals", "INFOTEP (Employer 1%)")],
+    "DO_IR17": [("employer_info", "Employer Information"), ("totals", "IR-17 Totals")],
     "DO_PAYSLIP": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
         ("earnings", "Earnings"), ("deductions", "ISR, SFS and Pension (Employee)"),
@@ -13970,7 +13971,8 @@ PR_WITHHOLDING_CERTIFICATE_REPORT_TYPES = ("PR_499R4", "PR_499R4_1")
 
 
 SA_MONTH_REPORT_TYPES = ("SA_WPS_WAGE_FILE", "SA_GOSI_REGISTER", "SA_GOSI_JOINER_LEAVER", "SA_GOSI_WAGE_AMENDMENT")
-DO_MONTH_REPORT_TYPES = ("DO_IR3", "DO_IR4", "DO_TSS_SUIR", "DO_TSS_PAYMENT", "DO_TSS_NOVELTIES", "DO_INFOTEP")
+DO_MONTH_REPORT_TYPES = ("DO_IR3", "DO_IR4", "DO_TSS_SUIR", "DO_TSS_PAYMENT", "DO_TSS_NOVELTIES", "DO_INFOTEP",
+                         "DO_IR17")
 
 _CATALOG_GENERATORS = {
     ("IN", "FORM_138"): "in_form_138",
@@ -13988,6 +13990,8 @@ _CATALOG_GENERATORS = {
     ("BS", "BS_NIB_PAYMENT_EVIDENCE"): "bs_month",
     # Dominican Republic monthly forms (Bugs 15/16, 2026-12-16): one employer-wide document per calendar month.
     **{("DO", t): "do_month" for t in DO_MONTH_REPORT_TYPES},
+    # Caribbean reports P2 (2026-12-27): IR-13 is one employer-wide annual declaration with a row per employee.
+    ("DO", "IR13"): "do_year",
     # Trinidad and Tobago (Bugs 17/18, 2026-12-16): monthly return, NIBTT data and NIS remittance per month; the PAYE
     # annual return / TD4 summary per year.
     **{("TT", t): "tt_month" for t in ("TT_MONTHLY_RETURN", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE")},
@@ -25970,7 +25974,9 @@ def _do_employee_rows(db: Session, items: list) -> list:
             "employeeId": employee_id,
             "employeeName": employee.name if employee else emp_items[0].employee_name,
             "employeeCode": employee.employee_code if employee else None,
-            "cedula": cf.get("cedula"),
+            "cedula": cf.get("cedula"), "nss": cf.get("nss"),
+            "months": len({(i.payroll_run.pay_date.year, i.payroll_run.pay_date.month) for i in emp_items
+                           if getattr(i, "payroll_run", None) is not None and i.payroll_run.pay_date}),
             "grossPay": float(gross),
             "contributionPay": float(sum((_contribution_pay(i) for i in emp_items), Decimal("0"))),
             "isrWithheld": float(isr),
@@ -25986,94 +25992,60 @@ def generate_do_ir3(
     db: Session, organization_id: int, report_template_id: int, year: int, month: int,
     actor_id: Optional[int] = None,
 ) -> GeneratedReport:
-    """DGII IR-3 monthly withholding declaration. Per-employee rows for
-    the calendar month plus an employer-totals row, summed from real
-    FINALIZED DO PayslipItems (never Draft/Review)."""
-    template = get_report_template(db, report_template_id)
-    if template.report_type != "DO_IR3":
-        raise BadRequestException(f"generate_do_ir3 is only for DO_IR3 templates, not {template.report_type!r}.")
-    if template.status != "Active":
-        raise BadRequestException(template_not_active_message(template))
+    """DGII IR-3 monthly withholding return (Caribbean reports P2, 2026-12-27): the month's salaries and ISR withheld
+    from finalized Dominican Republic payslips, checked against the IR-4 generated for the same month and the DGII
+    payment recorded under Statutory records. Never blocks payroll."""
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    template = _do_month_template(db, report_template_id, "DO_IR3", "generate_do_ir3")
     period_start, period_end = _gy_month_date_range(year, month)
-    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-
-    items = _do_month_finalized_items(db, organization_id, period_start, period_end)
-    employee_rows = _do_employee_rows(db, items)
-
-    z = Decimal("0")
+    rows = _do_employee_rows(db, _do_month_finalized_items(db, organization_id, period_start, period_end))
+    ir4 = cr.do_ir4_sections(rows)
+    period_key, label = f"{year}-{month:02d}", _do_month_label(year, month)
+    ir4_report = _latest_period_report(db, organization_id, "DO_IR4", period_key)
+    payments = statutory_records.active_records(db, organization_id, "DO_DGII_PAYMENT", period_key)
+    totals = {**ir4["totals"], "employees": len(rows)}
+    built = cr.do_ir3_sections(totals, (ir4_report.rendered_data or {}).get("employerTotals") if ir4_report else None,
+                               payments, label)
+    ids = _do_employer_ids(db, organization_id)
     box_values = {
-        "employer_name": company.name if company else None,
-        "employer_rnc": company.tax_no if company else None,
-        "total_employee_count": len(employee_rows),
-        "total_gross_pay": float(sum((_income_tax_pay(i) for i in items), z)),
-        "total_isr_withheld": float(sum((i.tds or z for i in items), z)),
+        **_do_employer_boxes(db, organization_id),
+        "total_employee_count": len(rows), "total_gross_pay": ir4["totals"]["gross"],
+        "total_tss_employee": ir4["totals"]["tss"], "total_taxable_base": ir4["totals"]["taxable"],
+        "total_isr_withheld": ir4["totals"]["isr"], "paid_to_dgii": built["paid"],
     }
-    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
-
-    rendered_data = {
-        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
-        "employer": values,
-        "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
-        "employeeRows": employee_rows,
-        "employerTotals": box_values,
-        "knownGaps": [
-            "Employee address and DGII IR-3's own real field ordering/layout were not re-acquired for "
-            "this pass — only real, engine-computed figures (gross pay, ISR withheld) are populated.",
-        ],
-    }
-
-    scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
-    existing = (
-        db.query(GeneratedReport)
-        .filter(
-            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
-            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
-        )
-        .first()
-    )
-    if existing:
-        existing.status = "Superseded"
-        db.add(existing)
-
-    row = GeneratedReport(
-        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
-        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
-        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=str(year), reporting_period=f"{year}-{month:02d}",
-        status="Generated", generated_by_id=actor_id,
-        rendered_data=rendered_data, reconciliation=None,
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    row.document_scope = template.document_scope
-    return row
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "employeeRows": rows,
+        "dueDate": do_ir3_due_date(year, month).isoformat(),
+        "formDetails": cr.employee_details(box_values["employer_name"], [("rnc", "RNC", ids["rnc"])])
+                       + [{"key": "period", "label": "Period", "value": label}],
+        "formSections": built["formSections"],
+        "validation": cr.do_missing_employer_ids(ids["rnc"]) + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
 
 
 def generate_do_tss_suir(
     db: Session, organization_id: int, report_template_id: int, year: int, month: int,
     actor_id: Optional[int] = None,
 ) -> GeneratedReport:
-    """Dominican Republic's TSS/SUIR contribution submission — monthly,
-    per-employee SFS/Pensión/SRL/INFOTEP contribution data plus an
-    employer-totals row (see this section's own module-level note on
-    the "novelty" reporting gap)."""
-    template = get_report_template(db, report_template_id)
-    if template.report_type != "DO_TSS_SUIR":
-        raise BadRequestException(f"generate_do_tss_suir is only for DO_TSS_SUIR templates, not {template.report_type!r}.")
-    if template.status != "Active":
-        raise BadRequestException(template_not_active_message(template))
-    period_start, period_end = _gy_month_date_range(year, month)
-    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    """TSS SUIR payroll (Caribbean reports P2, 2026-12-27): per employee the NSS, salary and the SFS / AFP / SRL bases,
+    each capped at the ceiling the payroll engine used, with the contributions; the month's hires and exits (TSS
+    novelties) are listed with it."""
+    from app.modules.payroll import caribbean_reports as cr
 
+    template = _do_month_template(db, report_template_id, "DO_TSS_SUIR", "generate_do_tss_suir")
+    period_start, period_end = _gy_month_date_range(year, month)
     items = _do_month_finalized_items(db, organization_id, period_start, period_end)
-    employee_rows = _do_employee_rows(db, items)
+    rows = _do_employee_rows(db, items)
+    built = cr.do_tss_suir_sections(rows, _do_ceilings(db, organization_id, period_end),
+                                    _do_month_novelties(db, organization_id, period_start, period_end))
 
     z = Decimal("0")
     box_values = {
-        "employer_name": company.name if company else None,
-        "employer_rnc": company.tax_no if company else None,
-        "total_employee_count": len(employee_rows),
+        **_do_employer_boxes(db, organization_id),
+        "total_employee_count": len(rows),
         "total_gross_pay": float(sum((_contribution_pay(i) for i in items), z)),
         "total_sfs_employee": float(sum((i.social_security or z for i in items), z)),
         "total_sfs_employer": float(sum((i.employer_social_security or z for i in items), z)),
@@ -26082,49 +26054,18 @@ def generate_do_tss_suir(
         "total_srl_employer": float(sum((i.employer_payroll_tax or z for i in items), z)),
         "total_infotep_employer": float(sum((i.employer_ni or z for i in items), z)),
     }
-    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
-
-    rendered_data = {
-        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
-        "employer": values,
-        "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
-        "employeeRows": employee_rows,
-        "employerTotals": box_values,
-        "knownGaps": [
-            "TSS/SUIR's real \"novelty\" (novedad) reporting — new hires, terminations, and mid-month "
-            "changes reported alongside that month's contributions — is NOT modeled; this report only "
-            "carries contribution data, never movement/novelty records.",
-            "SRL's risk-type add-on (I-IV) resolves from a single org-level EmployerTaxProfile rate, not "
-            "a per-employee risk classification.",
-        ],
-    }
-
-    scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
-    existing = (
-        db.query(GeneratedReport)
-        .filter(
-            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
-            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
-        )
-        .first()
-    )
-    if existing:
-        existing.status = "Superseded"
-        db.add(existing)
-
-    row = GeneratedReport(
-        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
-        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
-        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=str(year), reporting_period=f"{year}-{month:02d}",
-        status="Generated", generated_by_id=actor_id,
-        rendered_data=rendered_data, reconciliation=None,
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    row.document_scope = template.document_scope
-    return row
+    ids = _do_employer_ids(db, organization_id)
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "employeeRows": rows,
+        "dueDate": do_tss_payment_due_date(year, month).isoformat(),
+        "formDetails": cr.employee_details(box_values["employer_name"], [
+            ("rnc", "RNC", ids["rnc"]), ("tss_employer", "TSS employer number", ids["tss"] or ids["rnc"])])
+                       + [{"key": "period", "label": "Period", "value": _do_month_label(year, month)}],
+        "formSections": built["formSections"],
+        "validation": cr.do_missing_employer_ids(ids["rnc"], ids["tss"], need_tss=True) + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
 
 
 # ── Dominican Republic: DGII IR-4, TSS novelties, TSS payment, INFOTEP (monthly) ─────────────────────────────
@@ -26232,14 +26173,17 @@ def _do_employer_boxes(db: Session, organization_id: int) -> dict:
 
 def generate_do_ir4(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
                     actor_id: Optional[int] = None) -> GeneratedReport:
-    """DGII IR-4: the month's per-employee salary withholding detail that IR-3 declares. Taxable base = gross - employee
-    SFS - employee pension (the engine's own ISR base); every figure is summed from finalized DO payslips, so the totals
-    are IR-3's for the same month."""
+    """DGII IR-4: the month's per-employee salary withholding detail that IR-3 declares (Caribbean reports P2,
+    2026-12-27): cedula, gross, TSS deducted, taxable salary (gross - employee SFS - employee AFP, the engine's own ISR
+    base), annualised taxable salary and ISR, from finalized DO payslips, so the totals are IR-3's for the month."""
+    from app.modules.payroll import caribbean_reports as cr
+
     template = _do_month_template(db, report_template_id, "DO_IR4", "generate_do_ir4")
     period_start, period_end = _gy_month_date_range(year, month)
     rows = _do_employee_rows(db, _do_month_finalized_items(db, organization_id, period_start, period_end))
     for r in rows:
         r["taxableBase"] = round(r["grossPay"] - r["sfsEmployee"] - r["pensionEmployee"], 2)
+    built = cr.do_ir4_sections(rows)
     total = lambda key: round(sum(r[key] for r in rows), 2)
     box_values = {
         **_do_employer_boxes(db, organization_id),
@@ -26247,24 +26191,24 @@ def generate_do_ir4(db: Session, organization_id: int, report_template_id: int, 
         "total_pension_employee": total("pensionEmployee"), "total_taxable_base": total("taxableBase"),
         "total_isr_withheld": total("isrWithheld"),
     }
+    ids = _do_employer_ids(db, organization_id)
     rendered = _do_month_base(db, template, year, month, box_values)
     rendered.update({
         "employeeRows": rows,
         "dueDate": do_ir3_due_date(year, month).isoformat(),
-        "knownGaps": ["DGII's own IR-4 file layout is not specified in the configuration document; this is the "
-                      "withholding detail (per employee) that the month's IR-3 totals."],
+        "formDetails": cr.employee_details(box_values["employer_name"], [("rnc", "RNC", ids["rnc"])])
+                       + [{"key": "period", "label": "Period", "value": _do_month_label(year, month)}],
+        "formSections": built["formSections"],
+        "validation": cr.do_missing_employer_ids(ids["rnc"]) + built["warnings"],
     })
     return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
 
 
-def generate_do_tss_novelties(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
-                              actor_id: Optional[int] = None) -> GeneratedReport:
-    """TSS novelties (novedades, DO-024): Dominican Republic employees who joined or left in the month, each with the day
-    it must be reported to TSS (the next business day after the event)."""
+def _do_month_novelties(db: Session, organization_id: int, period_start: date, period_end: date) -> list:
+    """Dominican Republic employees who joined or left in the period, each with the day TSS must be told (the next
+    business day after the event)."""
     from app.core.authz.scopes import organization_scoped
 
-    template = _do_month_template(db, report_template_id, "DO_TSS_NOVELTIES", "generate_do_tss_novelties")
-    period_start, period_end = _gy_month_date_range(year, month)
     employees = organization_scoped(db, PayrollEmployee, organization_id).filter(
         PayrollEmployee.country_code == "DO",
         or_(PayrollEmployee.date_of_joining.between(period_start, period_end),
@@ -26279,6 +26223,16 @@ def generate_do_tss_novelties(db: Session, organization_id: int, report_template
                              "cedula": cf.get("cedula"), "event": kind, "eventDate": day.isoformat(),
                              "reportBy": do_next_business_day(day + timedelta(days=1)).isoformat()})
     rows.sort(key=lambda r: (r["eventDate"], r["employeeName"] or ""))
+    return rows
+
+
+def generate_do_tss_novelties(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """TSS novelties (novedades, DO-024): Dominican Republic employees who joined or left in the month, each with the day
+    it must be reported to TSS (the next business day after the event). The TSS SUIR payroll lists the same rows."""
+    template = _do_month_template(db, report_template_id, "DO_TSS_NOVELTIES", "generate_do_tss_novelties")
+    period_start, period_end = _gy_month_date_range(year, month)
+    rows = _do_month_novelties(db, organization_id, period_start, period_end)
     box_values = {
         **_do_employer_boxes(db, organization_id),
         "total_hires": sum(1 for r in rows if r["event"] == "HIRE"),
@@ -26295,9 +26249,11 @@ def generate_do_tss_novelties(db: Session, organization_id: int, report_template
 
 def generate_do_tss_payment(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
                             actor_id: Optional[int] = None) -> GeneratedReport:
-    """TSS notification and payment (DO-031): the month's TSS amounts due (SFS / pension employee and employer, SRL,
-    INFOTEP) from the same finalized payslips as TSS/SUIR, the due date (3rd business day of the next month) and blank
-    lines for the payment date and TSS receipt reference."""
+    """TSS notification and payment (DO-031; Caribbean reports P2, 2026-12-27): the month's TSS by fund (AFP, SFS, SRL,
+    INFOTEP), employee and employer share, from the same finalized payslips as TSS SUIR, the due date (3rd business
+    day of the next month) and the TSS payment recorded under Statutory records."""
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
     template = _do_month_template(db, report_template_id, "DO_TSS_PAYMENT", "generate_do_tss_payment")
     period_start, period_end = _gy_month_date_range(year, month)
     rows = _do_employee_rows(db, _do_month_finalized_items(db, organization_id, period_start, period_end))
@@ -26306,30 +26262,138 @@ def generate_do_tss_payment(db: Session, organization_id: int, report_template_i
            "pensionEmployee": total("pensionEmployee"), "pensionEmployer": total("pensionEmployer"),
            "srlEmployer": total("srlEmployer"), "infotepEmployer": total("infotepEmployer")}
     due["total"] = round(sum(due.values()), 2)
+    period_key, label = f"{year}-{month:02d}", _do_month_label(year, month)
+    tss = _latest_period_report(db, organization_id, "DO_TSS_SUIR", period_key)
+    payments = statutory_records.active_records(db, organization_id, "DO_TSS_PAYMENT_RECORD", period_key)
+    built = cr.do_tss_payment_sections(due, payments, (tss.rendered_data or {}).get("employerTotals") if tss else None,
+                                       label)
     box_values = {
         **_do_employer_boxes(db, organization_id),
         "total_employee_count": len(rows), "total_sfs": round(due["sfsEmployee"] + due["sfsEmployer"], 2),
         "total_pension": round(due["pensionEmployee"] + due["pensionEmployer"], 2), "total_srl": due["srlEmployer"],
         "total_infotep": due["infotepEmployer"], "total_due": due["total"],
     }
-    period_key = f"{year}-{month:02d}"
-    tss = (db.query(GeneratedReport)
-           .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "DO_TSS_SUIR",
-                   GeneratedReport.reporting_period == period_key, GeneratedReport.status == "Generated")
-           .order_by(GeneratedReport.id.desc()).first())
+    latest = max(payments, key=lambda p: (p.data or {}).get("paidDate") or "") if payments else None
+    ld = (latest.data or {}) if latest else {}
+    ids = _do_employer_ids(db, organization_id)
     rendered = _do_month_base(db, template, year, month, box_values)
     rendered.update({
         "amountDue": {**due, "employeeCount": len(rows)},
         "dueDate": do_tss_payment_due_date(year, month).isoformat(),
         "tssSuir": {"reportId": tss.id, "total": (tss.rendered_data or {}).get("employerTotals")} if tss else None,
-        "payment": {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None},
-        "notes": ["Complete the payment lines when the TSS notification is paid and keep the TSS receipt with this statement.",
-                  "Zoiko does not record the TSS payment itself; the amounts due are the month's finalized Dominican "
-                  "Republic payslips (the same figures as TSS/SUIR)."]
-                 + ([] if tss else [f"No TSS/SUIR submission has been generated for {period_key} yet."]),
-        "knownGaps": ["The TSS notification (factura) format is not specified in the configuration document."],
+        "payment": {"paidOn": ld.get("paidDate"), "amountPaid": built["paid"],
+                    "receiptReference": ld.get("reference") or ld.get("notificationNumber"), "paidBy": None},
+        "formDetails": cr.employee_details(box_values["employer_name"], [
+            ("rnc", "RNC", ids["rnc"]), ("tss_employer", "TSS employer number", ids["tss"] or ids["rnc"])])
+                       + [{"key": "period", "label": "Period", "value": label}],
+        "formSections": built["formSections"],
+        "validation": cr.do_missing_employer_ids(ids["rnc"], ids["tss"], need_tss=True) + built["warnings"],
     })
     return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_do_ir17(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                     actor_id: Optional[int] = None) -> GeneratedReport:
+    """DGII IR-17 other withholdings (Caribbean reports P2, 2026-12-27): the month's supplementary payments and
+    benefits typed in as IR-17 records under Statutory records, with their value, rate and tax. Payroll does not
+    calculate them; a month with none says IR-17 isn't required."""
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    template = _do_month_template(db, report_template_id, "DO_IR17", "generate_do_ir17")
+    period_key, label = f"{year}-{month:02d}", _do_month_label(year, month)
+    items = statutory_records.active_records(db, organization_id, "DO_IR17_ITEM", period_key)
+    names = _report_employees(db, organization_id, [i.employee_id for i in items])
+    for item in items:
+        employee = names.get(item.employee_id)
+        item.employee_name = employee.name if employee else None
+    built = cr.do_ir17_sections(items, label)
+    ids = _do_employer_ids(db, organization_id)
+    box_values = {**_do_employer_boxes(db, organization_id), "total_items": built["itemCount"],
+                  "total_value": built["totals"]["value"], "total_tax": built["totals"]["tax"]}
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "dueDate": do_ir3_due_date(year, month).isoformat(),
+        "formDetails": cr.employee_details(box_values["employer_name"], [("rnc", "RNC", ids["rnc"])])
+                       + [{"key": "period", "label": "Period", "value": label}],
+        "formSections": built["formSections"],
+        "validation": cr.do_missing_employer_ids(ids["rnc"]) + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_do_ir13_annual(db: Session, organization_id: int, report_template_id: int, year: int,
+                            actor_id: Optional[int] = None) -> GeneratedReport:
+    """DGII IR-13 annual declaration (Caribbean reports P2, 2026-12-27): per employee for the calendar year,
+    remuneration, TSS, taxable salary and the ISR withheld over the year, against the ISR the annual scale gives on
+    the year's taxable salary (the payroll engine's own scale), with the difference. Before December is finalized it
+    says the year isn't closed."""
+    from app.modules.payroll import caribbean_reports as cr
+    from app.modules.payroll.engine.countries.shared import _calculate_annual_tax
+
+    template = _do_month_template(db, report_template_id, "IR13", "generate_do_ir13_annual")
+    if template.jurisdiction_country != "DO":
+        raise BadRequestException("generate_do_ir13_annual is only for the Dominican Republic IR-13 template.")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    items = _do_month_finalized_items(db, organization_id, start, end)
+    rows = _do_employee_rows(db, items)
+    slabs = _resolve_effective_rate_inputs(db, organization_id, "DO", end,
+                                           _org_uses_canonical_tax_pack(db, organization_id))[1]
+    annual_tax = (lambda taxable: float(_calculate_annual_tax(Decimal(str(taxable)), slabs))) if slabs else None
+    last_pay = max((i.payroll_run.pay_date for i in items if i.payroll_run and i.payroll_run.pay_date), default=None)
+    built = cr.do_ir13_sections(rows, annual_tax, cr.year_closed(last_pay, year), year)
+    ids = _do_employer_ids(db, organization_id)
+    totals = built["totals"]
+    box_values = {**_do_employer_boxes(db, organization_id), "total_employee_count": totals["employees"],
+                  "total_gross_pay": totals["gross"], "total_taxable_base": totals["taxable"],
+                  "total_isr_withheld": totals["isr"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "employeeRows": rows,
+        "dueDate": do_next_business_day(date(year + 1, 2, 28)).isoformat(),
+        "formDetails": cr.employee_details(box_values["employer_name"], [("rnc", "RNC", ids["rnc"])])
+                       + [{"key": "year", "label": "Year", "value": str(year)}],
+        "formSections": built["formSections"],
+        "validation": cr.do_missing_employer_ids(ids["rnc"]) + built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+def _do_month_label(year: int, month: int) -> str:
+    return f"{date(year, month, 1):%B} {year}"
+
+
+def _latest_period_report(db: Session, organization_id: int, report_type: str, period_key: str):
+    """The latest generated report of a type for a reporting period (None when none was generated)."""
+    return (db.query(GeneratedReport)
+            .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == report_type,
+                    GeneratedReport.reporting_period == period_key, GeneratedReport.status == "Generated")
+            .order_by(GeneratedReport.id.desc()).first())
+
+
+def _do_employer_ids(db: Session, organization_id: int) -> dict:
+    """The employer's RNC and TSS employer number (None when not set)."""
+    ids = employer_registration_ids(db, organization_id)
+    return {"rnc": (ids.get("rnc") or ids.get("_legacy_tax_no") or "").strip() or None,
+            "tss": (ids.get("tss_employer_number") or "").strip() or None}
+
+
+def _do_ceilings(db: Session, organization_id: int, on: date) -> dict:
+    """The monthly SFS, AFP and SRL ceilings the Dominican Republic payroll engine uses on `on` (configured values,
+    else the engine's own defaults)."""
+    from app.modules.payroll.engine.countries import dominican_republic as do_engine
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
+
+    rate_map = _resolve_effective_rate_inputs(db, organization_id, "DO", on,
+                                              _org_uses_canonical_tax_pack(db, organization_id))[0] or {}
+    return {
+        "sfs": float(resolve_jurisdiction_parameter(rate_map, "do_sfs_ceiling", do_engine._DO_SFS_CEILING, country="DO")),
+        "afp": float(resolve_jurisdiction_parameter(rate_map, "do_pension_ceiling", do_engine._DO_PENSION_CEILING,
+                                                    country="DO")),
+        "srl": float(resolve_jurisdiction_parameter(rate_map, "do_srl_ceiling", do_engine._DO_SRL_CEILING, country="DO")),
+    }
 
 
 def generate_do_infotep(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
