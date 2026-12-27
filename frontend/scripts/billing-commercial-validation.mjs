@@ -139,6 +139,25 @@ if (!runsPage.includes("runsBlocked") || !runsPage.includes("PlanLimitHint") || 
   failures.push("Create run / New API client are disabled with a reason and an Upgrade plan link when the limit is enforced");
 if (!orgSub.includes("plan-limit-warning") || !orgSub.includes("plan-usage"))
   failures.push("Subscription page shows plan usage and a warning when over a limit in Warn mode");
+// ── Contact sales: a pop-up with Copy / Gmail / email app, never a bare mailto: that does nothing without an email app ──
+const sales = await import(pathToFileURL(join(SRC, "utils/contactSales.js")).href);
+need("Contact sales: mailto carries the address and encoded subject",
+  sales.salesMailtoHref() === "mailto:sales@zoikogroup.com?subject=Zoiko%20Payroll%20Enterprise%20inquiry");
+const gmail = new URL(sales.salesGmailHref());
+need("Contact sales: Gmail compose link fills the address and subject",
+  gmail.hostname === "mail.google.com" && gmail.searchParams.get("view") === "cm"
+  && gmail.searchParams.get("to") === sales.SALES_EMAIL && gmail.searchParams.get("su") === sales.SALES_SUBJECT);
+const salesDialog = read("components/billing/ContactSalesDialog.jsx");
+need("Contact sales dialog: Copy, Open in Gmail (new tab), Open email app, Escape closes",
+  salesDialog.includes("navigator.clipboard.writeText(SALES_EMAIL)") && salesDialog.includes("salesGmailHref()")
+  && salesDialog.includes('target="_blank"') && salesDialog.includes('rel="noopener noreferrer"')
+  && salesDialog.includes("salesMailtoHref()") && salesDialog.includes('"Escape"'));
+for (const page of ["modules/organization-admin/SubscriptionPage.jsx", "components/auth/register/PlanStep.jsx"]) {
+  const src = read(page);
+  need(`${page}: "contact sales" opens the dialog, no bare mailto: link`,
+    src.includes("<ContactSalesDialog") && !src.includes('href="mailto:'));
+}
+
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);
