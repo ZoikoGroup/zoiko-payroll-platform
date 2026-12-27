@@ -422,3 +422,23 @@ def test_australia_seeds_alone_with_its_reports_and_due_dates(db):
     assert len(templates) == 9 + 8 and {t.status for t in templates} == {"Draft"}
     seeded = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country == "AU").all()
     assert len(seeded) == len(rows) and all(r.source_document_id for r in seeded)
+
+
+def test_caribbean_countries_seed_alone_and_reseed_adds_nothing(db):
+    """Caribbean reports P1 (2026-12-27): DO, BB, BS and KY each have their own seed (GitHub "Seed report templates"
+    button), the same templates run() seeds for ALL; seeding twice adds no template and no due date."""
+    from app.modules.payroll.models import ReportTemplate
+    from scripts.seed_statutory_report_templates import COUNTRY_SEEDERS
+
+    workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "seed-report-templates.yml").read_text()
+    for code in ("DO", "BB", "BS", "KY"):
+        COUNTRY_SEEDERS[code](db)
+        templates = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == code).count()
+        dates = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country == code).count()
+        assert templates > 0 and {t.status for t in db.query(ReportTemplate)
+                                  .filter(ReportTemplate.jurisdiction_country == code)} == {"Draft"}
+        COUNTRY_SEEDERS[code](db)
+        assert db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == code).count() == templates
+        assert db.query(StatutoryFilingCalendar).filter(
+            StatutoryFilingCalendar.jurisdiction_country == code).count() == dates
+        assert f" {code}," in workflow

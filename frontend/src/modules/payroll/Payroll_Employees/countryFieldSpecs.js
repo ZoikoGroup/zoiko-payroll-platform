@@ -466,13 +466,28 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "tamis_tin", label: "TAMIS TIN", type: "text", placeholder: "9-13 digits", pattern: /^\d{9,13}$/, error: "TAMIS TIN must be 9 to 13 digits." },
     { key: "nis_number", label: "Barbados NIS number", type: "text", pattern: /^[A-Za-z0-9-]{4,20}$/, error: "NIS number looks incorrect." },
     { key: "bank_branch_code", label: "Bank/branch code", type: "text", pattern: /^[A-Za-z0-9-]{3,20}$/, error: "Bank/branch code looks incorrect." },
+    // A47:001 Employee Declaration: shown on the form only, never used to work out PAYE.
+    { key: "a47_personal_allowance", label: "A47: personal allowance claimed", type: "text", pattern: /^\d+(\.\d{1,2})?$/, error: "A47 personal allowance must be an amount." },
+    { key: "a47_other_claims", label: "A47: other claims", type: "text", pattern: /^\d+(\.\d{1,2})?$/, error: "A47 other claims must be an amount." },
+    { key: "a47_previous_employment", label: "A47: pay from previous employment this year", type: "text", pattern: /^\d+(\.\d{1,2})?$/, error: "A47 pay from previous employment must be an amount." },
+    { key: "a47_signed_date", label: "A47 declaration signed on", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "A47 signed date must be in YYYY-MM-DD format." },
   ],
   KY: [
     { key: "nib_member_number", label: "NIB member number", type: "text", pattern: /^[A-Za-z0-9-]{4,20}$/, error: "NIB member number looks incorrect." },
     { key: "bank_branch_code", label: "Bank/branch code", type: "text", pattern: /^[A-Za-z0-9-]{3,20}$/, error: "Bank/branch code looks incorrect." },
+    // Pension and health reports only: payroll never reads these, and the health premium is not deducted from pay.
+    { key: "ky_status", label: "Caymanian or work-permit holder", type: "select", upper: true, choices: ["CAYMANIAN", "WORK_PERMIT"] },
+    { key: "pension_member_number", label: "Pension member number", type: "text", pattern: /^[A-Za-z0-9-]{2,20}$/, error: "Pension member number looks incorrect." },
+    { key: "health_insurer", label: "Health insurer", type: "text", pattern: /^[^<>{}\r\n]{2,100}$/, error: "Health insurer must be 2 to 100 characters." },
+    { key: "health_policy_number", label: "Health policy number", type: "text", pattern: /^[A-Za-z0-9/-]{2,30}$/, error: "Health policy number looks incorrect." },
+    { key: "health_effective_date", label: "Health cover start date", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "Health cover start date must be in YYYY-MM-DD format." },
+    { key: "health_notice_date", label: "Health notice given to employee on", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "Health notice date must be in YYYY-MM-DD format." },
+    { key: "health_monthly_premium", label: "Monthly health premium", type: "text", pattern: /^\d+(\.\d{1,2})?$/, error: "Monthly health premium must be an amount." },
+    { key: "health_recovery_pct", label: "Share of premium recovered from employee (%, blank = 50)", type: "text", pattern: /^(100(\.0{1,2})?|\d{1,2}(\.\d{1,2})?)$/, error: "Share recovered from the employee must be a percentage from 0 to 100." },
   ],
   DO: [
     { key: "cedula", label: "Cédula", type: "text", placeholder: "000-0000000-0", pattern: /^\d{3}-\d{7}-\d{1}$/, error: "Cédula must be in the format 000-0000000-0." },
+    { key: "nss", label: "TSS social security number (NSS, blank = cédula)", type: "text", pattern: /^[A-Za-z0-9-]{4,20}$/, error: "NSS looks incorrect." },
     { key: "bank_branch_code", label: "Bank/branch code", type: "text", pattern: /^[A-Za-z0-9-]{3,20}$/, error: "Bank/branch code looks incorrect." },
   ],
   GY: [

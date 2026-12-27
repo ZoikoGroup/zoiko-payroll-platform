@@ -2114,6 +2114,47 @@ def test_uk_ca_statutory_records_are_checked_reversed_not_edited_and_reach_the_r
         records.reverse(db, other.id, paid["active"][0]["id"], "not mine")
 
 
+def test_caribbean_statutory_records_are_monthly_checked_and_reversible(db, organization):
+    """Caribbean reports P1 (2026-12-27): DGII / TSS / BRA / NIS / NIB / pension / health payments and the IR-17 and
+    NIB arrears items are kept per calendar month, checked, and corrected only by reversal."""
+    from app.modules.payroll import statutory_records as records
+    from app.modules.payroll.models import PayrollEmployee
+
+    do = PayrollEmployee(organization_id=organization.id, employee_code="DOP1", name="Carlos Pérez", country_code="DO")
+    bs = PayrollEmployee(organization_id=organization.id, employee_code="BSP1", name="Marcus Rolle", country_code="BS")
+    db.add_all([do, bs])
+    db.commit()
+
+    with pytest.raises(BadRequestException, match="written like 2026-11"):
+        records.record(db, organization.id, record_type="DO_DGII_PAYMENT", period_key="2026-13",
+                       data={"amount": 3486.65, "paidDate": "2026-12-10"})
+    with pytest.raises(BadRequestException, match="cannot be in the future"):
+        records.record(db, organization.id, record_type="BB_NIS_PAYMENT", period_key="2026-11",
+                       data={"amount": 1068.75, "paidDate": "2099-01-01"})
+    paid = records.record(db, organization.id, record_type="DO_TSS_PAYMENT_RECORD", period_key="2026-11",
+                          data={"amount": "12000", "paidDate": "2026-12-03", "notificationNumber": "N-551"})
+    assert paid["active"][0]["data"] == {"amount": 12000.0, "paidDate": "2026-12-03", "reference": None,
+                                         "notificationNumber": "N-551"}
+
+    item = records.record(db, organization.id, record_type="DO_IR17_ITEM", period_key="2026-11", employee_id=do.id,
+                          data={"description": "Company vehicle for personal use", "value": "10000", "ratePct": "27"})
+    assert item["active"][0]["data"]["tax"] == 2700.0
+    with pytest.raises(BadRequestException, match="is not a"):
+        records.record(db, organization.id, record_type="BS_NIB_ARREARS_ITEM", period_key="2026-10",
+                       employee_id=do.id, data={"amount": 167.25})
+    arrears = records.record(db, organization.id, record_type="BS_NIB_ARREARS_ITEM", period_key="2026-10",
+                             employee_id=bs.id, data={"amount": 167.25, "paidWithMonth": "2026-11",
+                                                      "treatment": "Borne by the employer"})
+    assert arrears["active"][0]["data"]["paidWithMonth"] == "2026-11"
+
+    ky = records.record(db, organization.id, record_type="KY_PENSION_REMITTANCE", period_key="2026-11",
+                        data={"amount": 540, "paidDate": "2026-12-14", "allocatedAmount": 540,
+                              "acknowledgement": "ACK-77", "acknowledgedDate": "2026-12-16"})
+    assert ky["active"][0]["data"]["allocatedAmount"] == 540.0
+    reversed_view = records.reverse(db, organization.id, ky["active"][0]["id"], "Wrong month")
+    assert reversed_view["active"] == []
+
+
 def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(db, organization, monkeypatch):
     """Phase 4: P32 and P11D / P11D(b) per UK tax year, the T4 Summary per
     year and PD7A by pay date - finalized payroll only, Québec QPP / QPIP left

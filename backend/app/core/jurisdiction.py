@@ -537,15 +537,33 @@ JURISDICTION_TAX_SCHEMAS = {
         ],
     },
     "KY": {
-        "label": "NIB Employer Number",
+        # Caribbean reports P1 (2026-12-27): Cayman has no NIB; the key stays so stored values keep working,
+        # the label says what it is (the employer's number with its pension plan).
+        "label": "Pension employer number",
         "currency": "KYD",
         "fields": [
             {
                 "key": "nib_employer_number",
-                "label": "NIB Employer Number",
+                "label": "Pension employer number",
                 "pattern": r"^[A-Za-z0-9-]{4,20}$",
                 "example": "NIB-000123",
                 "primary": True,
+            },
+            {
+                "key": "pension_plan_name",
+                "label": "Pension plan name",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Cayman Islands Retirement Plan",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "ky_pension_waiting_months",
+                "label": "Months before a work-permit holder joins the pension plan",
+                "pattern": r"^\d{1,2}$",
+                "example": "9",
+                "primary": False,
+                "compliance_only": True,
             },
         ],
     },
@@ -559,6 +577,15 @@ JURISDICTION_TAX_SCHEMAS = {
                 "pattern": r"^\d{1,3}-?\d{2}-?\d{5}-?\d{1,2}$|^\d{9,11}$",
                 "example": "1-01-12345-6",
                 "primary": True,
+            },
+            # Caribbean reports P1 (2026-12-27): the employer's TSS registration, shown on the TSS reports.
+            {
+                "key": "tss_employer_number",
+                "label": "TSS employer registration number",
+                "pattern": r"^[A-Za-z0-9-]{4,20}$",
+                "example": "TSS-000123",
+                "primary": False,
+                "compliance_only": True,
             },
         ],
     },

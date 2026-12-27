@@ -1337,268 +1337,11 @@ def run():
         # reporting_year="2026" (matching the US/CA convention above,
         # not AU/IN's fiscal-year "2026-27").
 
-        print("Seeding Barbados PAYE + NIS/R&R statement, per-employee...")
-        _seed_template(
-            db, template_key="BB-PAYE-NIS", name="PAYE + NIS/R&R Statement", report_type="BB_PAYE_NIS",
-            country="BB", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tamis_tin", "TAMIS TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("tax", "PAYE", [
-                    ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
-                ]),
-                ("contributions", "NIS / R&R (Employee)", [
-                    ("social_security", "NIS (Employee, Code R)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("employee_pension", "Resilience & Regeneration Levy (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                ]),
-                ("employer_contributions", "NIS / R&R (Employer)", [
-                    ("employer_social_security", "NIS (Employer, Code R)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                    ("employer_pension", "Resilience & Regeneration Levy (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                ]),
-            ],
-        )
+        seed_barbados(db)
 
-        print("Seeding Barbados TAMIS Monthly PAYE return, employer-wide (real per-employee rows computed by generate_bb_tamis_monthly_paye)...")
-        _seed_template(
-            db, template_key="BB-TAMIS-MONTHLY-PAYE", name="TAMIS Monthly PAYE Return", report_type="BB_TAMIS_MONTHLY_PAYE",
-            country="BB", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tamis_tin", "TAMIS TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                # source_column below is a real-column placeholder only (schema requires
-                # one) — actual values are bespoke-computed by generate_bb_tamis_monthly_paye,
-                # same convention as US-941's own line1_employee_count field.
-                ("totals", "Employer Totals (PAYE / NIS / R&R Levy)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_remuneration", "Total Remuneration", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                    ("total_rr_levy_employee", "Total R&R Levy (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                    ("total_rr_levy_employer", "Total R&R Levy (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                ]),
-            ],
-        )
+        seed_cayman_islands(db)
 
-        print("Seeding Barbados NIS Earnings Schedule, employer-wide (real per-employee rows computed by generate_bb_nis_earnings_schedule)...")
-        _seed_template(
-            db, template_key="BB-NIS-EARNINGS-SCHEDULE", name="NIS Earnings Schedule", report_type="BB_NIS_EARNINGS_SCHEDULE",
-            country="BB", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                ("totals", "Employer Totals (Insurable Earnings / NIS)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_insurable_earnings", "Total Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Barbados annual PAYE return, NIS payment record and NIS termination certificate...")
-        for t in _bb_templates():
-            _seed_template(db, country="BB", reporting_year="2026", **t)
-
-        # Bug 29 (2026-12-16): Barbados due dates (owner-confirmed), seeded as Draft for a Super Admin to activate.
-        print("Seeding Barbados 2026 filing calendar (TAMIS PAYE, NIS schedule, NIS payment, annual return)...")
-        bb_rows = bb_filing_calendar_2026()
-        for report_type, period_key, period_label, due in bb_rows:
-            service.upsert_filing_calendar_entry(
-                db, FilingCalendarUpsert(
-                    jurisdictionCountry="BB", reportType=report_type, reportingYear="2026",
-                    periodKey=period_key, periodLabel=period_label, dueDate=due,
-                ), actor_id=None,
-            )
-        print(f"  Barbados filing calendar: {len(bb_rows)} due dates (Draft, upserted).")
-
-        print("Seeding Cayman Islands pension statement, per-employee (no personal income tax)...")
-        _seed_template(
-            db, template_key="KY-PENSION", name="Mandatory Pension Statement", report_type="KY_PENSION_STATEMENT",
-            country="KY", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("contributions", "Mandatory Pension (Employee)", [
-                    ("employee_pension", "Mandatory Pension (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                ]),
-                ("employer_contributions", "Mandatory Pension (Employer)", [
-                    ("employer_pension", "Mandatory Pension (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Cayman Islands Wage/Gratuity Statement, per-employee, per-run (generic mapper — gratuity itself not populated, no gratuity/tip figure is computed anywhere in cayman_islands.py)...")
-        _seed_template(
-            db, template_key="KY-WAGE-GRATUITY", name="Wage / Gratuity Statement", report_type="KY_WAGE_GRATUITY_STATEMENT",
-            country="KY", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                ]),
-                ("earnings", "Wages", [
-                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("contributions", "Mandatory Pension (Employee)", [
-                    ("employee_pension", "Mandatory Pension (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                ]),
-                ("employer_contributions", "Mandatory Pension (Employer)", [
-                    ("employer_pension", "Mandatory Pension (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Cayman Islands monthly Pension contribution submission, employer-wide (real per-employee rows computed by generate_ky_pension_submission)...")
-        _seed_template(
-            db, template_key="KY-PENSION-SUBMISSION", name="Monthly Pension Contribution Submission", report_type="KY_PENSION_SUBMISSION",
-            country="KY", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                # source_column below is a real-column placeholder only (schema requires
-                # one) — actual values are bespoke-computed by generate_ky_pension_submission,
-                # same convention as US-941's own line1_employee_count field.
-                ("totals", "Employer Totals (Pensionable Earnings / Pension)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_pensionable_earnings", "Total Pensionable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_pension_employee", "Total Pension (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                    ("total_pension_employer", "Total Pension (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Dominican Republic payroll statement, per-employee...")
-        _seed_template(
-            db, template_key="DO-PAYROLL", name="ISR + SFS/SVDS/SRL/INFOTEP Statement", report_type="DO_PAYROLL_STATEMENT",
-            country="DO", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("tax", "ISR", [
-                    ("tds", "ISR", "currency", "PAYSLIP_ITEM", "tds", None),
-                ]),
-                ("contributions", "SFS / Pensión (Employee)", [
-                    ("social_security", "SFS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("employee_pension", "Pensión / SVDS (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                ]),
-                ("employer_contributions", "SFS / Pensión / SRL / INFOTEP (Employer)", [
-                    ("employer_social_security", "SFS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                    ("employer_pension", "Pensión / SVDS (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                    ("employer_payroll_tax", "Seguro de Riesgos Laborales — SRL (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
-                    ("employer_ni", "INFOTEP (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Dominican Republic DGII IR-3 monthly withholding declaration, employer-wide (real per-employee rows computed by generate_do_ir3)...")
-        _seed_template(
-            db, template_key="DO-IR3", name="DGII IR-3 — Monthly Withholding Declaration", report_type="DO_IR3",
-            country="DO", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                # source_column below is a real-column placeholder only (schema requires
-                # one) — actual values are bespoke-computed by generate_do_ir3, same
-                # convention as US-941's own line1_employee_count field.
-                ("totals", "Employer Totals (Gross Pay / ISR)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_gross_pay", "Total Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_isr_withheld", "Total ISR Withheld", "currency", "PAYSLIP_ITEM", "tds", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Dominican Republic TSS/SUIR contribution submission, employer-wide (real per-employee rows computed by generate_do_tss_suir)...")
-        _seed_template(
-            db, template_key="DO-TSS-SUIR", name="TSS/SUIR Contribution Submission", report_type="DO_TSS_SUIR",
-            country="DO", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("totals", "Employer Totals (SFS / Pensión / SRL / INFOTEP)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_gross_pay", "Total Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_sfs_employee", "Total SFS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_sfs_employer", "Total SFS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                    ("total_pension_employee", "Total Pensión / SVDS (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                    ("total_pension_employer", "Total Pensión / SVDS (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                    ("total_srl_employer", "Total SRL (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
-                    ("total_infotep_employer", "Total INFOTEP (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Dominican Republic DGII IR-13 annual withholding declaration, per-employee...")
-        _seed_template(
-            db, template_key="DO-IR13", name="DGII IR-13 — Annual Withholding Declaration", report_type="IR13",
-            country="DO", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
-                ]),
-                ("earnings", "Earnings (Year-to-Date)", [
-                    ("gross_pay_ytd", "Total Gross Pay (YTD)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                ]),
-                ("tax", "ISR (Year-to-Date)", [
-                    ("tds_ytd", "ISR Withheld (YTD)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
-                ]),
-            ],
-        )
-
-        print("Seeding Dominican Republic IR-4, TSS novelties, TSS payment, INFOTEP, payslip, bank payment and journal...")
-        for t in _do_templates():
-            _seed_template(db, country="DO", reporting_year="2026", **t)
-
-        # Bug 16 (2026-12-16): due dates from the DO consolidated catalogue, seeded as Draft for a Super Admin to check
-        # and activate.
-        print("Seeding Dominican Republic 2026 filing calendar (IR-3, IR-4, TSS/SUIR, TSS payment, INFOTEP, IR-13)...")
-        do_rows = do_filing_calendar_2026()
-        for report_type, period_key, period_label, due in do_rows:
-            service.upsert_filing_calendar_entry(
-                db, FilingCalendarUpsert(
-                    jurisdictionCountry="DO", reportType=report_type, reportingYear="2026",
-                    periodKey=period_key, periodLabel=period_label, dueDate=due,
-                ), actor_id=None,
-            )
-        print(f"  seeded {len(do_rows)} Dominican Republic due dates (Draft).")
+        seed_dominican_republic(db)
 
         print("Seeding Guyana PAYE + NIS statement, per-employee...")
         _seed_template(
@@ -2096,67 +1839,7 @@ def run():
                                   "persisted payslip columns named in each field.",
             )
 
-        print("Seeding The Bahamas NIB statement, per-employee (no personal income tax)...")
-        _seed_template(
-            db, template_key="BS-NIB", name="NIB Contribution Statement", report_type="BS_NIB_STATEMENT",
-            country="BS", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("contributions", "NIB (Employee)", [
-                    ("social_security", "NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                ]),
-                ("employer_contributions", "NIB (Employer)", [
-                    ("employer_social_security", "NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
-
-        print("Seeding The Bahamas C10 monthly NIB contribution statement (non-hospitality), employer-wide (real per-employee rows computed by generate_bs_c10)...")
-        _seed_template(
-            db, template_key="BS-C10", name="C10 — Monthly NIB Contribution Statement (Non-Hospitality)", report_type="BS_C10",
-            country="BS", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                # source_column below is a real-column placeholder only (schema requires
-                # one) — actual values are bespoke-computed by generate_bs_c10, same
-                # convention as US-941's own line1_employee_count field.
-                ("totals", "Employer Totals (Insurable Earnings / NIB)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_insurable_earnings", "Total Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_nib_employee", "Total NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nib_employer", "Total NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
-
-        print("Seeding The Bahamas payslip, wage register, bank payment statement, journal and NIB payment evidence...")
-        for t in _bs_templates():
-            _seed_template(db, country="BS", reporting_year="2026", regulatory_authority="National Insurance Board",
-                           **t)
-
-        # C10 for month M (and the NIB payment) is due on the 15th of month
-        # M+1 (owner-confirmed). Seeded as Draft for a Super Admin to check
-        # and activate. The hospitality C10 is not built (gratuity NIB rate,
-        # BS-013, unconfirmed).
-        print("Seeding The Bahamas 2026 filing calendar (C10)...")
-        for report_type, period_key, period_label, due in bs_filing_calendar_2026():
-            service.upsert_filing_calendar_entry(
-                db, FilingCalendarUpsert(
-                    jurisdictionCountry="BS", reportType=report_type, reportingYear="2026",
-                    periodKey=period_key, periodLabel=period_label, dueDate=due,
-                ), actor_id=None,
-            )
-        print("  seeded 12 Bahamas due dates (Draft).")
+        seed_bahamas(db)
 
         print("Seeding Trinidad and Tobago PAYE + Health Surcharge + NIS statement, per-employee...")
         _seed_template(
@@ -2710,6 +2393,347 @@ def run():
         print("\nDone. All templates are in Draft status — a Super Admin still needs to review, Approve, Publish, and Activate each one before Organizations can generate against it.")
     finally:
         db.close()
+
+
+def seed_barbados(db):
+    """Barbados statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
+    on its own, by the seed button (Caribbean reports P1, 2026-12-27)."""
+    print("Seeding Barbados PAYE + NIS/R&R statement, per-employee...")
+    _seed_template(
+        db, template_key="BB-PAYE-NIS", name="PAYE + NIS/R&R Statement", report_type="BB_PAYE_NIS",
+        country="BB", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_tamis_tin", "TAMIS TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+            ]),
+            ("earnings", "Earnings", [
+                ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("tax", "PAYE", [
+                ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
+            ]),
+            ("contributions", "NIS / R&R (Employee)", [
+                ("social_security", "NIS (Employee, Code R)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("employee_pension", "Resilience & Regeneration Levy (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+            ]),
+            ("employer_contributions", "NIS / R&R (Employer)", [
+                ("employer_social_security", "NIS (Employer, Code R)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ("employer_pension", "Resilience & Regeneration Levy (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Barbados TAMIS Monthly PAYE return, employer-wide (real per-employee rows computed by generate_bb_tamis_monthly_paye)...")
+    _seed_template(
+        db, template_key="BB-TAMIS-MONTHLY-PAYE", name="TAMIS Monthly PAYE Return", report_type="BB_TAMIS_MONTHLY_PAYE",
+        country="BB", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_tamis_tin", "TAMIS TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            # source_column below is a real-column placeholder only (schema requires
+            # one) — actual values are bespoke-computed by generate_bb_tamis_monthly_paye,
+            # same convention as US-941's own line1_employee_count field.
+            ("totals", "Employer Totals (PAYE / NIS / R&R Levy)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_remuneration", "Total Remuneration", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ("total_rr_levy_employee", "Total R&R Levy (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                ("total_rr_levy_employer", "Total R&R Levy (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Barbados NIS Earnings Schedule, employer-wide (real per-employee rows computed by generate_bb_nis_earnings_schedule)...")
+    _seed_template(
+        db, template_key="BB-NIS-EARNINGS-SCHEDULE", name="NIS Earnings Schedule", report_type="BB_NIS_EARNINGS_SCHEDULE",
+        country="BB", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            ("totals", "Employer Totals (Insurable Earnings / NIS)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_insurable_earnings", "Total Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Barbados annual PAYE return, NIS payment record and NIS termination certificate...")
+    for t in _bb_templates():
+        _seed_template(db, country="BB", reporting_year="2026", **t)
+
+    # Bug 29 (2026-12-16): Barbados due dates (owner-confirmed), seeded as Draft for a Super Admin to activate.
+    print("Seeding Barbados 2026 filing calendar (TAMIS PAYE, NIS schedule, NIS payment, annual return)...")
+    bb_rows = bb_filing_calendar_2026()
+    for report_type, period_key, period_label, due in bb_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="BB", reportType=report_type, reportingYear="2026",
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  Barbados filing calendar: {len(bb_rows)} due dates (Draft, upserted).")
+
+
+def seed_cayman_islands(db):
+    """Cayman Islands statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
+    on its own, by the seed button (Caribbean reports P1, 2026-12-27)."""
+    print("Seeding Cayman Islands pension statement, per-employee (no personal income tax)...")
+    _seed_template(
+        db, template_key="KY-PENSION", name="Mandatory Pension Statement", report_type="KY_PENSION_STATEMENT",
+        country="KY", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+            ]),
+            ("earnings", "Earnings", [
+                ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("contributions", "Mandatory Pension (Employee)", [
+                ("employee_pension", "Mandatory Pension (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+            ]),
+            ("employer_contributions", "Mandatory Pension (Employer)", [
+                ("employer_pension", "Mandatory Pension (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Cayman Islands Wage/Gratuity Statement, per-employee, per-run (generic mapper — gratuity itself not populated, no gratuity/tip figure is computed anywhere in cayman_islands.py)...")
+    _seed_template(
+        db, template_key="KY-WAGE-GRATUITY", name="Wage / Gratuity Statement", report_type="KY_WAGE_GRATUITY_STATEMENT",
+        country="KY", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+            ]),
+            ("earnings", "Wages", [
+                ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("contributions", "Mandatory Pension (Employee)", [
+                ("employee_pension", "Mandatory Pension (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+            ]),
+            ("employer_contributions", "Mandatory Pension (Employer)", [
+                ("employer_pension", "Mandatory Pension (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Cayman Islands monthly Pension contribution submission, employer-wide (real per-employee rows computed by generate_ky_pension_submission)...")
+    _seed_template(
+        db, template_key="KY-PENSION-SUBMISSION", name="Monthly Pension Contribution Submission", report_type="KY_PENSION_SUBMISSION",
+        country="KY", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            # source_column below is a real-column placeholder only (schema requires
+            # one) — actual values are bespoke-computed by generate_ky_pension_submission,
+            # same convention as US-941's own line1_employee_count field.
+            ("totals", "Employer Totals (Pensionable Earnings / Pension)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_pensionable_earnings", "Total Pensionable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_pension_employee", "Total Pension (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                ("total_pension_employer", "Total Pension (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+            ]),
+        ],
+    )
+
+
+def seed_dominican_republic(db):
+    """Dominican Republic statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
+    on its own, by the seed button (Caribbean reports P1, 2026-12-27)."""
+    print("Seeding Dominican Republic payroll statement, per-employee...")
+    _seed_template(
+        db, template_key="DO-PAYROLL", name="ISR + SFS/SVDS/SRL/INFOTEP Statement", report_type="DO_PAYROLL_STATEMENT",
+        country="DO", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+            ]),
+            ("earnings", "Earnings", [
+                ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("tax", "ISR", [
+                ("tds", "ISR", "currency", "PAYSLIP_ITEM", "tds", None),
+            ]),
+            ("contributions", "SFS / Pensión (Employee)", [
+                ("social_security", "SFS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("employee_pension", "Pensión / SVDS (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+            ]),
+            ("employer_contributions", "SFS / Pensión / SRL / INFOTEP (Employer)", [
+                ("employer_social_security", "SFS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ("employer_pension", "Pensión / SVDS (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                ("employer_payroll_tax", "Seguro de Riesgos Laborales — SRL (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
+                ("employer_ni", "INFOTEP (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Dominican Republic DGII IR-3 monthly withholding declaration, employer-wide (real per-employee rows computed by generate_do_ir3)...")
+    _seed_template(
+        db, template_key="DO-IR3", name="DGII IR-3 — Monthly Withholding Declaration", report_type="DO_IR3",
+        country="DO", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            # source_column below is a real-column placeholder only (schema requires
+            # one) — actual values are bespoke-computed by generate_do_ir3, same
+            # convention as US-941's own line1_employee_count field.
+            ("totals", "Employer Totals (Gross Pay / ISR)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_gross_pay", "Total Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_isr_withheld", "Total ISR Withheld", "currency", "PAYSLIP_ITEM", "tds", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Dominican Republic TSS/SUIR contribution submission, employer-wide (real per-employee rows computed by generate_do_tss_suir)...")
+    _seed_template(
+        db, template_key="DO-TSS-SUIR", name="TSS/SUIR Contribution Submission", report_type="DO_TSS_SUIR",
+        country="DO", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("totals", "Employer Totals (SFS / Pensión / SRL / INFOTEP)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_gross_pay", "Total Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_sfs_employee", "Total SFS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_sfs_employer", "Total SFS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ("total_pension_employee", "Total Pensión / SVDS (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                ("total_pension_employer", "Total Pensión / SVDS (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                ("total_srl_employer", "Total SRL (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
+                ("total_infotep_employer", "Total INFOTEP (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Dominican Republic DGII IR-13 annual withholding declaration, per-employee...")
+    _seed_template(
+        db, template_key="DO-IR13", name="DGII IR-13 — Annual Withholding Declaration", report_type="IR13",
+        country="DO", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+            ]),
+            ("earnings", "Earnings (Year-to-Date)", [
+                ("gross_pay_ytd", "Total Gross Pay (YTD)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+            ]),
+            ("tax", "ISR (Year-to-Date)", [
+                ("tds_ytd", "ISR Withheld (YTD)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+            ]),
+        ],
+    )
+
+    print("Seeding Dominican Republic IR-4, TSS novelties, TSS payment, INFOTEP, payslip, bank payment and journal...")
+    for t in _do_templates():
+        _seed_template(db, country="DO", reporting_year="2026", **t)
+
+    # Bug 16 (2026-12-16): due dates from the DO consolidated catalogue, seeded as Draft for a Super Admin to check
+    # and activate.
+    print("Seeding Dominican Republic 2026 filing calendar (IR-3, IR-4, TSS/SUIR, TSS payment, INFOTEP, IR-13)...")
+    do_rows = do_filing_calendar_2026()
+    for report_type, period_key, period_label, due in do_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="DO", reportType=report_type, reportingYear="2026",
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  seeded {len(do_rows)} Dominican Republic due dates (Draft).")
+
+
+def seed_bahamas(db):
+    """The Bahamas statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
+    on its own, by the seed button (Caribbean reports P1, 2026-12-27)."""
+    print("Seeding The Bahamas NIB statement, per-employee (no personal income tax)...")
+    _seed_template(
+        db, template_key="BS-NIB", name="NIB Contribution Statement", report_type="BS_NIB_STATEMENT",
+        country="BS", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+            ]),
+            ("earnings", "Earnings", [
+                ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("contributions", "NIB (Employee)", [
+                ("social_security", "NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+            ]),
+            ("employer_contributions", "NIB (Employer)", [
+                ("employer_social_security", "NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding The Bahamas C10 monthly NIB contribution statement (non-hospitality), employer-wide (real per-employee rows computed by generate_bs_c10)...")
+    _seed_template(
+        db, template_key="BS-C10", name="C10 — Monthly NIB Contribution Statement (Non-Hospitality)", report_type="BS_C10",
+        country="BS", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            # source_column below is a real-column placeholder only (schema requires
+            # one) — actual values are bespoke-computed by generate_bs_c10, same
+            # convention as US-941's own line1_employee_count field.
+            ("totals", "Employer Totals (Insurable Earnings / NIB)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_insurable_earnings", "Total Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_nib_employee", "Total NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nib_employer", "Total NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding The Bahamas payslip, wage register, bank payment statement, journal and NIB payment evidence...")
+    for t in _bs_templates():
+        _seed_template(db, country="BS", reporting_year="2026", regulatory_authority="National Insurance Board",
+                       **t)
+
+    # C10 for month M (and the NIB payment) is due on the 15th of month
+    # M+1 (owner-confirmed). Seeded as Draft for a Super Admin to check
+    # and activate. The hospitality C10 is not built (gratuity NIB rate,
+    # BS-013, unconfirmed).
+    print("Seeding The Bahamas 2026 filing calendar (C10)...")
+    for report_type, period_key, period_label, due in bs_filing_calendar_2026():
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="BS", reportType=report_type, reportingYear="2026",
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print("  seeded 12 Bahamas due dates (Draft).")
 
 
 def seed_hong_kong(db):
@@ -5300,7 +5324,8 @@ COUNTRY_SEEDERS = {
     "ZA": seed_south_africa, "BE": seed_belgium, "FR": seed_france, "IT": seed_italy, "JP": seed_japan,
     "MY": seed_malaysia, "NZ": seed_new_zealand, "PL": seed_poland, "SA": seed_saudi_arabia,
     "AE": seed_united_arab_emirates, "ES": seed_spain, "CH": seed_switzerland, "AU": seed_australia,
-    "US": seed_united_states,
+    "US": seed_united_states, "BB": seed_barbados, "KY": seed_cayman_islands, "DO": seed_dominican_republic,
+    "BS": seed_bahamas,
 }
 
 

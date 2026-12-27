@@ -6,7 +6,7 @@ import {
   useCountryEmployees, useLoadState,
 } from "./reportsUi";
 
-// UK / Canada / Australia / US statutory records (reports Phase 3; Australia P2; US P1). Facts the P45 / P60 / P11D /
+// UK / Canada / Australia / US / Caribbean statutory records (reports Phase 3; Australia P2; US P1; Caribbean P1). Facts the P45 / P60 / P11D /
 // ROE / T4 Summary need that payroll does not produce, typed in from your own
 // documents. Optional — payroll never waits for them; a report without one
 // says "Not recorded". A wrong entry is reversed, never edited.
@@ -132,7 +132,63 @@ const TYPES = {
       summary: (d) => `PSD ${d.psdCode} · ${d.taxType} · ${d.amount} paid ${d.paidDate}${d.reference ? ` · ${d.reference}` : ""}`,
     },
   ],
+  // Caribbean reports P1 (2026-12-27): payments the monthly returns are matched against, and the items they list.
+  DO: [
+    monthPayment("DO_DGII_PAYMENT", "DGII payment (IR-3)", "Month withheld",
+      "A payment you made to DGII for a month's ISR withheld from salaries. The IR-3 return is matched against it."),
+    monthPayment("DO_TSS_PAYMENT_RECORD", "TSS payment", "Contribution month",
+      "A payment of the month's TSS notification (SFS, AFP, SRL and INFOTEP). The TSS notification and payment report is matched against it.",
+      [["notificationNumber", "TSS notification number", "text"]]),
+    {
+      type: "DO_IR17_ITEM", label: "IR-17 supplementary payment", employee: true,
+      period: ["Month paid", thisMonth, "2026-11"],
+      help: "A payment or benefit outside salary that is declared on IR-17 (for example a company vehicle for personal use), with the rate DGII applies. Payroll does not calculate it.",
+      fields: [["description", "Description", "text"], ["value", "Value", "money"], ["ratePct", "Rate (%)", "money"],
+               ["tax", "Tax withheld (blank = value x rate)", "money"]],
+      summary: (d) => `${d.description} — ${d.value} at ${d.ratePct}% = ${d.tax}`,
+    },
+  ],
+  BB: [
+    monthPayment("BB_PAYE_PAYMENT", "BRA PAYE payment (A47:004)", "Month withheld",
+      "A payment you made to the Barbados Revenue Authority for a month's PAYE. The A47:004 remittance form and the PAYE annual reconciliation use it."),
+    monthPayment("BB_NIS_PAYMENT", "NIS payment", "Contribution month",
+      "A payment you made to the National Insurance and Social Security Service for a month's NIS and Resilience Fund contributions. The NIS schedule is matched against it."),
+  ],
+  BS: [
+    monthPayment("BS_NIB_PAYMENT", "NIB payment", "Contribution month",
+      "A payment you made to the National Insurance Board for a month's contributions. The NIB return and the payment and arrears reconciliation use it."),
+    {
+      type: "BS_NIB_ARREARS_ITEM", label: "NIB arrears (employee share not deducted)", employee: true,
+      period: ["Month the arrears belong to", thisMonth, "2026-10"],
+      help: "An employee share of NIB that was not deducted on time. The employer bears it; it is never taken back from later pay. The payment and arrears reconciliation lists it.",
+      fields: [["amount", "Employee share not deducted", "money"], ["paidWithMonth", "Paid with the return for (e.g. 2026-11)", "text"],
+               ["treatment", "Treatment", "text"]],
+      summary: (d) => `${d.amount}${d.paidWithMonth ? ` paid with ${d.paidWithMonth}` : ""}${d.treatment ? ` — ${d.treatment}` : ""}`,
+    },
+  ],
+  KY: [
+    {
+      type: "KY_PENSION_REMITTANCE", label: "Pension remittance", employee: false,
+      period: ["Contribution month", thisMonth, "2026-11"],
+      help: "A remittance of the month's pension contributions (employee and employer) to the pension provider, with the provider's acknowledgement. The pension reconciliation uses it.",
+      fields: [["amount", "Amount remitted", "money"], ["paidDate", "Date paid", "date"], ["reference", "Payment reference", "text"],
+               ["allocatedAmount", "Amount the provider allocated", "money"], ["acknowledgement", "Provider acknowledgement", "text"],
+               ["acknowledgedDate", "Date acknowledged", "date"]],
+      summary: (d) => `${d.amount} paid ${d.paidDate}${d.acknowledgement ? ` · acknowledged ${d.acknowledgement}` : ""}`,
+    },
+    monthPayment("KY_HEALTH_PREMIUM_PAYMENT", "Health insurance premium payment", "Premium month",
+      "A premium payment you made to the health insurer for a month. The health premium reconciliation uses it."),
+  ],
 };
+
+// A month's payment: amount, date paid, reference (plus any extra fields).
+function monthPayment(type, label, periodLabel, help, extra = []) {
+  return {
+    type, label, employee: false, period: [periodLabel, thisMonth, "2026-11"], help,
+    fields: [["amount", "Amount paid", "money"], ["paidDate", "Date paid", "date"], ["reference", "Payment reference", "text"], ...extra],
+    summary: (d) => `${d.amount} paid ${d.paidDate}${d.notificationNumber ? ` · notification ${d.notificationNumber}` : ""}${d.reference ? ` · ${d.reference}` : ""}`,
+  };
+}
 
 const TAX_YEAR = /^\d{4}-\d{2}$/;
 

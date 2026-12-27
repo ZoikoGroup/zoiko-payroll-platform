@@ -26,7 +26,7 @@ missing record never blocks payroll - the report shows "Not recorded".
 """
 import re
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -68,9 +68,28 @@ RECORD_TYPES = {
     "US_FEDERAL_DEPOSIT": ("US", False, "calendar quarter, e.g. 2026-Q3"),
     "US_STATE_WH_DEPOSIT": ("US", False, "month withheld, e.g. 2026-07"),
     "US_LOCAL_TAX_PAYMENT": ("US", False, "calendar quarter, e.g. 2026-Q3"),
+    # Caribbean reports P1 (2026-12-27): payments the reports match against, and the items they list.
+    "DO_DGII_PAYMENT": ("DO", False, "month withheld, e.g. 2026-11"),
+    "DO_TSS_PAYMENT_RECORD": ("DO", False, "contribution month, e.g. 2026-11"),
+    "DO_IR17_ITEM": ("DO", True, "month paid, e.g. 2026-11"),
+    "BB_PAYE_PAYMENT": ("BB", False, "month withheld, e.g. 2026-11"),
+    "BB_NIS_PAYMENT": ("BB", False, "contribution month, e.g. 2026-11"),
+    "BS_NIB_PAYMENT": ("BS", False, "contribution month, e.g. 2026-11"),
+    "BS_NIB_ARREARS_ITEM": ("BS", True, "month the arrears belong to, e.g. 2026-10"),
+    "KY_PENSION_REMITTANCE": ("KY", False, "contribution month, e.g. 2026-11"),
+    "KY_HEALTH_PREMIUM_PAYMENT": ("KY", False, "premium month, e.g. 2026-11"),
 }
+# Records typed per calendar month (period key 2026-11).
+MONTH_RECORD_TYPES = ("DO_DGII_PAYMENT", "DO_TSS_PAYMENT_RECORD", "DO_IR17_ITEM", "BB_PAYE_PAYMENT", "BB_NIS_PAYMENT",
+                      "BS_NIB_PAYMENT", "BS_NIB_ARREARS_ITEM", "KY_PENSION_REMITTANCE", "KY_HEALTH_PREMIUM_PAYMENT")
 PAYMENT_RECORD_TYPES = ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT", "CA_RQ_REMITTANCE_PAYMENT", "AU_BAS_PAYMENT",
-                        "US_FEDERAL_DEPOSIT", "US_STATE_WH_DEPOSIT", "US_LOCAL_TAX_PAYMENT")
+                        "US_FEDERAL_DEPOSIT", "US_STATE_WH_DEPOSIT", "US_LOCAL_TAX_PAYMENT",
+                        "DO_DGII_PAYMENT", "DO_TSS_PAYMENT_RECORD", "BB_PAYE_PAYMENT", "BB_NIS_PAYMENT",
+                        "BS_NIB_PAYMENT", "KY_PENSION_REMITTANCE", "KY_HEALTH_PREMIUM_PAYMENT")
+# Who each Caribbean payment is made to (the form's label for "Amount paid to ...").
+CARIBBEAN_PAYEES = {"DO_DGII_PAYMENT": "DGII", "DO_TSS_PAYMENT_RECORD": "TSS", "BB_PAYE_PAYMENT": "the BRA",
+                    "BB_NIS_PAYMENT": "the NIS", "BS_NIB_PAYMENT": "the NIB",
+                    "KY_PENSION_REMITTANCE": "the pension provider", "KY_HEALTH_PREMIUM_PAYMENT": "the health insurer"}
 # US reports P1 (2026-12-24): which return a federal deposit pays, and which local tax a local payment covers.
 US_FEDERAL_DEPOSIT_FORMS = {"941": "Form 941 taxes (income tax, Social Security, Medicare)", "940": "Form 940 FUTA tax"}
 US_LOCAL_TAX_TYPES = {"EIT": "Earned income tax", "LST": "Local services tax", "BOTH": "Earned income tax and local services tax"}
@@ -200,6 +219,9 @@ def _check_period(record_type: str, period_key: str) -> str:
     elif record_type == "US_STATE_WH_DEPOSIT":
         if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", key):
             raise BadRequestException("The month withheld must be written like 2026-07.")
+    elif record_type in MONTH_RECORD_TYPES:
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", key):
+            raise BadRequestException("The month must be written like 2026-11.")
     elif record_type == "CA_T4A_PAYMENT":
         if not re.fullmatch(r"20\d{2}", key):
             raise BadRequestException("The year must be written like 2026.")
@@ -298,6 +320,36 @@ def _clean_data(record_type: str, data: dict) -> dict:
             clean[f"box{box}"] = _amount(data, f"box{box}", f"Box {box} ({label})", required=False)
         if not any(clean[f"box{b}"] for b in ("048", "020", "028")):
             raise BadRequestException("Enter at least one amount paid: box 048, 020 or 028.")
+        return clean
+    if record_type == "DO_IR17_ITEM":
+        description = _text(data, "description", 200)
+        if not description:
+            raise BadRequestException("Describe the payment or benefit, e.g. company vehicle for personal use.")
+        value = _amount(data, "value", "Value", positive=True)
+        rate = _amount(data, "ratePct", "Rate (%)", positive=True)
+        if rate > 100:
+            raise BadRequestException("Rate (%) must be 100 or less.")
+        tax = _amount(data, "tax", "Tax withheld", required=False)
+        return {"description": description, "value": value, "ratePct": rate,
+                "tax": tax if tax is not None else float((Decimal(str(value)) * Decimal(str(rate)) / 100)
+                                                         .quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))}
+    if record_type == "BS_NIB_ARREARS_ITEM":
+        paid_with = str(data.get("paidWithMonth") or "").strip() or None
+        if paid_with and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", paid_with):
+            raise BadRequestException("The month it was paid with must be written like 2026-11.")
+        return {"amount": _amount(data, "amount", "Employee share not deducted", positive=True),
+                "paidWithMonth": paid_with, "treatment": _text(data, "treatment", 300)}
+    if record_type == "KY_PENSION_REMITTANCE":
+        return {"amount": _amount(data, "amount", "Amount remitted to the pension provider", positive=True),
+                "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40),
+                "allocatedAmount": _amount(data, "allocatedAmount", "Amount the provider allocated", required=False),
+                "acknowledgement": _text(data, "acknowledgement", 60),
+                "acknowledgedDate": _iso_date(data.get("acknowledgedDate"), "Date acknowledged", required=False)}
+    if record_type in CARIBBEAN_PAYEES:
+        clean = {"amount": _amount(data, "amount", f"Amount paid to {CARIBBEAN_PAYEES[record_type]}", positive=True),
+                 "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40)}
+        if record_type == "DO_TSS_PAYMENT_RECORD":
+            clean["notificationNumber"] = _text(data, "notificationNumber", 40)
         return clean
     return {"amount": _amount(data, "amount", "Amount remitted", positive=True),
             "paidDate": _iso_date(data.get("paidDate"), "Date paid"),
