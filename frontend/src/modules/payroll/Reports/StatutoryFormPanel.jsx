@@ -46,6 +46,7 @@ import {
   generateBbNisPaymentRecord,
   generateBbAnnualPayeReturn,
   generateBbNisTerminationCertificate,
+  generateBbA47001,
   generateIeRevenueStatement,
   generateIeMonthlyReturn,
   generateIeLiabilityPaymentRecord,
@@ -123,8 +124,9 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //                             year / Revenu Québec source deductions return per month
 //   fr_month / fr_employee    France PAS statement per month / certificat de travail per employee who has left
 //   nl_employee               Netherlands Model opgaaf statement per employee
-//   bb_month / bb_year / bb_employee  Barbados TAMIS PAYE, NIS schedule, NIS payment per month / annual PAYE return per
-//                             year / NIS termination certificate per employee who has left
+//   bb_month / bb_year / bb_employee / bb_a47  Barbados A47:004 PAYE remittance, NIS schedule, NIS payment per month /
+//                             PAYE annual reconciliation per year / NIS termination certificate per employee who has left /
+//                             A47:001 Employee Declaration per employee
 //   ie_month / ie_employee    Ireland Revenue monthly statement, monthly return, payment record per month / RPN record
 //   se_month / se_year        Sweden AGI main statement and pension premiums per month / SLP reconciliation per year
 //   sg_year                   Singapore IR8A Appendix 8A (benefits-in-kind) per income year
@@ -308,7 +310,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       const byEmployee = {
         ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
         fr_employee: generateFrCertificatTravail, nl_employee: generateNlModelOpgaaf,
-        bb_employee: generateBbNisTerminationCertificate, ie_employee: generateIeRpnRecord,
+        bb_employee: generateBbNisTerminationCertificate, bb_a47: generateBbA47001, ie_employee: generateIeRpnRecord,
         sa_employee: generateSaFinalSettlementStatement, au_employee: generateAuTfnDeclaration,
       };
       // UK (Bug 19): a P60 covers the tax year to 5 April; a P45 runs to the employee's leaving date.
@@ -683,7 +685,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
-    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee", "jp_employee", "sa_employee",
+    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
     "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4",
   ].includes(form.generator);
   return (

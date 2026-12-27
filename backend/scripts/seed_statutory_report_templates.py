@@ -809,6 +809,14 @@ def _bb_templates():
                  ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
                  ("start_date", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None),
                  ("leaving_date", "Leaving Date", "date", "PAYROLL_EMPLOYEE", "date_of_leaving", None)])]),
+        # Caribbean reports P3 (2026-12-27): the employee's A47:001 declaration, from the A47 fields.
+        dict(template_key="BB-A47-001", name="A47:001 — Employee Declaration", report_type="BB_A47_001",
+             document_scope="PER_EMPLOYEE", regulatory_authority="Barbados Revenue Authority",
+             description="On hiring and whenever it changes: the employee's TAMIS TIN, NIS number and the allowances and "
+                         "claims declared on the A47 fields. Payroll does not read them.",
+             components=[employer, ("employee_info", "Employee Information", [
+                 ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                 ("start_date", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None)])]),
     ]
 
 

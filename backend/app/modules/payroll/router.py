@@ -4306,6 +4306,21 @@ def generate_bb_nis_termination_certificate(
 
 
 @payroll_router.post(
+    "/barbados/reports/a47-001", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Barbados A47:001 Employee Declaration for one employee, from the A47 fields on the employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bb_a47_001(
+    data: NLEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bb_a47_001(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/netherlands/reports/model-opgaaf", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a Netherlands Model opgaaf gegevens voor de loonheffingen statement for one employee",
     dependencies=[Depends(get_current_payroll_operator)],

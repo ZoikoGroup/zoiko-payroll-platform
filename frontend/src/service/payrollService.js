@@ -2222,6 +2222,14 @@ export const generateBbAnnualPayeReturn = async (payload) => {
   });
 };
 
+// Caribbean reports P3 (2026-12-27): A47:001 Employee Declaration per employee.
+export const generateBbA47001 = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/a47-001", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
 export const generateBbNisTerminationCertificate = async (payload) => {
   return await api.post("/api/payroll/barbados/reports/nis-termination-certificate", {
     report_template_id: payload.reportTemplateId,

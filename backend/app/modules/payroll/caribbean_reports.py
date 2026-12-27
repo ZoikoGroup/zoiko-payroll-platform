@@ -370,3 +370,203 @@ def year_closed(last_pay_date, year: int, today=None) -> bool:
     """A calendar year counts as closed once December has finalized pay or the year is over."""
     today = today or date.today()
     return bool(last_pay_date and last_pay_date.month == 12 and last_pay_date.year == year) or today > date(year, 12, 31)
+
+
+# ── Barbados (Caribbean reports P3) ────────────────────────────────────────────────────────────────────────────────
+BB_RECORDS_FIX = "Payroll -> Reports -> Barbados -> Statutory records"
+
+
+def bb_missing_employer_ids(tin, nis=None, need_tin=True, need_nis=False) -> list:
+    out = []
+    if need_tin and not tin:
+        out.append(warning("WARNING", "TIN_MISSING",
+                           f"Your TAMIS TIN isn't set. The BRA needs it on every PAYE return. Add it under {EMPLOYER_FIX} "
+                           "-> TAMIS TIN."))
+    if need_nis and not nis:
+        out.append(warning("WARNING", "NIS_EMPLOYER_MISSING",
+                           f"Your NIS employer number isn't set. Add it under {EMPLOYER_FIX} -> NIS Number."))
+    return out
+
+
+def bb_a47_001_sections(employee: dict, fields: dict) -> dict:
+    """A47:001 Employee Declaration (specimen): the employee's identity and the allowances and claims declared, from
+    the A47 fields on the employee record. Payroll does not read them."""
+    warnings = []
+    rows = [
+        {"key": "name", "label": "Employee", "value": employee["name"]},
+        {"key": "tin", "label": "TAMIS TIN", "value": mask_id(fields.get("tamis_tin"))},
+        {"key": "nis", "label": "NIS number", "value": mask_id(fields.get("nis_number"))},
+        {"key": "start", "label": "Employment start date", "value": employee.get("startDate") or NOT_RECORDED},
+    ]
+    claims = [
+        {"key": "personal", "label": "Personal allowance claimed", "value": _amount_or_nr(fields.get("a47_personal_allowance")),
+         "type": "currency"},
+        {"key": "other", "label": "Other claims", "value": _amount_or_nr(fields.get("a47_other_claims")), "type": "currency"},
+        {"key": "previous", "label": "Pay from previous employment this year",
+         "value": _amount_or_nr(fields.get("a47_previous_employment")), "type": "currency"},
+        {"key": "signed", "label": "Declaration signed on", "value": fields.get("a47_signed_date") or NOT_RECORDED},
+    ]
+    if not fields.get("a47_signed_date"):
+        warnings.append(warning("WARNING", "A47_NOT_SIGNED",
+                                f"{employee['name']} has no signed A47:001 date. Ask the employee to sign the declaration "
+                                f"and record the date under {EMPLOYEE_FIX} -> A47 declaration signed on."))
+    if not fields.get("tamis_tin"):
+        warnings.append(warning("WARNING", "TIN_MISSING_EMPLOYEE",
+                                f"{employee['name']} has no TAMIS TIN. Add it under {EMPLOYEE_FIX}."))
+    if not any(fields.get(k) for k in ("a47_personal_allowance", "a47_other_claims", "a47_previous_employment")):
+        warnings.append(warning("INFO", "A47_NO_CLAIMS", "No allowance or claim is recorded on the A47 fields."))
+    sections = [
+        {"key": "employee", "title": "Employee", "kind": "list", "rows": rows},
+        {"key": "claims", "title": "Allowances and claims declared", "kind": "list", "rows": claims,
+         "note": "From the A47 fields on the employee record. Payroll does not use them to work out PAYE; each change "
+                 "is a new version of this declaration when it is generated again."},
+    ]
+    return {"formSections": sections, "warnings": warnings}
+
+
+def _amount_or_nr(value):
+    if value in (None, ""):
+        return NOT_RECORDED
+    try:
+        return money(value)
+    except (TypeError, ValueError):
+        return NOT_RECORDED
+
+
+def bb_a47_004_sections(rows: list, payments: list, period_label: str) -> dict:
+    """A47:004 PAYE remittance (specimen): per employee the TIN, remuneration, basic salary, allowances and PAYE, with
+    totals, matched to the BRA payment recorded."""
+    out_rows, warnings = [], []
+    for r in rows:
+        remuneration, basic = money(r["totalRemuneration"]), money(r["basicSalary"])
+        out_rows.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "tin": mask_id(r.get("tamisTin")),
+                         "remuneration": remuneration, "basic": basic,
+                         "allowances": money(max(remuneration - basic, 0)), "paye": money(r["payeTaxDeducted"])})
+    keys = ("remuneration", "basic", "allowances", "paye")
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in keys}
+    if out_rows:
+        out_rows.append({"employee": "Total", "tin": "", **totals, "total": True})
+    paid, balance, result, pay_warnings = payment_check("A47:004", totals["paye"], payments, "the BRA", BB_RECORDS_FIX,
+                                                        period_label)
+    warnings += pay_warnings
+    no_tin = [r for r in rows if not r.get("tamisTin")]
+    if no_tin:
+        warnings.append(warning("WARNING", "TIN_MISSING_EMPLOYEE",
+                                f"No TAMIS TIN is recorded for {names(no_tin)}. Add it under {EMPLOYEE_FIX}."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_BB_PAY", "No finalized Barbados pay in this month: the A47:004 is nil."))
+    summary = [
+        {"key": "paye", "label": "PAYE withheld", "value": totals["paye"], "type": "currency"},
+        {"key": "paid", "label": "Paid to the BRA (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "A47:004 PAYE remittance", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["tin", "TAMIS TIN", "text"],
+                     ["remuneration", "Remuneration", "currency"], ["basic", "Basic salary", "currency"],
+                     ["allowances", "Allowances", "currency"], ["paye", "PAYE", "currency"]],
+         "rows": out_rows, "note": "From finalized Barbados payslips paid in the month. Allowances = remuneration - basic."},
+        {"key": "payment", "title": "Remittance", "kind": "list", "rows": summary},
+        {"key": "payments", "title": "BRA payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {BB_RECORDS_FIX} -> BRA PAYE payment (A47:004)."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+def bb_paye_annual_sections(rows: list, monthly: list, payments_by_month: dict, year: int) -> dict:
+    """PAYE annual reconciliation (specimen): per employee the year's remuneration and PAYE withheld, and month by
+    month the PAYE withheld against the PAYE remitted to the BRA (payment records), with the difference.
+
+    monthly: [(month 1-12, PAYE withheld)]. payments_by_month: month -> [BB_PAYE_PAYMENT records]."""
+    warnings, emp_rows = [], []
+    for r in rows:
+        emp_rows.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "tin": mask_id(r.get("tamisTin")),
+                         "remuneration": money(r["totalRemuneration"]), "paye": money(r["payeTaxDeducted"]),
+                         "nis": money(r["nisEmployee"])})
+    totals = {k: money(sum(r[k] for r in emp_rows)) for k in ("remuneration", "paye", "nis")}
+    if emp_rows:
+        emp_rows.append({"employee": "Total", "tin": "", **totals, "total": True})
+    month_rows, short = [], []
+    withheld_by_month = dict(monthly)
+    for m in range(1, 13):
+        withheld = money(withheld_by_month.get(m))
+        recs = payments_by_month.get(m) or []
+        remitted = money(sum(float((p.data or {}).get("amount") or 0) for p in recs)) if recs else None
+        diff = money(withheld - remitted) if remitted is not None else (withheld if withheld else 0.0)
+        if withheld and abs(diff) >= 0.01:
+            short.append(f"{date(year, m, 1):%B}")
+        month_rows.append({"month": f"{date(year, m, 1):%B}", "withheld": withheld,
+                           "remitted": remitted if remitted is not None else NOT_RECORDED, "difference": diff})
+    month_rows.append({"month": "Total", "withheld": money(sum(r["withheld"] for r in month_rows)),
+                       "remitted": money(sum(r["remitted"] for r in month_rows if isinstance(r["remitted"], float))),
+                       "difference": money(sum(r["difference"] for r in month_rows)), "total": True})
+    if short:
+        warnings.append(warning("WARNING", "PAYE_NOT_FULLY_REMITTED",
+                                f"PAYE withheld isn't matched by a BRA payment for {', '.join(short)}. Record the payments "
+                                f"under {BB_RECORDS_FIX} -> BRA PAYE payment (A47:004)."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_BB_PAY", f"No finalized Barbados pay in {year}."))
+    sections = [
+        {"key": "employees", "title": f"PAYE by employee, {year}", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["tin", "TAMIS TIN", "text"],
+                     ["remuneration", "Remuneration", "currency"], ["paye", "PAYE withheld", "currency"],
+                     ["nis", "NIS (employee)", "currency"]], "rows": emp_rows},
+        {"key": "months", "title": "PAYE withheld and remitted by month", "kind": "table",
+         "columns": [["month", "Month", "text"], ["withheld", "Withheld", "currency"], ["remitted", "Remitted", "currency"],
+                     ["difference", "Difference", "currency"]], "rows": month_rows,
+         "note": f"Remitted = the BRA payments recorded under {BB_RECORDS_FIX}."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+def bb_nis_schedule_sections(rows: list, ceiling: float, payments: list, period_label: str) -> dict:
+    """NIS contribution schedule (specimen): per employee the NIS number, gross, insurable earnings (capped at the
+    monthly ceiling), NIS employee 11% / employer 12.75%, and the Resilience and Regeneration levy on both sides
+    (uncapped), with totals, matched to the NIS payment recorded."""
+    out_rows, warnings = [], []
+    for r in rows:
+        gross = money(r["totalRemuneration"])
+        out_rows.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "nis": mask_id(r.get("nisNumber")),
+                         "gross": gross, "insurable": money(min(gross, ceiling)),
+                         "nisEmployee": money(r["nisEmployee"]), "nisEmployer": money(r["nisEmployer"]),
+                         "rrEmployee": money(r["rrLevyEmployee"]), "rrEmployer": money(r["rrLevyEmployer"])})
+    keys = ("gross", "insurable", "nisEmployee", "nisEmployer", "rrEmployee", "rrEmployer")
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in keys}
+    totals["due"] = money(totals["nisEmployee"] + totals["nisEmployer"] + totals["rrEmployee"] + totals["rrEmployer"])
+    if out_rows:
+        out_rows.append({"employee": "Total", "nis": "", **{k: totals[k] for k in keys}, "total": True})
+    paid, balance, result, pay_warnings = payment_check("NIS schedule", totals["due"], payments, "the NIS",
+                                                        BB_RECORDS_FIX, period_label)
+    warnings += pay_warnings
+    no_nis = [r for r in rows if not r.get("nisNumber")]
+    if no_nis:
+        warnings.append(warning("WARNING", "NIS_MISSING",
+                                f"No NIS number is recorded for {names(no_nis)}. Add it under {EMPLOYEE_FIX}."))
+    warnings.append(warning("INFO", "NIS_FORM_NUMBER",
+                            "No NIS form number is assumed: this is the contribution schedule in the specimen's layout. "
+                            "File it in the format the National Insurance and Social Security Service asks for."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_BB_PAY", "No finalized Barbados pay in this month: the NIS schedule is nil."))
+    summary = [
+        {"key": "due", "label": "NIS and R&R due (employee + employer)", "value": totals["due"], "type": "currency"},
+        {"key": "paid", "label": "Paid to the NIS (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "NIS contribution schedule", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["nis", "NIS number", "text"], ["gross", "Gross", "currency"],
+                     ["insurable", "Insurable earnings", "currency"], ["nisEmployee", "NIS employee", "currency"],
+                     ["nisEmployer", "NIS employer", "currency"], ["rrEmployee", "R&R employee", "currency"],
+                     ["rrEmployer", "R&R employer", "currency"]],
+         "rows": out_rows,
+         "note": f"Insurable earnings are capped at {ceiling:,.2f} a month; the Resilience and Regeneration levy is on "
+                 "all earnings (never capped)."},
+        {"key": "payment", "title": "Payment", "kind": "list", "rows": summary},
+        {"key": "payments", "title": "NIS payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {BB_RECORDS_FIX} -> NIS payment."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
