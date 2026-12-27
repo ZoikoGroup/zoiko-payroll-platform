@@ -12486,6 +12486,11 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (Pensionable Earnings / Pension)"),
     ],
+    # Caribbean reports P5 (2026-12-27): Cayman Islands pension and health reports, one employer-wide document a month.
+    "KY_PENSION_EVENTS": [("employer_info", "Employer Information"), ("totals", "Commencements and Terminations")],
+    "KY_PENSION_RECON": [("employer_info", "Employer Information"), ("totals", "Required, Deducted and Remitted")],
+    "KY_HEALTH_REGISTER": [("employer_info", "Employer Information"), ("totals", "Health Cover")],
+    "KY_HEALTH_PREMIUM": [("employer_info", "Employer Information"), ("totals", "Premiums and Recovery")],
     # Germany Lohnsteuerbescheinigung (annual wage tax certificate) — per
     # EMPLOYEE, triggered by tax-year end, generated via the same generic
     # generate_uk_employee_report engine as P60/T4/Form 130 (never
@@ -13994,6 +13999,9 @@ _CATALOG_GENERATORS = {
     ("BS", "BS_NIB_PAYMENT_EVIDENCE"): "bs_month",
     ("BS", "BS_NIB_ARREARS"): "bs_month",
     ("BS", "BS_NIB_ANNUAL_STATEMENT"): "bs_employee_year",
+    # Caribbean reports P5 (2026-12-27): every Cayman Islands report is one employer-wide document a month.
+    **{("KY", t): "ky_month" for t in ("KY_PENSION_SUBMISSION", "KY_PENSION_EVENTS", "KY_PENSION_RECON",
+                                        "KY_HEALTH_REGISTER", "KY_HEALTH_PREMIUM")},
     # Dominican Republic monthly forms (Bugs 15/16, 2026-12-16): one employer-wide document per calendar month.
     **{("DO", t): "do_month" for t in DO_MONTH_REPORT_TYPES},
     # Caribbean reports P2 (2026-12-27): IR-13 is one employer-wide annual declaration with a row per employee.
@@ -26760,22 +26768,19 @@ _KY_REPORT_FINALIZED_STATUSES = (
 )
 
 
-def generate_ky_pension_submission(
-    db: Session, organization_id: int, report_template_id: int, year: int, month: int,
-    actor_id: Optional[int] = None,
-) -> GeneratedReport:
-    """Cayman Islands's monthly Pension contribution submission. Per-
-    employee rows for the calendar month plus an employer-totals row,
-    summed from real FINALIZED KY PayslipItems (never Draft/Review) —
-    see this section's own module-level note on the plan/provider
-    grouping gap."""
-    template = get_report_template(db, report_template_id)
-    if template.report_type != "KY_PENSION_SUBMISSION":
-        raise BadRequestException(f"generate_ky_pension_submission is only for KY_PENSION_SUBMISSION templates, not {template.report_type!r}.")
-    if template.status != "Active":
-        raise BadRequestException(template_not_active_message(template))
-    period_start, period_end = _gy_month_date_range(year, month)
-    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+KY_PENSION_DUE_DAY = 15             # pension contributions for month M: 15th of M+1
+
+
+def ky_pension_due_date(year: int, month: int) -> date:
+    """Cayman Islands pension contributions for month M are due by the 15th of month M+1 (a weekend moves to the next
+    working day)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, KY_PENSION_DUE_DAY))
+
+
+def _ky_month_rows(db: Session, organization_id: int, period_start: date, period_end: date) -> list:
+    """One row per employee of the month's finalized Cayman Islands payslips (never Draft / Review): member number,
+    pensionable earnings and pension employee / employer."""
+    from app.modules.payroll import caribbean_reports as cr
 
     items = (
         db.query(PayslipItem)
@@ -26788,80 +26793,222 @@ def generate_ky_pension_submission(
         )
         .all()
     )
-
     z = Decimal("0")
     by_employee: dict = {}
     for i in items:
         by_employee.setdefault(i.employee_id, []).append(i)
-
-    employee_rows = []
+    people = _report_employees(db, organization_id, list(by_employee))
+    rows = []
     for employee_id, emp_items in by_employee.items():
-        employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
+        employee = people.get(employee_id)
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((_contribution_pay(i) for i in emp_items), z)
-        pension_employee = sum((i.employee_pension or z for i in emp_items), z)
-        pension_employer = sum((i.employer_pension or z for i in emp_items), z)
-        employee_rows.append({
+        rows.append({
             "employeeId": employee_id,
             "employeeName": employee.name if employee else emp_items[0].employee_name,
             "employeeCode": employee.employee_code if employee else None,
-            "pensionMemberNumber": cf.get("nib_member_number"),
-            "pensionableEarnings": float(gross),
-            "pensionEmployee": float(pension_employee), "pensionEmployer": float(pension_employer),
+            "pensionMemberNumber": cr.ky_member_number(cf),
+            "pensionableEarnings": float(sum((_contribution_pay(i) for i in emp_items), z)),
+            "pensionEmployee": float(sum((i.employee_pension or z for i in emp_items), z)),
+            "pensionEmployer": float(sum((i.employer_pension or z for i in emp_items), z)),
         })
-    employee_rows.sort(key=lambda r: r["employeeName"] or "")
+    rows.sort(key=lambda r: r["employeeName"] or "")
+    return rows
 
-    box_values = {
-        "employer_name": company.name if company else None,
-        "total_employee_count": len(employee_rows),
-        "total_pensionable_earnings": float(sum((_contribution_pay(i) for i in items), z)),
-        "total_pension_employee": float(sum((i.employee_pension or z for i in items), z)),
-        "total_pension_employer": float(sum((i.employer_pension or z for i in items), z)),
-    }
-    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
 
-    rendered_data = {
-        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
-        "employer": values,
-        "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
-        "employeeRows": employee_rows,
-        "employerTotals": box_values,
-        "knownGaps": [
-            "KY-009's real submission groups contributions BY PLAN/PROVIDER — this platform has no "
-            "per-employee pension-plan/provider field, so every employee is reported under a single "
-            "implicit bucket rather than a fabricated provider breakdown.",
-            "Employee address and KY-009's own real field ordering/layout were not re-acquired for "
-            "this pass — only real, engine-computed figures (gross pay, mandatory pension employee/"
-            "employer) are populated.",
-        ],
-    }
+def _ky_pension_parameters(db: Session, organization_id: int, on: date) -> dict:
+    """The monthly pensionable cap (annual cap / 12) and the employee / employer rates the Cayman Islands payroll
+    engine uses on `on`."""
+    from app.modules.payroll.engine.countries import cayman_islands as ky_engine
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
 
-    scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
-    existing = (
-        db.query(GeneratedReport)
-        .filter(
-            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
-            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
-        )
-        .first()
-    )
-    if existing:
-        existing.status = "Superseded"
-        db.add(existing)
+    rate_map = _resolve_effective_rate_inputs(db, organization_id, "KY", on,
+                                              _org_uses_canonical_tax_pack(db, organization_id))[0] or {}
+    cap = resolve_jurisdiction_parameter(rate_map, "ky_pension_annual_cap", ky_engine._KY_PENSION_ANNUAL_CAP, country="KY")
+    ee = resolve_jurisdiction_parameter(rate_map, "ky_pension", ky_engine._KY_PENSION_EMPLOYEE_RATE, side="employee",
+                                        country="KY")
+    er = resolve_jurisdiction_parameter(rate_map, "ky_pension", ky_engine._KY_PENSION_EMPLOYER_RATE, side="employer",
+                                        country="KY")
+    return {"monthlyCap": round(float(cap) / 12, 2), "rates": (float(ee), float(er))}
 
-    row = GeneratedReport(
-        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
-        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
-        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=str(year), reporting_period=f"{year}-{month:02d}",
-        status="Generated", generated_by_id=actor_id,
-        rendered_data=rendered_data, reconciliation=None,
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    row.document_scope = template.document_scope
-    return row
+
+def _ky_employer(db: Session, organization_id: int) -> dict:
+    ids = employer_registration_ids(db, organization_id)
+    months = str(ids.get("ky_pension_waiting_months") or "").strip()
+    return {"name": _report_employer_name(db, organization_id),
+            "number": (ids.get("nib_employer_number") or "").strip() or None,
+            "plan": (ids.get("pension_plan_name") or "").strip() or None,
+            "waitingMonths": int(months) if months.isdigit() else 9}
+
+
+def _ky_render(db: Session, template, year: int, month: int, box_values: dict, employer: dict, built: dict,
+               extra_warnings=()) -> dict:
+    from app.modules.payroll import caribbean_reports as cr
+
+    rendered = _do_month_base(db, template, year, month, box_values)
+    warnings = list(extra_warnings)
+    if not employer["number"]:
+        warnings.append(cr.warning("WARNING", "PENSION_EMPLOYER_MISSING",
+                                   f"Your pension employer number isn't set. Add it under {cr.EMPLOYER_FIX} -> Pension "
+                                   "employer number."))
+    rendered.update({
+        "dueDate": ky_pension_due_date(year, month).isoformat(),
+        "formDetails": cr.employee_details(employer["name"], [("pension_employer", "Pension employer number",
+                                                               employer["number"]),
+                                                              ("plan", "Pension plan", employer["plan"])])
+                       + [{"key": "period", "label": "Period", "value": _do_month_label(year, month)}],
+        "formSections": built["formSections"],
+        "validation": warnings + built["warnings"],
+    })
+    return rendered
+
+
+def generate_ky_pension_submission(
+    db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Pension remittance schedule (Caribbean reports P5, 2026-12-27): per employee the pension member number,
+    gross, pensionable earnings capped at the monthly share of the annual cap the payroll engine uses, employee 5% and
+    employer 5% from finalized Cayman Islands payslips, due the 15th of the next month."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template = _do_month_template(db, report_template_id, "KY_PENSION_SUBMISSION", "generate_ky_pension_submission")
+    period_start, period_end = _gy_month_date_range(year, month)
+    rows = _ky_month_rows(db, organization_id, period_start, period_end)
+    params = _ky_pension_parameters(db, organization_id, period_end)
+    built = cr.ky_pension_schedule_sections(rows, params["monthlyCap"], _do_month_label(year, month))
+    employer = _ky_employer(db, organization_id)
+    total = lambda key: round(sum(r[key] for r in rows), 2)
+    box_values = {"employer_name": employer["name"], "total_employee_count": len(rows),
+                  "total_pensionable_earnings": total("pensionableEarnings"),
+                  "total_pension_employee": total("pensionEmployee"), "total_pension_employer": total("pensionEmployer")}
+    rendered = _ky_render(db, template, year, month, box_values, employer, built)
+    rendered["employeeRows"] = rows
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def _ky_employees(db: Session, organization_id: int) -> list:
+    from app.core.authz.scopes import organization_scoped
+
+    return organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.country_code == "KY").all()
+
+
+def _add_months(day: date, months: int) -> date:
+    import calendar as _calendar
+
+    index = day.year * 12 + day.month - 1 + months
+    year, month = index // 12, index % 12 + 1
+    return date(year, month, min(day.day, _calendar.monthrange(year, month)[1]))
+
+
+def generate_ky_pension_events(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                               actor_id: Optional[int] = None) -> GeneratedReport:
+    """Pension commencements and terminations (Caribbean reports P5, 2026-12-27): Cayman Islands employees whose
+    pension starts in the month (a Caymanian from the joining date, a work-permit holder after the waiting period in
+    the employer settings) or who left in the month."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template = _do_month_template(db, report_template_id, "KY_PENSION_EVENTS", "generate_ky_pension_events")
+    period_start, period_end = _gy_month_date_range(year, month)
+    employer = _ky_employer(db, organization_id)
+    events, missing = [], []
+    for emp in _ky_employees(db, organization_id):
+        cf = emp.compliance_fields or {}
+        status = (cf.get("ky_status") or "").strip().upper()
+        joined = emp.date_of_joining
+        if joined:
+            if status == "CAYMANIAN":
+                start, basis = joined, "Caymanian: from the first day"
+            elif status == "WORK_PERMIT":
+                start = _add_months(joined, employer["waitingMonths"])
+                basis = f"Work permit: after {employer['waitingMonths']} months"
+            else:
+                start, basis = None, None
+                if _add_months(joined, employer["waitingMonths"]) >= period_start and joined <= period_end:
+                    missing.append({"employeeName": emp.name})
+            if start and period_start <= start <= period_end:
+                events.append({"employeeId": emp.id, "employee": emp.name,
+                               "status": "Caymanian" if status == "CAYMANIAN" else "Work permit",
+                               "event": "Commencement", "eventDate": start.isoformat(), "basis": basis})
+        if emp.date_of_leaving and period_start <= emp.date_of_leaving <= period_end:
+            events.append({"employeeId": emp.id, "employee": emp.name,
+                           "status": {"CAYMANIAN": "Caymanian", "WORK_PERMIT": "Work permit"}.get(status, cr.NOT_RECORDED),
+                           "event": "Termination", "eventDate": emp.date_of_leaving.isoformat(), "basis": "Leaving date"})
+    events.sort(key=lambda e: (e["eventDate"], e["employee"] or ""))
+    built = cr.ky_pension_events_sections(events, missing, _do_month_label(year, month))
+    box_values = {"employer_name": employer["name"],
+                  "total_commencements": sum(1 for e in events if e["event"] == "Commencement"),
+                  "total_terminations": sum(1 for e in events if e["event"] == "Termination")}
+    rendered = _ky_render(db, template, year, month, box_values, employer, built)
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ky_pension_recon(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """Pension reconciliation (Caribbean reports P5, 2026-12-27): per employee the contribution required at the
+    engine's rates on capped pensionable earnings against what payroll deducted, and in total against the remittances
+    recorded (with the provider's allocation and acknowledgement); a remittance after the due date is listed."""
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    template = _do_month_template(db, report_template_id, "KY_PENSION_RECON", "generate_ky_pension_recon")
+    period_start, period_end = _gy_month_date_range(year, month)
+    rows = _ky_month_rows(db, organization_id, period_start, period_end)
+    params = _ky_pension_parameters(db, organization_id, period_end)
+    remittances = statutory_records.active_records(db, organization_id, "KY_PENSION_REMITTANCE", f"{year}-{month:02d}")
+    built = cr.ky_pension_recon_sections(rows, params["rates"], params["monthlyCap"], remittances,
+                                         ky_pension_due_date(year, month), _do_month_label(year, month))
+    employer = _ky_employer(db, organization_id)
+    box_values = {"employer_name": employer["name"], "total_required": built["totals"]["required"],
+                  "total_deducted": built["totals"]["deducted"], "total_remitted": built["remitted"]}
+    rendered = _ky_render(db, template, year, month, box_values, employer, built)
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def _ky_employed_in(db: Session, organization_id: int, period_start: date, period_end: date) -> list:
+    return [{"employeeId": e.id, "name": e.name, "fields": e.compliance_fields or {}}
+            for e in sorted(_ky_employees(db, organization_id), key=lambda e: e.name or "")
+            if (not e.date_of_joining or e.date_of_joining <= period_end)
+            and (not e.date_of_leaving or e.date_of_leaving >= period_start)]
+
+
+def generate_ky_health_register(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                actor_id: Optional[int] = None) -> GeneratedReport:
+    """Health coverage register (Caribbean reports P5, 2026-12-27): every Cayman Islands employee in employment in the
+    month with the insurer, policy, cover start and the date the employee was told (warns when no cover is recorded or
+    the notice was late). From the health fields on the employee record."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template = _do_month_template(db, report_template_id, "KY_HEALTH_REGISTER", "generate_ky_health_register")
+    period_start, period_end = _gy_month_date_range(year, month)
+    employees = _ky_employed_in(db, organization_id, period_start, period_end)
+    built = cr.ky_health_register_sections(employees, period_end)
+    employer = _ky_employer(db, organization_id)
+    box_values = {"employer_name": employer["name"], "total_employee_count": len(employees),
+                  "total_covered": sum(1 for e in employees
+                                       if e["fields"].get("health_insurer") and e["fields"].get("health_policy_number"))}
+    rendered = _ky_render(db, template, year, month, box_values, employer, built)
+    rendered.pop("dueDate", None)
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ky_health_premium(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                               actor_id: Optional[int] = None) -> GeneratedReport:
+    """Health premium and recovery reconciliation (Caribbean reports P5, 2026-12-27): per employee the monthly premium,
+    the share recovered from the employee and the employer's cost, against the premiums paid to the insurer. Report
+    only: payroll does not deduct the premium."""
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    template = _do_month_template(db, report_template_id, "KY_HEALTH_PREMIUM", "generate_ky_health_premium")
+    period_start, period_end = _gy_month_date_range(year, month)
+    employees = _ky_employed_in(db, organization_id, period_start, period_end)
+    payments = statutory_records.active_records(db, organization_id, "KY_HEALTH_PREMIUM_PAYMENT", f"{year}-{month:02d}")
+    built = cr.ky_health_premium_sections(employees, payments, _do_month_label(year, month))
+    employer = _ky_employer(db, organization_id)
+    box_values = {"employer_name": employer["name"], "total_premium": built["totals"]["premium"],
+                  "total_recovered": built["totals"]["recovered"], "total_employer_cost": built["totals"]["employerCost"],
+                  "total_paid": built["paid"]}
+    rendered = _ky_render(db, template, year, month, box_values, employer, built)
+    rendered.pop("dueDate", None)
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
 
 
 # Hong Kong's report generators, preflight and employer readiness live in the

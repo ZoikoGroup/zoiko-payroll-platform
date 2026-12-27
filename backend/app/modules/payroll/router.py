@@ -6904,6 +6904,70 @@ def generate_ky_pension_submission(
     )
 
 
+@payroll_router.post(
+    "/ky/reports/pension-events", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Cayman Islands pension commencement and termination report for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ky_pension_events(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ky_pension_events(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ky/reports/pension-recon", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Cayman Islands pension reconciliation (required, deducted, remitted, allocated) for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ky_pension_recon(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ky_pension_recon(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ky/reports/health-register", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Cayman Islands health coverage register for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ky_health_register(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ky_health_register(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ky/reports/health-premium", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Cayman Islands health premium and recovery reconciliation for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ky_health_premium(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ky_health_premium(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
 @payroll_router.get(
     "/generated-reports/{generated_report_id}/rti-xml",
     summary="Download a FPS/EPS/P45 GeneratedReport as HMRC RTI-shaped XML (correctly shaped, not yet transmittable)",

@@ -669,6 +669,10 @@ POST,/api/payroll/jurisdictions/entitled,tenant_config,create,entitled,org_admin
 POST,/api/payroll/jurisdictions/entitled/replace-primary,tenant_config,create,replace-primary,org_admin,tenant,,,payroll_employees,yes,reviewed: country entitlement reads per-country employee counts only; no worker row returned
 DELETE,/api/payroll/jurisdictions/entitled/{country_code},tenant_config,delete,entitled,org_admin,tenant,,,payroll_employees,yes,reviewed: country entitlement reads per-country employee counts only; no worker row returned
 POST,/api/payroll/jurisdictions/entitled/{country_code}/primary,tenant_config,create,primary,org_admin,tenant,,,payroll_employees,yes,reviewed: country entitlement reads per-country employee counts only; no worker row returned
+POST,/api/payroll/ky/reports/health-premium,worker,create,health-premium,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_statutory_records,no,
+POST,/api/payroll/ky/reports/health-register,worker,create,health-register,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports,no,
+POST,/api/payroll/ky/reports/pension-events,worker,create,pension-events,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports,no,
+POST,/api/payroll/ky/reports/pension-recon,worker,create,pension-recon,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_statutory_records|payslip_items,no,
 POST,/api/payroll/ky/reports/pension-submission,worker,create,pension-submission,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 GET,/api/payroll/leave-requests,worker,read,leave-requests,org_admin|payroll_admin|support_temp,tenant,,,payroll_attendance_records|payroll_employees|payroll_ie_statutory_sick_leave_records|payroll_leave_allocations|payroll_leave_requests,no,
 POST,/api/payroll/leave-requests,worker,create,leave-requests,org_admin|payroll_admin,tenant,,,payroll_attendance_records|payroll_employees|payroll_ie_statutory_sick_leave_records|payroll_leave_requests,no,

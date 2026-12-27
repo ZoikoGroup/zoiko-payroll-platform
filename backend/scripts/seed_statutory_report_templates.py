@@ -2587,6 +2587,54 @@ def seed_cayman_islands(db):
         ],
     )
 
+    # Caribbean reports P5 (2026-12-27): pension events and reconciliation, health register and premium - one
+    # employer-wide document a month each. Values are computed by the generate_ky_* functions; source columns are
+    # placeholders (the schema requires one).
+    print("Seeding Cayman Islands pension events, pension reconciliation, health register and health premium...")
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+    ])
+    for spec in _ky_templates(employer):
+        _seed_template(db, country="KY", reporting_year="2026", **spec)
+
+
+def _ky_templates(employer) -> list:
+    return [
+        dict(template_key="KY-PENSION-EVENTS", name="Pension Commencements and Terminations",
+             report_type="KY_PENSION_EVENTS", document_scope="AGGREGATE",
+             description="Monthly: employees whose pension starts (Caymanian from day one, work permit after the "
+                         "waiting period) or stops (leaving date).",
+             components=[employer, ("totals", "Commencements and Terminations", [
+                 ("total_commencements", "Commencements", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_terminations", "Terminations", "number", "PAYSLIP_ITEM", "gross_pay", None),
+             ])]),
+        dict(template_key="KY-PENSION-RECON", name="Pension Reconciliation", report_type="KY_PENSION_RECON",
+             document_scope="AGGREGATE",
+             description="Monthly: pension required, deducted on payroll, remitted and allocated by the provider.",
+             components=[employer, ("totals", "Required, Deducted and Remitted", [
+                 ("total_required", "Required", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                 ("total_deducted", "Deducted on Payroll", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                 ("total_remitted", "Remitted", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+             ])]),
+        dict(template_key="KY-HEALTH-REGISTER", name="Health Coverage Register", report_type="KY_HEALTH_REGISTER",
+             document_scope="AGGREGATE",
+             description="Monthly: insurer, policy, cover start and notice date for every employee in employment.",
+             components=[employer, ("totals", "Health Cover", [
+                 ("total_employee_count", "Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_covered", "Covered", "number", "PAYSLIP_ITEM", "gross_pay", None),
+             ])]),
+        dict(template_key="KY-HEALTH-PREMIUM", name="Health Premium and Recovery Reconciliation",
+             report_type="KY_HEALTH_PREMIUM", document_scope="AGGREGATE",
+             description="Monthly: premium, share recovered from the employee, employer cost and premiums paid to the "
+                         "insurer. Report only - payroll does not deduct the premium.",
+             components=[employer, ("totals", "Premiums and Recovery", [
+                 ("total_premium", "Premiums", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_recovered", "Recovered from Employees", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_employer_cost", "Employer Cost", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_paid", "Paid to the Insurer", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+             ])]),
+    ]
+
 
 def seed_dominican_republic(db):
     """Dominican Republic statutory report templates (all Draft) and their 2026 due dates. Called by run() and,

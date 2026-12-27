@@ -1981,6 +1981,28 @@ export const generateBsC10 = async (payload) => {
   });
 };
 
+// Caribbean reports P5 (2026-12-27): Cayman Islands pension and health reports, one per month.
+export const generateKyPensionSubmission = async (payload) =>
+  await api.post("/api/payroll/ky/reports/pension-submission", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateKyPensionEvents = async (payload) =>
+  await api.post("/api/payroll/ky/reports/pension-events", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateKyPensionRecon = async (payload) =>
+  await api.post("/api/payroll/ky/reports/pension-recon", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateKyHealthRegister = async (payload) =>
+  await api.post("/api/payroll/ky/reports/health-register", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateKyHealthPremium = async (payload) =>
+  await api.post("/api/payroll/ky/reports/health-premium", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+
 // Caribbean reports P4 (2026-12-27): NIB payment and arrears per month; annual NIB statement per employee and year.
 export const generateBsNibArrears = async (payload) => {
   return await api.post("/api/payroll/bahamas/reports/nib-arrears", {

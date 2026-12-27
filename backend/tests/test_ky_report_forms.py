@@ -241,3 +241,82 @@ def test_generate_ky_pension_submission_regenerating_supersedes_prior(db, organi
     db.refresh(first)
     assert first.status == "Superseded"
     assert second.status == "Generated"
+
+
+# ── Caribbean reports P5 (2026-12-27): pension schedule, events, reconciliation, health register and premium ─────
+
+def _seed_ky_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _ky_templates, _seed_template
+
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+    ])
+    (definition,) = [t for t in _ky_templates(employer) if t["report_type"] == report_type]
+    template = _seed_template(db, country="KY", reporting_year="2026", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_ky_specimen_pension_and_health_reports(db, organization):
+    """Specimen employee Michelle: CI$5,400 a month, pension 270 / 270 (under the CI$7,250 monthly cap). The schedule
+    masks the member number and shows no income tax; the reconciliation flags a late remittance; events list a
+    Caymanian from day one and a work-permit holder after 9 months; the health reports warn on a late notice and keep
+    the premium out of pay."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_kyp5@test.example.com")
+    approver = _make_user(db, "approver_kyp5@test.example.com")
+    _make_company(db, organization.id, country="KY")
+    michelle = _make_ky_employee(db, organization.id, code="KYP5A", name="Michelle Ebanks", country_code="KY",
+                                 date_of_joining=date(2026, 5, 4), compliance_fields={
+                                     "pension_member_number": "PM-778812", "ky_status": "CAYMANIAN",
+                                     "health_insurer": "CINICO", "health_policy_number": "POL-1",
+                                     "health_effective_date": "2026-05-04", "health_notice_date": "2026-05-29",
+                                     "health_monthly_premium": "400", "health_recovery_pct": "50"})
+    _make_ky_employee(db, organization.id, code="KYP5B", name="Ravi Permit", country_code="KY",
+                      date_of_joining=date(2025, 8, 10), compliance_fields={"ky_status": "WORK_PERMIT"})
+    _make_ky_run_with_payslip(db, organization.id, michelle.id, date(2026, 5, 29), employee_name="Michelle Ebanks",
+                              gross_pay=5400, employee_pension=270, employer_pension=270)
+
+    schedule = service.generate_ky_pension_submission(
+        db, organization.id, _build_ky_pension_submission_template(db, creator, approver, key="KY-P5-SCHEDULE").id,
+        2026, 5, actor_id=creator.id).rendered_data
+    assert schedule["formSections"][0]["key"] == "categoryA"
+    row = {r["employee"]: r for r in schedule["formSections"][1]["rows"]}["Michelle Ebanks"]
+    assert (row["pensionable"], row["employeePension"], row["employerPension"]) == (5400.0, 270.0, 270.0)
+    assert row["member"] == "XX-XX8812" and schedule["dueDate"] == "2026-06-15"
+    assert "PENSION_EMPLOYER_MISSING" in [w["code"] for w in schedule["validation"]]
+    assert "knownGaps" not in schedule
+
+    records.record(db, organization.id, record_type="KY_PENSION_REMITTANCE", period_key="2026-05",
+                   data={"amount": 540, "paidDate": "2026-06-20", "reference": "R-5", "allocatedAmount": 540})
+    recon = service.generate_ky_pension_recon(
+        db, organization.id, _seed_ky_template(db, "KY_PENSION_RECON", creator, approver).id, 2026, 5,
+        actor_id=creator.id).rendered_data
+    rrow = {r["employee"]: r for r in recon["formSections"][1]["rows"]}["Michelle Ebanks"]
+    assert (rrow["required"], rrow["deducted"], rrow["difference"]) == (540.0, 540.0, 0.0)
+    codes = [w["code"] for w in recon["validation"]]
+    assert "LATE_REMITTANCE" in codes and "REMITTANCE_DIFFERS" not in codes
+
+    events = service.generate_ky_pension_events(
+        db, organization.id, _seed_ky_template(db, "KY_PENSION_EVENTS", creator, approver).id, 2026, 5,
+        actor_id=creator.id).rendered_data
+    starts = {e["employee"]: e["eventDate"] for e in events["formSections"][1]["rows"]}
+    assert starts == {"Michelle Ebanks": "2026-05-04", "Ravi Permit": "2026-05-10"}
+
+    register = service.generate_ky_health_register(
+        db, organization.id, _seed_ky_template(db, "KY_HEALTH_REGISTER", creator, approver).id, 2026, 5,
+        actor_id=creator.id).rendered_data
+    status = {r["employee"]: r["status"] for r in register["formSections"][0]["rows"]}
+    assert status == {"Michelle Ebanks": "Notice late", "Ravi Permit": "No cover recorded"}
+
+    premium = service.generate_ky_health_premium(
+        db, organization.id, _seed_ky_template(db, "KY_HEALTH_PREMIUM", creator, approver).id, 2026, 5,
+        actor_id=creator.id).rendered_data
+    prow = {r["employee"]: r for r in premium["formSections"][0]["rows"]}["Michelle Ebanks"]
+    assert (prow["premium"], prow["recovered"], prow["employerCost"]) == (400.0, 200.0, 200.0)
+    codes = [w["code"] for w in premium["validation"]]
+    assert "PREMIUM_NOT_DEDUCTED" in codes and "HEALTH_PREMIUM_MISSING" in codes
+    assert service._catalog_generator("KY", "KY_HEALTH_PREMIUM") == "ky_month"
