@@ -1192,6 +1192,7 @@ def preview_run(
     if not data.period_start or not data.period_end:
         raise BadRequestException("Choose the pay period (start and end date) before calculating payroll.")
     service.enforce_run_period_not_future(db, current_user.organization_id, data.period_start, data.period_end)
+    service.enforce_pay_date_in_period(data.period_start, data.period_end, data.pay_date)     # Bug 17; no pay date -> not checked
     return service.preview_payroll_run(
         db, current_user.organization_id, data.employee_ids, data.country,
         data.period_start, data.period_end, data.calculation_mode, pay_date=data.pay_date,

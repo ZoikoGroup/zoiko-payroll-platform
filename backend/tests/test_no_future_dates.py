@@ -184,3 +184,48 @@ def test_attendance_check_refuses_a_reversed_period(db, organization):
 
     with pytest.raises(BadRequestException, match="cannot be before the start date"):
         check_attendance_readiness(db, organization.id, date(2026, 12, 2), date(2026, 12, 1))
+
+
+# ── Bug 17 (2026-12-28): the pay date must be in [period start, period end + 31 days] ──
+
+@pytest.mark.parametrize("pay_date,message", [
+    (date(2026, 6, 1), "is before the pay period"),           # a September run paid on 1 June (QA payslip-1931)
+    (date(2026, 11, 1), "more than 31 days after"),
+])
+def test_a_pay_date_outside_the_period_is_refused(pay_date, message):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.service import enforce_pay_date_in_period
+
+    with pytest.raises(BadRequestException) as err:
+        enforce_pay_date_in_period(date(2026, 9, 1), date(2026, 9, 30), pay_date)
+    assert message in str(err.value.detail) and "01-09-2026 to 31-10-2026" in str(err.value.detail)
+
+
+def test_a_pay_date_inside_the_window_and_off_cycle_runs_are_allowed():
+    from app.modules.payroll.service import enforce_pay_date_in_period
+
+    for ok in (date(2026, 9, 1), date(2026, 9, 30), date(2026, 10, 31)):
+        enforce_pay_date_in_period(date(2026, 9, 1), date(2026, 9, 30), ok)
+    enforce_pay_date_in_period(date(2026, 9, 1), date(2026, 9, 30), date(2026, 6, 1), off_cycle=True)
+    enforce_pay_date_in_period(date(2026, 9, 1), date(2026, 9, 30), None)
+
+
+def test_api_refuses_a_bad_pay_date_on_preview_create_edit_and_generate(db, organization, monkeypatch):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollRun
+
+    _clock(monkeypatch, 2026, 12, 15, 12)
+    monkeypatch.setattr(service, "enforce_attendance_readiness", lambda *a, **k: None)
+    emp = _emp(db, organization)
+    body = {**_body(emp, "2026-11-01", "2026-11-30"), "payDate": "2026-06-01"}
+    with _http(db, organization) as client:
+        preview = client.post("/api/payroll/runs/preview", json=body)
+        created = client.post("/api/payroll/runs", json=body)
+        assert db.query(PayrollRun).count() == 0
+        run = _draft(db, organization, *NOV)
+        edited = client.put(f"/api/payroll/runs/{run.id}", json={"pay_date": "2026-06-01"})
+        run.pay_date = date(2026, 6, 1)                        # a run saved before the rule existed
+        db.commit()
+        generated = client.post(f"/api/payroll/runs/{run.id}/generate-payslips", json={})
+    for response in (preview, created, edited, generated):
+        assert response.status_code == 400 and "before the pay period" in response.text, response.text

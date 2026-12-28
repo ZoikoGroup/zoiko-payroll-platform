@@ -22,7 +22,7 @@ import { CALCULATION_MODE_LABELS, getContributionColumns } from "../../../servic
 import CountryTotalsTable from "../../../components/payroll/CountryTotalsTable";
 import { getCurrencyForJurisdiction } from "../../../utils/currency";
 import CountryFlag from "../../../components/jurisdiction/CountryFlag";
-import { PERIOD_NOT_ENDED, addDays, lastCompletedPeriod, periodFrom, periodOptions, startsOnAnyDay } from "./payPeriods";
+import { PERIOD_NOT_ENDED, addDays, lastCompletedPeriod, payDateRange, periodFrom, periodOptions, startsOnAnyDay } from "./payPeriods";
 import { employeeSearchFields, matchesSearch } from "../../../utils/search";
 import { useSearchInput } from "../../../utils/useSearchInput";
 
@@ -234,7 +234,9 @@ function PayPeriodFields({ config, onConfigChange, period }) {
           <label htmlFor="run-pay-date" className={FIELD_LABEL}>Pay date</label>
           <div className="relative">
             <FieldIcon icon={Calendar} />
-            <input id="run-pay-date" type="date" value={config.payDate} onChange={(e) => onConfigChange({ payDate: e.target.value })} className={FIELD_INPUT} />
+            <input id="run-pay-date" type="date" value={config.payDate} onChange={(e) => onConfigChange({ payDate: e.target.value })} className={FIELD_INPUT}
+              min={payDateRange(config.periodStart, config.periodEnd).min || undefined}
+              max={payDateRange(config.periodStart, config.periodEnd).max || undefined} />
           </div>
         </div>
         <div>

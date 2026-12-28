@@ -42171,6 +42171,27 @@ def enforce_run_period_not_future(db: Session, organization_id: int, period_star
         f"{(period_end + timedelta(days=1)).isoformat()}. To run the current period early, turn on 'Allow payroll before the period ends' in Payroll Policy.")
 
 
+PAY_DATE_MAX_DAYS_AFTER_PERIOD = 31
+
+
+def enforce_pay_date_in_period(period_start: date, period_end: date, pay_date: Optional[date], off_cycle: bool = False) -> None:
+    """Bug 17 (2026-12-28): a regular run's pay date must fall on or after the period start and at most 31 days after the period
+    end. Nothing checked it, so a September 2026 run could be paid on 01-Jun-2026 - and the pay date decides the tax year, the
+    rate pack, the year-to-date totals and the year-end forms. Off-cycle runs (aguinaldo, PTU, final pay, holiday advance,
+    corrections) are exempt. The wizard applies the same rule (payPeriods.js payDateProblem)."""
+    if off_cycle or pay_date is None or period_start is None or period_end is None:
+        return
+    latest = period_end + timedelta(days=PAY_DATE_MAX_DAYS_AFTER_PERIOD)
+    if pay_date < period_start:
+        raise BadRequestException(
+            f"Pay date {pay_date:%d-%m-%Y} is before the pay period ({period_start:%d-%m-%Y} to {period_end:%d-%m-%Y}). "
+            f"Choose a pay date from {period_start:%d-%m-%Y} to {latest:%d-%m-%Y}.")
+    if pay_date > latest:
+        raise BadRequestException(
+            f"Pay date {pay_date:%d-%m-%Y} is more than {PAY_DATE_MAX_DAYS_AFTER_PERIOD} days after the pay period ends "
+            f"({period_end:%d-%m-%Y}). Choose a pay date from {period_start:%d-%m-%Y} to {latest:%d-%m-%Y}.")
+
+
 def enforce_existing_run_period(db: Session, run: PayrollRun, organization_id: int) -> None:
     """The same rule for a run that already exists (generate, recalculate, approve, authorize, pay). Off-cycle runs (aguinaldo,
     PTU, final pay, holiday advance, corrections) are legally paid inside or before their period, so they are exempt."""
@@ -42182,6 +42203,7 @@ def enforce_existing_run_period(db: Session, run: PayrollRun, organization_id: i
             f"Pay period end date ({run.period_end:%d-%m-%Y}) cannot be before the start date ({run.period_start:%d-%m-%Y}). "
             "Delete this run and create it again with the right period.")
     enforce_run_period_not_future(db, organization_id, run.period_start, run.period_end)
+    enforce_pay_date_in_period(run.period_start, run.period_end, run.pay_date)      # off-cycle runs returned above
 
 
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
@@ -42209,6 +42231,11 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     run_countries = _run_employee_countries(db, organization_id, target_employee_ids)
     _validate_run_schedule_period(pay_schedule, data.period_start, data.period_end, run_countries)
     _check_run_schedule_countries(pay_schedule, run_countries)
+    import types as _types
+
+    from app.modules.payroll.pay_period_rules import is_off_cycle_run
+    enforce_pay_date_in_period(data.period_start, data.period_end, data.pay_date,
+                               off_cycle=is_off_cycle_run(_types.SimpleNamespace(mx_run_type=None, nz_payment_kind=data.nz_payment_kind)))
 
     # ── Existing-run guard: only one PayrollRun per org+period. If one
     # already exists, extend it with whichever requested employees aren't
@@ -42426,6 +42453,10 @@ def update_payroll_run(db: Session, run_id: int, data: PayrollRunUpdate, organiz
         _validate_run_schedule_period(run.pay_schedule or "Monthly", start, end, _run_employee_countries(
             db, organization_id, [i.employee_id for i in db.query(PayslipItem.employee_id).filter(PayslipItem.payroll_run_id == run.id)]))
         enforce_run_period_not_future(db, organization_id, start, end)
+    if changes.get("period_start") or changes.get("period_end") or changes.get("pay_date"):
+        from app.modules.payroll.pay_period_rules import is_off_cycle_run
+        enforce_pay_date_in_period(changes.get("period_start") or run.period_start, changes.get("period_end") or run.period_end,
+                                   changes.get("pay_date") or run.pay_date, off_cycle=is_off_cycle_run(run))
     for field, value in changes.items():
         setattr(run, field, value)
     db.commit()

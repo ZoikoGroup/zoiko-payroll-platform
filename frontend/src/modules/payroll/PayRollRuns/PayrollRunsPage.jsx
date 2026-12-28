@@ -26,7 +26,7 @@ import usePlanLimits, { blockedReason } from "../../../hooks/usePlanLimits";
 import PlanLimitHint from "../../../components/PlanLimitHint";
 import { useAuth } from "../../../context/AuthContext";
 import { chunkIds, previewInBatches } from "./previewBatches";
-import { lastCompletedPeriod, organizationToday, periodProblem } from "./payPeriods";
+import { lastCompletedPeriod, organizationToday, payDateProblem, periodProblem } from "./payPeriods";
 
 // Steps of the "Create New Run" wizard only (shown in the left panel while
 // creating a run). An existing run's progress is the real workflow
@@ -315,7 +315,15 @@ export default function PayrollRunsPage() {
   };
 
   const changeConfig = (changes) => {
-    setWizardConfig((c) => ({ ...c, ...changes }));
+    setWizardConfig((c) => {
+      const next = { ...c, ...changes };
+      // A new period keeps its pay date only when it still fits; otherwise the pay date becomes the period end (Bug 17).
+      if (("periodStart" in changes || "periodEnd" in changes) && !("payDate" in changes) && next.periodEnd
+          && payDateProblem(next)) {
+        next.payDate = next.periodEnd;
+      }
+      return next;
+    });
     resetCalculation();
     // A run already created in this wizard belongs to the previous period.
     createdEmployeeIdsRef.current = new Set();
