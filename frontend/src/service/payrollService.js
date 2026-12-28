@@ -691,6 +691,18 @@ export const revokeEmployeePayslipLinks = async (employeeId) =>
 export const getPayslipRequests = async (params = {}) => api.get("/api/payroll/payslip-requests", { params });
 export const resolvePayslipRequest = async (requestId, status, note) =>
   api.put(`/api/payroll/payslip-requests/${requestId}`, { status, note });
+// Duplicate-copy request: email the payslip to the employee and resolve the request.
+export const sendPayslipRequestCopy = async (requestId) =>
+  api.post(`/api/payroll/payslip-requests/${requestId}/send-copy`, {});
+// Open employee requests, for the badges (one row fetched; the count is `open`).
+export const getOpenPayslipRequestCount = async () => {
+  try {
+    const res = await api.get("/api/payroll/payslip-requests", { params: { status: "open", pageSize: 1 } });
+    return Number(res?.open) || 0;
+  } catch {
+    return 0;
+  }
+};
 export const getPayslipAcknowledgements = async (params = {}) => api.get("/api/payroll/payslip-acknowledgements", { params });
 
 // Payslips phase 5 — the employee's personal link (no login; the token is the

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -39,6 +40,8 @@ from app.core.search import employee_search_columns, search_filter
 from app.modules.payroll.models import (
     PayrollEmployee, PayrollRun, PayslipAccessEvent, PayslipAccessLink, PayslipItem, PayslipRequest, PayslipRevision,
 )
+
+logger = logging.getLogger("zoiko_payroll.payslip_access")
 
 PAYSLIP_LINK_DAYS = 30            # default link lifetime; per organisation in payslip settings (phase 8)
 TOKEN_MAX_LEN = 128
@@ -300,9 +303,106 @@ def public_raise_request(db: Session, raw_token: str, request_type: str, payslip
                              message=message or None, status="open")
         db.add(row)
         link.last_used_at = _now()
+        db.flush()
+        from app.core.authz.scopes import organization_scoped
+
+        employee = organization_scoped(db, PayrollEmployee, link.organization_id).filter(
+            PayrollEmployee.id == link.employee_id).first()
+        employee_name = getattr(employee, "name", None) or "An employee"
+        period = _request_period(db, row)
         db.commit()
         db.refresh(row)
-        return _public_request(row)
+        organization_id, request_id, employee_id = row.organization_id, row.id, row.employee_id
+
+    # Outside the employee-only tenant scope: the bell reads the organisation's
+    # admins and the activity log is organisation-wide. All best effort — the
+    # request is already saved.
+    label = REQUEST_TYPES.get(request_type, request_type)
+    from app.modules.payroll.service import ActivityStatus, log_activity
+    try:
+        _notify_admins_of_request(db, row, employee_name, period)
+        db.commit()
+        log_activity(db, organization_id, f"Payslip request #{request_id} raised by {employee_name} "
+                                          f"({label}{', ' + period if period else ''}).", ActivityStatus.INFO)
+    except Exception:  # noqa: BLE001
+        logger.warning("[payslip-request] bell / activity log failed for request %s", request_id)
+        db.rollback()
+    mail = email_employee_update(
+        db, organization_id, employee_id, "payslip_request_received", f"payslip-request:{request_id}:received",
+        "send_payslip_request_received_email", (label,),
+        {"pay_period": period or "", "message": message or ""},
+        # The employee is on the page through their link right now: no new link.
+        with_link=False)
+    row = db.query(PayslipRequest).filter(PayslipRequest.id == request_id).first()
+    return {**_public_request(row), "emailed": mail["emailed"]}
+
+
+def _request_period(db: Session, req: PayslipRequest) -> Optional[str]:
+    """The pay period of the payslip a request is about, if any."""
+    if not req.payslip_id:
+        return None
+    run = (db.query(PayrollRun).join(PayslipItem, PayslipItem.payroll_run_id == PayrollRun.id)
+           .filter(PayslipItem.id == req.payslip_id).first())
+    return run.period_label if run is not None else None
+
+
+def _notify_admins_of_request(db: Session, req: PayslipRequest, employee_name: str, period: Optional[str]) -> None:
+    """Bell notification to every active Org Admin (once per request). Never
+    raises and does not commit: a failed bell must not lose the request."""
+    from app.modules.billing.inapp import notify_org_admins
+
+    label = REQUEST_TYPES.get(req.request_type, req.request_type)
+    body = f"{period}. " if period else ""
+    if req.message:
+        body += req.message[:120] + ("..." if len(req.message) > 120 else "")
+    notify_org_admins(db, req.organization_id, kind="payslip_request",
+                      title=f"{employee_name} asked for: {label}", body=body.strip(),
+                      link="/payroll/payslips?tab=distribution&sub=requests",
+                      dedupe_key=f"payslip-request:{req.id}")
+
+
+def email_employee_update(db: Session, organization_id: int, employee_id: int, event: str, related: str,
+                          send_fn_name: str, send_args: tuple = (), send_kwargs: Optional[dict] = None, *,
+                          with_link: bool = True, actor_id: Optional[int] = None) -> dict:
+    """Best-effort email to the employee's own address (the one their payslip
+    email uses) about a request or a payslip withdrawal. Sent at most once per
+    `related` key, recorded in the email history. Never raises: the action it
+    reports is already saved.
+
+    Returns {"emailed": bool, "emailNote": None | "turned_off" | "no_email" |
+    "failed", "recipient": email or None}."""
+    from app.modules.payroll.payslip_settings import effective
+
+    try:
+        if not effective(db, organization_id)["email_request_updates"]:
+            return {"emailed": False, "emailNote": "turned_off", "recipient": None}
+        from app.core.authz.scopes import organization_scoped
+
+        employee = organization_scoped(db, PayrollEmployee, organization_id).filter(
+            PayrollEmployee.id == employee_id).first()
+        email = (getattr(employee, "email", None) or "").strip()
+        if not email:
+            return {"emailed": False, "emailNote": "no_email", "recipient": None}
+        from app.modules.communications.service import idempotency_key, queue_email
+        from app.services import email_service
+
+        access = {}
+        if with_link:
+            from app.modules.payroll.service import _issue_email_access_link
+
+            access = _issue_email_access_link(db, organization_id, employee_id, actor_id)
+            db.commit()
+        event_type = f"payroll.{event}"
+        queue_email(
+            "payroll", event_type, None, email, idempotency_key(organization_id, event_type, email, None, related),
+            getattr(email_service, send_fn_name), email, employee.name or "", *send_args,
+            send_kwargs={"organization_id": organization_id, **(send_kwargs or {}), **access},
+            organization_id=organization_id, actor_user_id=actor_id, db=db,
+        )
+        return {"emailed": True, "emailNote": None, "recipient": email}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[payslip-mail] %s email not sent for employee %s: %s", event, employee_id, type(exc).__name__)
+        return {"emailed": False, "emailNote": "failed", "recipient": None}
 
 
 def _public_request(r: PayslipRequest) -> dict:
@@ -458,7 +558,38 @@ def resolve_request(db: Session, organization_id: int, request_id: int, new_stat
     req.resolved_at = _now()
     db.commit()
     db.refresh(req)
-    return _public_request(req)
+    mail = email_employee_update(
+        db, organization_id, req.employee_id, "payslip_request_update", f"payslip-request:{req.id}:{new_status}",
+        "send_payslip_request_update_email", (REQUEST_TYPES.get(req.request_type, req.request_type), new_status),
+        {"note": note, "pay_period": _request_period(db, req) or ""}, actor_id=actor_id)
+    db.refresh(req)
+    return {**_public_request(req), **mail}
+
+
+def send_requested_copy(db: Session, organization_id: int, request_id: int, actor_id: Optional[int]) -> dict:
+    """"Approve & send copy" for a duplicate-copy request: email the payslip
+    (PDF + link) through the normal payslip email, then resolve the request.
+    The payslip email itself tells the employee, so no separate update email."""
+    from app.modules.payroll.service import send_payslip_email
+
+    req = db.query(PayslipRequest).filter(PayslipRequest.id == request_id,
+                                          PayslipRequest.organization_id == organization_id).first()
+    if req is None:
+        raise NotFoundException("Payslip request", request_id)
+    if req.request_type != "duplicate":
+        raise BadRequestException("Only a duplicate-copy request can be answered by sending a copy.")
+    if req.status in ("rejected", "resolved"):
+        raise HTTPException(http_status.HTTP_409_CONFLICT, detail=f"This request is already {req.status}.")
+    if not req.payslip_id:
+        raise BadRequestException("This request does not name a payslip.")
+    sent = send_payslip_email(db, organization_id, req.payslip_id, actor_id, trigger="manual")
+    req.status = "resolved"
+    req.resolution_note = f"A copy was emailed to you on {_now().strftime('%d %b %Y')}."
+    req.resolved_by = actor_id
+    req.resolved_at = _now()
+    db.commit()
+    db.refresh(req)
+    return {**_public_request(req), "emailed": True, "emailNote": None, "recipient": sent["recipient"]}
 
 
 def list_acknowledgements(db: Session, organization_id: int, *, page: int = 1, page_size: int = 25,

@@ -151,6 +151,23 @@ check("public page keeps the link out of referrers", pub.includes('meta.content 
 check("public page: view, download, acknowledge, request", pub.includes("fetchPublicPayslipPdf(token, p.id, download)")
   && pub.includes("acknowledgePublicPayslip(token, p.id)") && pub.includes("raisePublicPayslipRequest(token,"));
 check("public page: acknowledging is not payment proof", pub.includes("does not confirm that salary was paid"));
+// Request notifications (employee emails, admin badges, send copy).
+check("public page: request success shown under Send request, errors on top",
+  pub.includes("setRequestSent({ emailed: created.emailed === true })") && pub.includes('aria-live="polite"')
+  && pub.includes('role="alert"') && !pub.includes('setNotice("Your request was sent'));
+check("public page: readable statuses, payslip and message per request",
+  pub.includes('open: "Open, waiting for payroll"') && pub.includes("Payslip: {about.period}") && pub.includes("You wrote: {r.message}"));
+check("answers report whether the employee was emailed", panels.includes("function emailOutcome(out)")
+  && panels.includes("emailOutcome(out)") && panels.includes('out?.emailNote === "no_email"'));
+check("duplicate copy can be approved and sent in one step", panels.includes("sendPayslipRequestCopy(r.id)")
+  && panels.includes('r.type === "duplicate" && r.payslipId') && panels.includes("Approve & send copy"));
+const ui = read(`${DIR}PayslipsUi.jsx`);
+check("open requests badge on the tab and section", ui.includes("t.badge ?") && page.includes("getOpenPayslipRequestCount()")
+  && page.includes('t.id === "distribution" && openRequests') && dist.includes('t.id === "requests" ? { ...t, badge: openRequests }'));
+check("review & approval points to employee requests", review.includes("<RequestsPointer") && review.includes("Open employee requests"));
+const settingsPanel = read(`${DIR}tabs/PayslipSettingsPanels.jsx`);
+check("employee update emails can be switched off", settingsPanel.includes('set("emailRequestUpdates")')
+  && settingsPanel.includes("emailRequestUpdates: emailRequestUpdates !== false"));
 const app = read("App.jsx");
 const auth = read("context/AuthContext.jsx");
 check("public route registered outside the login guard", app.includes('<Route path="/payslips/view/:token" element={<PublicPayslipsPage />} />')

@@ -92,8 +92,11 @@ export function GenerationSettingsPanel() {
   async function save() {
     setSaving(true);
     try {
-      const { linkExpiryDays, emailIncludeLink, acknowledgementEnabled, requestsEnabled, maxOpenRequests } = current;
-      const out = await updatePayslipSettings({ linkExpiryDays, emailIncludeLink, acknowledgementEnabled, requestsEnabled, maxOpenRequests });
+      const { linkExpiryDays, emailIncludeLink, acknowledgementEnabled, requestsEnabled, maxOpenRequests, emailRequestUpdates } = current;
+      const out = await updatePayslipSettings({
+        linkExpiryDays, emailIncludeLink, acknowledgementEnabled, requestsEnabled, maxOpenRequests,
+        emailRequestUpdates: emailRequestUpdates !== false,
+      });
       setData(out);
       setDraft(null);
       addToast?.("Payslip settings saved. The change is recorded in the audit log.", "success");
@@ -128,6 +131,10 @@ export function GenerationSettingsPanel() {
         </Row>
         <Row label="Employees may raise requests" hint="Historical / duplicate / corrected payslips, missing payslip, annual statement.">
           <Toggle checked={current.requestsEnabled} onChange={set("requestsEnabled")} label="Employees may raise requests" />
+        </Row>
+        <Row label="Email employees about request and payslip updates"
+          hint="Sent to the employee's email on file: when they raise a request, when you answer it, and when a published payslip is cancelled.">
+          <Toggle checked={current.emailRequestUpdates !== false} onChange={set("emailRequestUpdates")} label="Email employees about request and payslip updates" />
         </Row>
         <Row label="Open requests per employee" hint={`Limit (${limits.maxOpenRequests?.[0] ?? 1}–${limits.maxOpenRequests?.[1] ?? 50}) against spam.`}>
           <input type="number" min={limits.maxOpenRequests?.[0] ?? 1} max={limits.maxOpenRequests?.[1] ?? 50} value={current.maxOpenRequests}

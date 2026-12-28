@@ -4,7 +4,7 @@ import ConfirmDialog from "../../../../components/ConfirmDialog";
 import { LoadError } from "../../../../components/LoadState";
 import {
   getPayslipAccessLinks, getPayslipAcknowledgements, getPayslipRequests, resolvePayslipRequest,
-  revokeEmployeePayslipLinks, revokePayslipAccessLink, sendPayslipAccessLink,
+  revokeEmployeePayslipLinks, revokePayslipAccessLink, sendPayslipAccessLink, sendPayslipRequestCopy,
 } from "../../../../service/payrollService";
 import { useToast } from "../../ToastContext";
 import { btnPrimary, cardCls, EmptyRow, SectionHeader, selectCls } from "../PayslipsUi";
@@ -207,6 +207,15 @@ const REQUEST_STYLE = {
   open: "bg-warning/10 text-warning", approved: "bg-info/10 text-info", rejected: "bg-error/10 text-error", resolved: "bg-success/10 text-success",
 };
 
+// What happened to the employee email after an answer (backend emailNote).
+function emailOutcome(out) {
+  if (out?.emailed) return out.recipient ? `Emailed to ${out.recipient}.` : "The employee was emailed.";
+  if (out?.emailNote === "no_email") return "Not emailed: the employee has no email on file. They see it on their link.";
+  if (out?.emailNote === "turned_off") return "Not emailed: request emails are turned off in Payslip settings. They see it on their link.";
+  if (out?.emailNote === "failed") return "The email could not be sent. The employee sees it on their link.";
+  return "The employee sees it on their link.";
+}
+
 export function RequestsPanel({ onView }) {
   const { addToast } = useToast();
   const [searchInput, setSearchInput, search] = useSearchInput();
@@ -216,6 +225,7 @@ export function RequestsPanel({ onView }) {
   const [acting, setActing] = useState(null);      // { row, status }
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
+  const [sendingCopy, setSendingCopy] = useState(null);
   const list = usePaged(getPayslipRequests, { status: status || undefined, type: type || undefined, search: search || undefined }, version);
 
   const needsNote = acting?.status === "rejected";
@@ -223,8 +233,8 @@ export function RequestsPanel({ onView }) {
     if (needsNote && note.trim().length < 5) return;
     setSaving(true);
     try {
-      await resolvePayslipRequest(acting.row.id, acting.status, note.trim());
-      addToast?.(`Request marked ${acting.status}. The employee sees this on their link.`, "success");
+      const out = await resolvePayslipRequest(acting.row.id, acting.status, note.trim());
+      addToast?.(`Request marked ${acting.status}. ${emailOutcome(out)}`, out?.emailed ? "success" : "info");
       setActing(null);
       setNote("");
       setVersion((n) => n + 1);
@@ -235,11 +245,24 @@ export function RequestsPanel({ onView }) {
     }
   }
 
+  async function sendCopy(r) {
+    setSendingCopy(r.id);
+    try {
+      const out = await sendPayslipRequestCopy(r.id);
+      addToast?.(`Payslip copy emailed to ${out.recipient}. The request is resolved.`, "success");
+      setVersion((n) => n + 1);
+    } catch (err) {
+      addToast?.(err.message || "The copy could not be sent.", "error");
+    } finally {
+      setSendingCopy(null);
+    }
+  }
+
   return (
     <div className={`${cardCls} overflow-hidden`}>
       <div className="border-b border-border p-5">
         <SectionHeader icon={Inbox} title={`Employee requests${list.extra?.open ? ` (${list.extra.open} open)` : ""}`}
-          description="Requests employees raise from their payslip link. Approving or resolving records your answer only — any payslip, correction or statement is produced through the normal payroll screens. The employee sees the status and your note on their link." />
+          description="Requests employees raise from their payslip link. Your answer and note are emailed to the employee and shown on their link. For a duplicate copy, Approve & send copy emails the payslip. Any correction or statement is produced through the normal payroll screens." />
       </div>
       <div className="flex flex-wrap items-end gap-2 border-b border-border p-4">
         <SearchBox value={searchInput} onChange={(v) => { setSearchInput(v); list.setPage(1); }} placeholder="Search employee or employee ID" />
@@ -285,6 +308,12 @@ export function RequestsPanel({ onView }) {
                         {s === "approved" ? "Approve" : "Reject"}
                       </button>
                     ))}
+                    {r.type === "duplicate" && r.payslipId && (r.status === "open" || r.status === "approved") && (
+                      <button type="button" onClick={() => sendCopy(r)} disabled={sendingCopy === r.id}
+                        className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[11px] font-semibold text-primary hover:bg-primary/10 disabled:opacity-50">
+                        <Send size={11} aria-hidden="true" /> {sendingCopy === r.id ? "Sending…" : "Approve & send copy"}
+                      </button>
+                    )}
                     {(r.status === "open" || r.status === "approved") && (
                       <button type="button" onClick={() => { setActing({ row: r, status: "resolved" }); setNote(""); }}
                         className="rounded-[8px] px-2 py-1 text-[11px] font-semibold text-success hover:bg-success/10">Resolve</button>
@@ -303,7 +332,7 @@ export function RequestsPanel({ onView }) {
             <h3 className="text-[15px] font-bold text-foreground">
               {acting.status === "approved" ? "Approve" : acting.status === "rejected" ? "Reject" : "Resolve"} — {acting.row.typeLabel}
             </h3>
-            <p className="text-[12px] text-foreground-muted">{acting.row.employee}. Your note is shown to the employee on their link.</p>
+            <p className="text-[12px] text-foreground-muted">{acting.row.employee}. Your answer and note are emailed to the employee and shown on their link.</p>
             <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={1000}
               placeholder={needsNote ? "Reason (required)" : "Note for the employee (optional)"}
               className={`${selectCls} w-full`} aria-label="Note for the employee" />

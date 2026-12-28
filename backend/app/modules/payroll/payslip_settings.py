@@ -38,11 +38,11 @@ from app.modules.payroll.models import (
 logger = logging.getLogger("zoiko")
 
 DEFAULTS = {"link_expiry_days": 30, "email_include_link": True, "acknowledgement_enabled": True,
-            "requests_enabled": True, "max_open_requests": 10}
+            "requests_enabled": True, "max_open_requests": 10, "email_request_updates": True}
 LIMITS = {"link_expiry_days": (1, 90), "max_open_requests": (1, 50)}
 _API = {"linkExpiryDays": "link_expiry_days", "emailIncludeLink": "email_include_link",
         "acknowledgementEnabled": "acknowledgement_enabled", "requestsEnabled": "requests_enabled",
-        "maxOpenRequests": "max_open_requests"}
+        "maxOpenRequests": "max_open_requests", "emailRequestUpdates": "email_request_updates"}
 
 AUDIT_ACTIONS = {
     "viewed": "Viewed", "downloaded": "Downloaded PDF", "zip_downloaded": "Downloaded in a ZIP",
@@ -54,6 +54,7 @@ AUDIT_ACTIONS = {
     "template_published": "Payslip template published", "template_assigned": "Payslip template assigned",
     "template_unassigned": "Payslip template assignment removed", "template_archived": "Payslip template archived",
     "template_duplicated": "Payslip template duplicated", "template_deactivated": "Payslip template deactivated",
+    "copy_sent": "Payslip copy emailed for an employee request",
 }
 PAGE_MAX = 100
 MERGE_MAX = 2000

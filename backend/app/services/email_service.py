@@ -866,6 +866,80 @@ def send_payslip_access_link_email(
         from_email_override=from_email, from_display_name_override=from_display_name)
 
 
+# ── Employee payslip requests and payslip withdrawals (to the employee's own email) ──
+# Every value is escaped here: names, messages and notes are typed by people,
+# and _render_template substitutes values as-is.
+
+def _employee_update_send(email: str, template: str, context: dict, rows, organization_id=None, db=None,
+                          access_url: str = None, access_expires: str = None, accent: str = "") -> bool:
+    if access_url:
+        context.update({"cta_url": access_url, "cta_label": "View my payslips"})
+        rows = list(rows) + [("Your link expires", access_expires or "")]
+    context["details_panel"] = _details_rows(rows)
+    return _payroll_send(email, template, context, organization_id=organization_id, db=db, accent=accent)
+
+
+def send_payslip_request_received_email(
+    email: str, employee_name: str, request_label: str, pay_period: str = "", message: str = "",
+    organization_id=None, db=None, access_url: str = None, access_expires: str = None,
+) -> bool:
+    """Confirms to the employee that payroll received their payslip request."""
+    rows = [("Request", request_label)]
+    if pay_period:
+        rows.append(("Payslip", pay_period))
+    if message:
+        rows.append(("Your message", message))
+    return _employee_update_send(email, "payslip_request_received.html", {
+        "subject": f"We received your request — {request_label} | Zoiko Payroll",
+        "preheader": "Your payslip request was sent to the payroll team.",
+        "heading": "Request received",
+        "employee_name": _html.escape(employee_name or ""),
+        "request_label": _html.escape(request_label or ""),
+    }, rows, organization_id=organization_id, db=db, access_url=access_url, access_expires=access_expires)
+
+
+_REQUEST_STATUS_LABELS = {"approved": "Approved", "rejected": "Rejected", "resolved": "Resolved"}
+
+
+def send_payslip_request_update_email(
+    email: str, employee_name: str, request_label: str, status: str, note: str = "", pay_period: str = "",
+    organization_id=None, db=None, access_url: str = None, access_expires: str = None,
+) -> bool:
+    """Tells the employee payroll approved, rejected or resolved their request."""
+    status_label = _REQUEST_STATUS_LABELS.get(status, (status or "").title())
+    rows = [("Request", request_label), ("Status", status_label)]
+    if pay_period:
+        rows.append(("Payslip", pay_period))
+    if note:
+        rows.append(("Note from payroll", note))
+    return _employee_update_send(email, "payslip_request_update.html", {
+        "subject": f"Your request was {status_label.lower()} — {request_label} | Zoiko Payroll",
+        "preheader": f"Payroll answered your request: {status_label}.",
+        "heading": f"Request {status_label.lower()}",
+        "employee_name": _html.escape(employee_name or ""),
+        "request_label": _html.escape(request_label or ""),
+        "status_label": _html.escape(status_label),
+        "has_note": bool(note),
+    }, rows, organization_id=organization_id, db=db, access_url=access_url, access_expires=access_expires,
+        accent=PALETTE["warning"] if status == "rejected" else "")
+
+
+def send_payslip_cancelled_email(
+    email: str, employee_name: str, payslip_number: str, pay_period: str, reason: str,
+    organization_id=None, db=None,
+) -> bool:
+    """Tells the employee a published payslip of theirs was withdrawn, and why.
+    No link: the payslip is no longer on their page."""
+    return _employee_update_send(email, "payslip_cancelled.html", {
+        "subject": f"Your payslip for {pay_period} was withdrawn | Zoiko Payroll",
+        "preheader": "A published payslip was withdrawn by your payroll team.",
+        "heading": "Payslip withdrawn",
+        "employee_name": _html.escape(employee_name or ""),
+        "pay_period": _html.escape(pay_period or ""),
+    }, [("Payslip number", payslip_number), ("Pay period", pay_period), ("Reason", reason)],
+        organization_id=organization_id, db=db, accent=PALETTE["warning"])
+
+
 def send_payroll_run_approved_email(
     email: str,
     employee_name: str,

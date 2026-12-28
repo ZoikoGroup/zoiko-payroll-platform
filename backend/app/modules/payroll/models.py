@@ -1793,6 +1793,9 @@ class PayslipSetting(Base):
     acknowledgement_enabled = Column(Boolean, nullable=True)
     requests_enabled = Column(Boolean, nullable=True)
     max_open_requests = Column(Integer, nullable=True)
+    # Email employees when they raise a request, when it is answered and when a
+    # published payslip is cancelled (migration b2f8d4a6c1e9). NULL = on.
+    email_request_updates = Column(Boolean, nullable=True)
     updated_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

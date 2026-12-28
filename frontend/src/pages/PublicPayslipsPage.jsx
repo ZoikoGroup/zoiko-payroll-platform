@@ -18,6 +18,9 @@ const STATUS_STYLE = {
   open: "bg-warning/10 text-warning", approved: "bg-info/10 text-info",
   rejected: "bg-error/10 text-error", resolved: "bg-success/10 text-success",
 };
+const STATUS_LABEL = {
+  open: "Open, waiting for payroll", approved: "Approved", rejected: "Rejected", resolved: "Resolved",
+};
 const NEEDS_PAYSLIP = new Set(["duplicate", "correction"]);
 
 const money = (value, currency) => {
@@ -34,7 +37,10 @@ export default function PublicPayslipsPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(null);
+  // Top banner: errors only (a payslip that would not open, an acknowledgement that failed).
   const [notice, setNotice] = useState("");
+  // Shown under Send request, where the employee is looking.
+  const [requestSent, setRequestSent] = useState(null);     // null | { emailed }
   const [reqType, setReqType] = useState("");
   const [reqPayslip, setReqPayslip] = useState("");
   const [reqMessage, setReqMessage] = useState("");
@@ -99,6 +105,7 @@ export default function PublicPayslipsPage() {
   async function submitRequest(e) {
     e.preventDefault();
     setReqError("");
+    setRequestSent(null);
     if (!reqType) { setReqError("Choose what you need."); return; }
     if (NEEDS_PAYSLIP.has(reqType) && !reqPayslip) { setReqError("Choose the payslip this is about."); return; }
     setBusy("request");
@@ -106,7 +113,7 @@ export default function PublicPayslipsPage() {
       const created = await raisePublicPayslipRequest(token, reqType, reqPayslip ? Number(reqPayslip) : null, reqMessage.trim());
       setData((d) => ({ ...d, requests: [created, ...(d.requests || [])] }));
       setReqType(""); setReqPayslip(""); setReqMessage("");
-      setNotice("Your request was sent to the payroll team.");
+      setRequestSent({ emailed: created.emailed === true });
     } catch (err) {
       setReqError(err.message || "Your request could not be sent.");
     } finally {
@@ -139,7 +146,11 @@ export default function PublicPayslipsPage() {
               </p>
             </div>
 
-            {notice && <div className="rounded-[12px] border border-border bg-surface px-4 py-3 text-[13px] text-foreground" role="status">{notice}</div>}
+            {notice && (
+              <div className="flex items-start gap-2 rounded-[12px] border border-error/30 bg-error/5 px-4 py-3 text-[13px] text-error" role="alert">
+                <TriangleAlert size={15} className="mt-0.5 shrink-0" aria-hidden="true" /> {notice}
+              </div>
+            )}
 
             <div className={card}>
               <h2 className="mb-3 flex items-center gap-2 text-[15px] font-bold text-foreground"><FileText size={16} aria-hidden="true" /> Published payslips</h2>
@@ -188,7 +199,7 @@ export default function PublicPayslipsPage() {
               <form onSubmit={submitRequest} className="space-y-3">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="text-[12px] font-semibold text-foreground-muted">What do you need?
-                    <select value={reqType} onChange={(e) => setReqType(e.target.value)} className={`${inputClass} mt-1`}>
+                    <select value={reqType} onChange={(e) => { setReqType(e.target.value); setRequestSent(null); }} className={`${inputClass} mt-1`}>
                       <option value="">Choose…</option>
                       {(data.requestTypes || []).map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                     </select>
@@ -209,6 +220,17 @@ export default function PublicPayslipsPage() {
                   className="flex items-center gap-1.5 rounded-[10px] bg-primary px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
                   <Send size={13} aria-hidden="true" /> {busy === "request" ? "Sending…" : "Send request"}
                 </button>
+                <div aria-live="polite">
+                  {requestSent && (
+                    <p className="flex items-start gap-2 rounded-[10px] border border-success/30 bg-success/5 px-3 py-2.5 text-[13px] text-success">
+                      <CheckCircle2 size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        Request sent.{requestSent.emailed ? " We’ve emailed you a confirmation." : ""} The payroll team&apos;s
+                        reply will appear below{requestSent.emailed ? " and in your email" : ""}.
+                      </span>
+                    </p>
+                  )}
+                </div>
               </form>
               {(data.requests || []).length > 0 && (
                 <ul className="mt-4 divide-y divide-border border-t border-border">
@@ -216,9 +238,14 @@ export default function PublicPayslipsPage() {
                     <li key={r.id} className="py-2.5 text-[13px]">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-foreground">{r.typeLabel}</span>
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${STATUS_STYLE[r.status] || ""}`}>{r.status}</span>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${STATUS_STYLE[r.status] || ""}`}>{STATUS_LABEL[r.status] || r.status}</span>
                         <span className="text-[11px] text-foreground-muted">{day(r.createdAt)}</span>
                       </div>
+                      {(() => {
+                        const about = r.payslipId ? data.payslips.find((p) => p.id === r.payslipId) : null;
+                        return about ? <p className="mt-1 text-[12px] text-foreground-muted">Payslip: {about.period}</p> : null;
+                      })()}
+                      {r.message && <p className="mt-1 break-words text-[12px] text-foreground-muted">You wrote: {r.message}</p>}
                       {r.resolutionNote && <p className="mt-1 text-[12px] text-foreground-muted">Payroll: {r.resolutionNote}</p>}
                     </li>
                   ))}

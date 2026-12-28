@@ -120,7 +120,15 @@ def cancel_payslip(db: Session, organization_id: int, payslip_id: int, reason: O
                               f"cancelled: {reason}", actor_id)
     db.commit()
     db.refresh(row)
-    return serialize_revision(db, row)
+    from app.modules.payroll.payslip_access import email_employee_update
+
+    # No link in this email: a cancelled payslip is no longer on the employee's page.
+    mail = email_employee_update(
+        db, organization_id, item.employee_id, "payslip_cancelled", f"payslip:{item.id}:cancelled",
+        "send_payslip_cancelled_email", (item.payslip_number or str(item.id), run.period_label, reason),
+        with_link=False, actor_id=actor_id)
+    db.refresh(row)
+    return {**serialize_revision(db, row), **mail}
 
 
 def replacement_candidates(db: Session, organization_id: int, payslip_id: int) -> List[dict]:
