@@ -22,6 +22,7 @@ import { overtimeCardView, overtimeOverride, previewInBatches, waitingMinutes } 
 import { useOvertimeRules } from "./useOvertimeRules";
 import { formatMinutes } from "./overtimeView";
 import { calculateDecimalHours, calculateHours, formatHours, formatStandardDay, safeSheetName, to24h, toLocalDateStr } from "./attendanceTime";
+import ClockTimeInput from "./ClockTimeInput";
 import { attendanceSourceFlags, noAttendanceSource, visibleAttendanceTabs, NO_SOURCE_BANNER, MANUAL_OFF_NOTE, CSV_OFF_NOTE } from "./attendanceSources";
 import { resolveBulkTargetIds, selectableEmployees } from "./employeeSelection";
 import { conflictDecision, recalcBanner } from "./overwriteGuard";
@@ -832,7 +833,9 @@ export default function AttendancePage() {
 
   // Why the form can't be used yet, or "".
   function bulkFormProblem() {
-    if (!bulkStartDate || !bulkEndDate || !bulkClockIn || !bulkClockOut) return "Please fill in start date, end date, clock in, and clock out.";
+    if (!bulkStartDate || !bulkEndDate) return "Please fill in the start date and end date.";
+    if (!bulkClockIn) return "Clock in is missing or not a valid time. Type it as hh:mm (e.g. 09:00) and choose AM or PM.";
+    if (!bulkClockOut) return "Clock out is missing or not a valid time. Type it as hh:mm (e.g. 07:00) and choose AM or PM.";
     if (bulkStartDate > bulkEndDate) return "Start date must be before end date.";
     if (bulkTargetIds.length === 0) return bulkMode === "all" ? "There are no active employees." : "Select at least one employee.";
     if (overtimeRules.loading) return "The overtime rule is still loading. Try again in a moment.";
@@ -1301,40 +1304,16 @@ export default function AttendancePage() {
                           )}
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex gap-1">
-                            <input
-                              type="time"
-                              value={r.checkIn}
-                              onChange={(e) => updateRecord(r.employeeId, "checkIn", e.target.value)}
-                              className="w-20 rounded-[10px] border border-border bg-background px-2 py-1 text-[12px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200"
-                            />
-                            <select
-                              value={r.checkInPeriod}
-                              onChange={(e) => updateRecord(r.employeeId, "checkInPeriod", e.target.value)}
-                              className="w-14 rounded-[10px] border border-border bg-background px-1 py-1 text-[12px] font-semibold text-foreground-muted focus:outline-none focus:border-primary transition-all duration-200"
-                            >
-                              <option value="AM">AM</option>
-                              <option value="PM">PM</option>
-                            </select>
-                          </div>
+                          <ClockTimeInput compact label={`Clock in for ${r.name || r.employeeName || r.employeeId}`}
+                            time={r.checkIn} period={r.checkInPeriod}
+                            onTime={(v) => updateRecord(r.employeeId, "checkIn", v)}
+                            onPeriod={(v) => updateRecord(r.employeeId, "checkInPeriod", v)} />
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex gap-1">
-                            <input
-                              type="time"
-                              value={r.checkOut}
-                              onChange={(e) => updateRecord(r.employeeId, "checkOut", e.target.value)}
-                              className="w-20 rounded-[10px] border border-border bg-background px-2 py-1 text-[12px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200"
-                            />
-                            <select
-                              value={r.checkOutPeriod}
-                              onChange={(e) => updateRecord(r.employeeId, "checkOutPeriod", e.target.value)}
-                              className="w-14 rounded-[10px] border border-border bg-background px-1 py-1 text-[12px] font-semibold text-foreground-muted focus:outline-none focus:border-primary transition-all duration-200"
-                            >
-                              <option value="AM">AM</option>
-                              <option value="PM">PM</option>
-                            </select>
-                          </div>
+                          <ClockTimeInput compact label={`Clock out for ${r.name || r.employeeName || r.employeeId}`}
+                            time={r.checkOut} period={r.checkOutPeriod}
+                            onTime={(v) => updateRecord(r.employeeId, "checkOut", v)}
+                            onPeriod={(v) => updateRecord(r.employeeId, "checkOutPeriod", v)} />
                         </td>
                         <td className="px-4 py-3">
                           <input
@@ -1412,23 +1391,11 @@ export default function AttendancePage() {
               </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">Clock In</label>
-                <div className="flex gap-1">
-                  <input type="time" value={bulkClockIn} onChange={(e) => setBulkClockIn(e.target.value)}
-                    className="flex-1 rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
-                  <select value={bulkClockInPeriod} onChange={(e) => setBulkClockInPeriod(e.target.value)}
-                    className="w-16 rounded-[12px] border border-border bg-background px-1 py-2.5 text-[13px] font-semibold text-foreground-muted focus:outline-none focus:border-primary transition-all duration-200"
-                  ><option value="AM">AM</option><option value="PM">PM</option></select>
-                </div>
+                <ClockTimeInput label="Clock in" time={bulkClockIn} period={bulkClockInPeriod} onTime={setBulkClockIn} onPeriod={setBulkClockInPeriod} />
               </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">Clock Out</label>
-                <div className="flex gap-1">
-                  <input type="time" value={bulkClockOut} onChange={(e) => setBulkClockOut(e.target.value)}
-                    className="flex-1 rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
-                  <select value={bulkClockOutPeriod} onChange={(e) => setBulkClockOutPeriod(e.target.value)}
-                    className="w-16 rounded-[12px] border border-border bg-background px-1 py-2.5 text-[13px] font-semibold text-foreground-muted focus:outline-none focus:border-primary transition-all duration-200"
-                  ><option value="AM">AM</option><option value="PM">PM</option></select>
-                </div>
+                <ClockTimeInput label="Clock out" time={bulkClockOut} period={bulkClockOutPeriod} onTime={setBulkClockOut} onPeriod={setBulkClockOutPeriod} />
               </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">Break (minutes)</label>
