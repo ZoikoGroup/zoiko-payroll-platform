@@ -46664,11 +46664,10 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
 
         _draw_evaluation_watermark(c, width, height, F, text=PILOT_WATERMARK)
 
-    if _be_snapshot is not None:
-        if _be_demo:
-            _draw_evaluation_watermark(c, width, height, text=_be_payslip_pdf.belgium_demo.DEMO_LABEL)
-        c.showPage()
-        _be_payslip_pdf.draw_be_details_page(c, _be_snapshot, data, data["totalDeductions"], width, height, _be_demo)
+    # Belgium: one page, like France (2026-12-28). The detail page 2 (employer contributions, bases) is no longer printed - its
+    # base labels read as the taxable pay after ONSS and as the sector minimum, which they are not; page 1 has every deducted line.
+    if _be_snapshot is not None and _be_demo:
+        _draw_evaluation_watermark(c, width, height, text=_be_payslip_pdf.belgium_demo.DEMO_LABEL)
 
     c.showPage()
     c.save()

@@ -59,7 +59,7 @@ def test_demo_payslip_pdf_is_watermarked_on_every_page_shows_s11_and_no_niss(db,
             flat = rotated.replace(" ", "")                                   # the diagonal watermark, every page
             assert flat.startswith("DEMO") and flat.endswith("NOTFORPAYROLL")
         body = "\n".join(text for text, _ in pages)
-        assert "BE-PAYSLIP-1" in body and "NET PAY" in body and "Employee ONSS" in body
+        assert "Joint committee" in body and "NET PAY" in body and "Employee ONSS" in body
         assert not re.search(r"\d{2}\.?\d{2}\.?\d{2}-?\d{3}\.?\d{2}", body.replace(" ", ""))   # no NISS shape
 
 
@@ -126,7 +126,7 @@ def test_templates_never_render_or_attach_to_a_belgian_payslip(db, demo_month):
     db.commit()
     assert all(i.template_version_id is None for i in db.query(PayslipItem).filter_by(payroll_run_id=run.id))
     body = "\n".join(text for text, _ in _pdf_pages(service.generate_payslip_pdf_bytes(db, payslip_id, org)))
-    assert "BE-PAYSLIP-1" in body                                               # still the Belgian §11 PDF
+    assert "Joint committee" in body and "NISS / BIS" in body                   # still the Belgian PDF
 
 
 def test_download_routes_serve_the_belgian_pdf(db, demo_month, monkeypatch):
@@ -134,18 +134,18 @@ def test_download_routes_serve_the_belgian_pdf(db, demo_month, monkeypatch):
     from app.modules.payroll import service
 
     t, out = demo_month
-    calls = []
-    real = bpdf.draw_be_details_page                                             # Bug 24: the Belgian page 2
-    monkeypatch.setattr(bpdf, "draw_be_details_page", lambda *a, **k: calls.append(a) or real(*a, **k))
+    calls = []                                                                   # 2026-12-28: page 2 is no longer printed
+    monkeypatch.setattr(bpdf, "draw_be_details_page", lambda *a, **k: calls.append(a))
     for payslip_id in out["payslips"]:
-        service.generate_payslip_pdf_bytes(db, payslip_id, t.org.id)            # single download / ZIP / e-mail
-    assert len(calls) == len(out["payslips"])
+        pdf = service.generate_payslip_pdf_bytes(db, payslip_id, t.org.id)      # single download / ZIP / e-mail
+        assert len(_pdf_pages(pdf)) == 1 and "Joint committee" in _pdf_pages(pdf)[0][0]
+    assert calls == []
 
 
 def test_the_pdf_uses_the_standard_layout_and_the_deductions_add_up(db, demo_month):
     """Bug 24 (2026-12-24): page 1 is the standard payslip (Earnings and Deductions side by side, the summary, net pay
     in words, payment) with only the deducted lines (ONSS after the social work bonus, the withholding) adding up to
-    Total deductions; page 2 has the Belgian detail (reductions, employer contributions, bases), plain labels."""
+    Total deductions. Since 2026-12-28 there is no page 2 (as for France)."""
     from decimal import Decimal
 
     from app.modules.payroll import belgium_payslip_pdf as bpdf
@@ -160,9 +160,10 @@ def test_the_pdf_uses_the_standard_layout_and_the_deductions_add_up(db, demo_mon
         for words in ("Earnings", "Deductions", "Gross Salary", "Total Deductions", "NET PAY", "Net Salary in Words",
                       "Payment Mode", "Employee ONSS (after social work bonus)", "Professional withholding", "NISS / BIS"):
             assert words in pages[0], words
-        for words in ("Belgium - payslip details", "Employee contributions and withholding", "Total deductions",
-                      "Employer contributions (not deducted)", "Bases", "BE-PAYSLIP-1"):
-            assert words in pages[1], words
+        assert len(pages) == 1                                                  # one page, like France (2026-12-28)
+        for words in ("Belgium - payslip details", "Employer contributions (not deducted)", "Bases", "BE-PAYSLIP-1",
+                      "Taxable pay for withholding (after employee ONSS)", "Sector minimum wage"):
+            assert words not in body, words
         assert "onss employee" not in body and "withholding regular" not in body      # no raw snapshot keys
         rows = bpdf.be_deduction_rows(item.be_calculation_snapshot, item.total_deductions)
         assert sum((amount for _l, _n, amount in rows), Decimal(0)) == Decimal(str(item.total_deductions)).quantize(
