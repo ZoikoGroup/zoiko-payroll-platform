@@ -46131,10 +46131,8 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     if country == "MX" or (item.country_code or "").upper() == "MX":
         return _render_mx_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
     # France (Bug 19, 2026-12-16): the standard layout below, like every other country, with each employee contribution line and PAS
-    # as deductions (frDeductions); page 2 carries the French statutory detail (bases and rates, PAS block, nets, employer
-    # contributions). No page 2 when the snapshot's lines do not reconcile with the stored total (never print one that does not add up).
-    _fr_details = (_fr_payslip_details_view_or_none(db, data, item, run, company_name, company_address)
-                   if country == "FR" or (item.country_code or "").upper() == "FR" else None)
+    # as deductions (frDeductions). One page only: the former page 2 (statutory detail with derived rates) was removed 2026-12-28
+    # at the owner's request because it misrepresented the rates.
     # United Arab Emirates: lists the employee deduction lines the AE engine calculated (pension with base / rate), the employer
     # contributions in their own section, and "No deductions" when there are none; the generic layout if they do not reconcile.
     if country == "AE" or (item.country_code or "").upper() == "AE":
@@ -46581,11 +46579,6 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
             _draw_evaluation_watermark(c, width, height, text=_be_payslip_pdf.belgium_demo.DEMO_LABEL)
         c.showPage()
         _be_payslip_pdf.draw_be_details_page(c, _be_snapshot, data, data["totalDeductions"], width, height, _be_demo)
-
-    if _fr_details is not None:
-        from app.modules.payroll import france_payslip_pdf as _fr
-        c.showPage()
-        _fr.draw_fr_details_page(c, _fr_details, width, height)
 
     c.showPage()
     c.save()

@@ -105,9 +105,10 @@ def test_france_from_registration_to_one_payroll_run(http, db):
     pdf = service.generate_payslip_pdf_bytes(db, item.id, item.organization_id)
     text = "\n".join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(pdf)).pages)
     # French layout: salary contributions (cotisations salariales), PAS withheld; none of the other countries' labels
-    for needed in ("Total employee contributions", "833,61", "PAS withheld", "246,03", "NET PAY", "2 920,36", "NIR", "SIRET"):   # Bug 19: standard page 1 + statutory page 2 (the SIRET is its own cell)
+    assert len(pypdf.PdfReader(io.BytesIO(pdf)).pages) == 1                    # one page: statutory page 2 removed 2026-12-28
+    for needed in ("PAS (income tax at source)", "246,03", "1 079,64", "NET PAY", "2 920,36"):
         assert needed in text, needed
-    assert "12345678901237" in text and "185057800608436" not in text          # NIR is masked
+    assert "185057800608436" not in text and "statutory details" not in text
     for foreign in ("TDS", "PAYE", "Provident Fund", "ESI", "Lohnsteuer", "National Insurance", "Income Tax"):
         assert foreign not in text, foreign
 
