@@ -258,8 +258,12 @@ def _row(employee_name="Asha Rao", label="IFSC", value="HDFC0001234", ifsc="HDFC
 
 
 def test_csv_exporter_india_output_byte_identical():
+    # Same bytes as before apart from the UTF-8 byte-order mark, which lets
+    # Excel read accented names; banks ignore it.
     exporter = get_exporter("csv")
-    out = exporter.generate([_row()]).decode("utf-8")
+    raw = exporter.generate([_row()])
+    assert raw.startswith(b"\xef\xbb\xbf")
+    out = raw.decode("utf-8-sig")
     expected = (
         "Employee Name,Employee ID,Bank Name,Account Number,IFSC,Branch,"
         "Amount,Reference Number,Narration,Payment Date,Currency,Company Name\r\n"
@@ -287,7 +291,7 @@ def test_csv_exporter_multi_jurisdiction_headers_and_values():
         _row(employee_name="UK Worker", label="Sort Code", value="40-12-34", ifsc="", currency="GBP"),
         _row(employee_name="CA Worker", label="Transit No.", value="12345-001", ifsc="", currency="CAD"),
         _row(employee_name="DE Worker", label="IBAN", value="DE89370400440532013000 COBADEFFXXX", ifsc="", currency="EUR"),
-    ]).decode("utf-8")
+    ]).decode("utf-8-sig")
     lines = out.splitlines()
     assert lines[0] == (
         "Employee Name,Employee ID,Bank Name,Account Number,Sort Code,Branch,"
@@ -306,7 +310,7 @@ def test_exporter_legacy_row_without_routing_falls_back_to_ifsc():
         reference_number="PSL-1", narration="Salary Aug 2026",
         payment_date="2026-08-31", currency="INR", company_name="Test Co",
     )
-    out = exporter.generate([legacy]).decode("utf-8")
+    out = exporter.generate([legacy]).decode("utf-8-sig")
     assert "IFSC,Branch" in out.splitlines()[0]
     assert "HDFC0001234," in out.splitlines()[1]
 
@@ -316,6 +320,112 @@ def test_excel_and_pdf_exporters_accept_routing():
     assert get_exporter("xlsx").generate(rows)[:2] == b"PK"
     pdf = get_exporter("pdf").generate(rows)
     assert pdf.startswith(b"%PDF")
+
+
+# ── Per-country routing columns, text safety, PDF layout, one data set ──
+
+def _cols_row(country, compliance=None, ifsc=None, account="00123456", name="Worker", amount=1234.5, currency="EUR"):
+    obj = _emp(country=country, ifsc=ifsc, compliance=compliance)
+    return BankExportRow(
+        employee_name=name, employee_id="007", bank_name="Bank", account_number=account,
+        ifsc=ifsc or "", branch=None, amount=amount, reference_number="PSL-0001",
+        narration="Salary Oct 2026", payment_date="2026-10-31", currency=currency, company_name="Test Co",
+        routing_label=br.btf_routing_label(country), routing_value=br.btf_routing_value(obj, country),
+        routing_columns=br.btf_routing_columns(obj, country),
+    )
+
+
+def _csv_lines(rows):
+    import csv
+    import io
+    return list(csv.reader(io.StringIO(get_exporter("csv").generate(rows).decode("utf-8-sig"))))
+
+
+def test_routing_columns_one_column_per_code():
+    assert br.btf_routing_columns(_emp(ifsc="HDFC0001234"), "IN") == [("IFSC", "HDFC0001234")]
+    assert br.btf_routing_columns(_emp(compliance={"iban": "DE89370400440532013000", "bic": "COBADEFFXXX"}), "DE") == [
+        ("IBAN", "DE89370400440532013000"), ("BIC", "COBADEFFXXX")]
+    # France / Ireland used to lose the BIC (first routing field only).
+    for code in ("FR", "IE"):
+        assert ("BIC", "BNPAFRPP") in br.btf_routing_columns(_emp(compliance={"iban": "X", "bic": "BNPAFRPP"}), code)
+    assert br.btf_routing_columns(_emp(compliance={"transit_number": "12345", "financial_institution_number": "001"}), "CA") == [
+        ("Transit No.", "12345"), ("Institution No.", "001")]
+    assert br.btf_routing_columns(_emp(compliance={"sort_code": "40-12-34"}), "UK") == [("Sort Code", "40-12-34")]
+    # No routing code captured for these countries: no empty column.
+    assert br.btf_routing_columns(_emp(), "SG") == []
+    # The account itself never repeats as a routing column (MY / ZA / BR).
+    assert br.btf_routing_columns(_emp(compliance={"swift_bic": "MBBEMYKL", "bank_account": "1"}), "MY") == [("SWIFT / BIC", "MBBEMYKL")]
+    assert br.btf_routing_columns(_emp(compliance={"branch_code": "250655", "account_number": "1"}), "ZA") == [("Branch Code", "250655")]
+    assert "Account" not in [h for h, _ in br.btf_routing_columns(_emp(compliance={"bank_account": "1"}), "BR")]
+
+
+def test_csv_columns_follow_the_country():
+    de = _csv_lines([_cols_row("DE", {"iban": "DE89370400440532013000", "bic": "COBADEFFXXX"})])
+    assert de[0][3:6] == ["Account Number", "IBAN", "BIC"]
+    assert de[1][4:6] == ["DE89370400440532013000", "COBADEFFXXX"]
+    ca = _csv_lines([_cols_row("CA", {"transit_number": "12345", "financial_institution_number": "001"}, currency="CAD")])
+    assert ca[0][4:6] == ["Transit No.", "Institution No."]
+    sg = _csv_lines([_cols_row("SG", currency="SGD")])
+    assert sg[0][3:5] == ["Account Number", "Branch"]          # no "Routing Code" column
+    jp = _csv_lines([_cols_row("JP", amount=250000, currency="JPY")])
+    assert jp[1][jp[0].index("Amount")] == "250000"            # yen has no decimals
+
+
+def test_csv_keeps_accented_names():
+    lines = _csv_lines([_cols_row("PL", {"iban": "PL00000000000000000000000000"}, name="Zażółć Gęślą", currency="PLN")])
+    assert lines[1][0] == "Zażółć Gęślą"
+
+
+def test_xlsx_keeps_codes_as_text_and_amount_as_number():
+    import io
+    from openpyxl import load_workbook
+    rows = [_cols_row("MX", {"clabe": "032180000118359719"}, account="000123456789012345", amount=1500.75, currency="MXN")]
+    ws = load_workbook(io.BytesIO(get_exporter("xlsx").generate(rows)))["Bank Transfer"]
+    headers = [c.value for c in ws[1]]
+    account = ws.cell(row=2, column=headers.index("Account Number") + 1)
+    clabe = ws.cell(row=2, column=headers.index("CLABE") + 1)
+    amount = ws.cell(row=2, column=headers.index("Amount") + 1)
+    assert account.value == "000123456789012345" and account.number_format == "@"
+    assert clabe.value == "032180000118359719" and clabe.number_format == "@"
+    assert ws.cell(row=2, column=headers.index("Employee ID") + 1).value == "007"
+    assert amount.value == 1500.75 and isinstance(amount.value, float)
+
+
+def test_pdf_long_values_wrap_over_pages_and_keep_every_value():
+    import io
+    from pypdf import PdfReader
+    rows = [
+        _cols_row("DE", {"iban": f"DE8937040044053201{i:04d}", "bic": "COBADEFFXXX"}, account=f"ACC{i:06d}",
+                  name=f"Very Long Employee Name Number {i} With Several Middle Names", amount=1000 + i)
+        for i in range(80)
+    ]
+    reader = PdfReader(io.BytesIO(get_exporter("pdf").generate(rows)))
+    text = "".join(page.extract_text() for page in reader.pages).replace("\n", "")
+    assert len(reader.pages) > 1
+    assert f"Page 1 of {len(reader.pages)}" in text
+    for i in range(80):
+        assert f"ACC{i:06d}" in text
+    assert f"{sum(1000 + i for i in range(80)):,.2f}" in text
+
+
+def test_csv_xlsx_pdf_carry_the_same_data():
+    import io
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+    rows = [_cols_row("UK", {"sort_code": f"40-12-{i:02d}"}, account=f"0{i}345678", name=f"Worker {i}", amount=2000 + i,
+                      currency="GBP") for i in range(5)]
+    csv_rows = _csv_lines(rows)
+    ws = load_workbook(io.BytesIO(get_exporter("xlsx").generate(rows)))["Bank Transfer"]
+    xlsx_rows = [["" if c.value is None else c.value for c in row] for row in ws.iter_rows()]  # empty cell reads None
+    assert csv_rows[0] == xlsx_rows[0]
+    amount_col = csv_rows[0].index("Amount")
+    for c_row, x_row in zip(csv_rows[1:], xlsx_rows[1:]):
+        assert [v for i, v in enumerate(c_row) if i != amount_col] == [v for i, v in enumerate(x_row) if i != amount_col]
+        assert float(c_row[amount_col]) == x_row[amount_col]
+    pdf_text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(get_exporter("pdf").generate(rows))).pages)
+    for row in csv_rows[1:]:
+        for value in (row[0], row[3], row[4], row[amount_col]):
+            assert value in pdf_text
 
 
 def test_build_bank_export_rows_india_keeps_ifsc_slot(db, organization):

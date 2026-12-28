@@ -3,6 +3,7 @@ import { Loader2, CheckCircle2, Download, AlertCircle, ShieldCheck, Banknote } f
 import { approveRun, getBankTransferSummary, downloadBankTransferFile } from "../../../service/payrollService";
 import { formatCurrency, getCountryNameFromCode } from "../../../utils/currency";
 import CountryTotalsTable from "../../../components/payroll/CountryTotalsTable";
+import { BANK_CSV_HINT } from "./runWorkflow";
 
 function fmtCurrencyLocal(n, fmtCurrency) {
   if (fmtCurrency) return fmtCurrency(n);
@@ -20,6 +21,7 @@ function fmtDate(v) {
 }
 
 const FORMAT_LABELS = { csv: "CSV", xlsx: "Excel (.xlsx)", txt: "TXT", pdf: "PDF" };
+const BANK_FORMATS = ["pdf", "csv", "xlsx", "txt"];
 
 // Mixed-country run: totals per country, each in its own currency.
 const COUNTRY_TOTAL_COLUMNS = [
@@ -69,6 +71,9 @@ export default function ApprovalDialog({ run, targetStatus = "Approved", onClose
   // Keyed by country code for a mixed-country run ("" for a single file).
   const [downloadResults, setDownloadResults] = useState({});
   const [downloadingCountry, setDownloadingCountry] = useState(null);
+  // Format for this download only; starts at the Banking Policy format.
+  const [bankFormat, setBankFormat] = useState("");
+  const chosenFormat = bankFormat || (BANK_FORMATS.includes(summary?.bankFormat) ? summary.bankFormat : "pdf");
   // The summary's top-level gross/net add currencies together when the run
   // pays more than one country — then only the per-country rows are shown,
   // and the bank file is downloaded once per country.
@@ -110,7 +115,7 @@ export default function ApprovalDialog({ run, targetStatus = "Approved", onClose
     setDownloadingCountry(country);
     setError("");
     try {
-      const result = await downloadBankTransferFile(run.id, undefined, country || undefined);
+      const result = await downloadBankTransferFile(run.id, chosenFormat, country || undefined);
       setDownloadResults((prev) => ({ ...prev, [country]: result }));
     } catch (err) {
       setError(err?.message || "Failed to generate the bank transfer file. Please try again.");
@@ -204,10 +209,24 @@ export default function ApprovalDialog({ run, targetStatus = "Approved", onClose
                   <>
                     <p className="text-[12px] text-foreground-muted mb-3">
                       {isMultiCountry
-                        ? "Generate one bank transfer file per country (each in that country’s currency) in this run’s Banking Policy format "
-                        : "Generate the bank transfer file for this run’s Banking Policy format "}
-                      ({FORMAT_LABELS[summary?.bankFormat] || (summary?.bankFormat || "PDF").toUpperCase()}) and download it.
+                        ? "Generate one bank transfer file per country (each in that country’s currency) and download it."
+                        : "Generate the bank transfer file for this run and download it."}
                     </p>
+                    <div className="flex items-center gap-2 mb-1">
+                      <label htmlFor="bank-file-format" className="text-[12px] font-semibold text-foreground-muted">File format</label>
+                      <select
+                        id="bank-file-format"
+                        value={chosenFormat}
+                        onChange={(e) => setBankFormat(e.target.value)}
+                        disabled={downloadingCountry !== null}
+                        className="rounded-[8px] border border-border bg-surface px-2 py-1 text-[12px] text-foreground"
+                      >
+                        {BANK_FORMATS.map((f) => (
+                          <option key={f} value={f}>{FORMAT_LABELS[f]}{f === summary?.bankFormat ? " (Banking Policy)" : ""}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <p className="text-[11px] text-foreground-muted mb-3">{BANK_CSV_HINT}</p>
                     {Object.entries(downloadResults).map(([country, result]) => (
                       <p key={country || "all"} className="text-[12px] text-foreground mb-3">
                         Downloaded <span className="font-bold">{result.filename}</span> ({(result.size / 1024).toFixed(1)} KB)

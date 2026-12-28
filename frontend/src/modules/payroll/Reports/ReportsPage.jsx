@@ -26,6 +26,7 @@ import StatusPill from "../../../components/StatusPill";
 import { normalizeCountryCode, getCountryNameFromCode, getCurrencyForJurisdiction } from "../../../utils/currency";
 import { matchesSearch } from "../../../utils/search";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
+import { BANK_CSV_HINT } from "../PayRollRuns/runWorkflow";
 import { usePayrollSetup } from "../PayrollSetupContext";
 import {
   LoadGate, Notice, asList, formatDate, formatMoney, primaryButtonClass, secondaryButtonClass, smallButton, useLoadState,
@@ -467,6 +468,9 @@ export default function ReportsPage() {
                                   <div className="flex flex-wrap items-center gap-2">
                                     <FormatSelect label={`Bank file format for ${r.period}`} value={bankFileFormat[r.id] || "pdf"} formats={["pdf", "csv", "xlsx", "txt"]}
                                       onChange={(v) => setBankFileFormat((p) => ({ ...p, [r.id]: v }))} />
+                                    {bankFileFormat[r.id] === "csv" && (
+                                      <span className="basis-full text-[11px] text-foreground-muted">{BANK_CSV_HINT}</span>
+                                    )}
                                     {perCountry ? bankCountries.map((c) => (
                                       <button key={c.country} type="button" onClick={() => handleDownloadBankFile(r, c.country)}
                                         disabled={downloadingId === `bank:${r.id}:${c.country}`}

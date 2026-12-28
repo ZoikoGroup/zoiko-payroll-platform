@@ -560,10 +560,16 @@ export const downloadBankTransferFile = async (runId, format, country) => {
   const blob = await res.blob();
   const disposition = res.headers.get("Content-Disposition") || "";
   const match = disposition.match(/filename="?([^"]+)"?/);
-  // Content-Disposition isn't a CORS-exposed header, so the browser usually
-  // can't read the server's name; build the same one (per-country files must
-  // not all download under one name).
-  const filename = match ? match[1] : `bank-transfer_${runId}${country ? `_${country}` : ""}${format ? `.${format}` : ""}`;
+  // The server's name arrives in Content-Disposition (CORS-exposed since the
+  // bank-file fix); if a proxy strips it, build the same name (per-country
+  // files must not all download under one name).
+  // The extension follows what the server actually sent (the Banking Policy
+  // format when none was chosen), never a name without one.
+  const type = (res.headers.get("Content-Type") || "").toLowerCase();
+  const typeExt = type.includes("spreadsheetml") ? "xlsx" : type.includes("csv") ? "csv"
+    : type.includes("pdf") ? "pdf" : type.includes("text/plain") ? "txt" : "";
+  const ext = typeExt || format || "";
+  const filename = match ? match[1] : `bank-transfer_${runId}${country ? `_${country}` : ""}${ext ? `.${ext}` : ""}`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -685,6 +691,18 @@ export const revokeEmployeePayslipLinks = async (employeeId) =>
 export const getPayslipRequests = async (params = {}) => api.get("/api/payroll/payslip-requests", { params });
 export const resolvePayslipRequest = async (requestId, status, note) =>
   api.put(`/api/payroll/payslip-requests/${requestId}`, { status, note });
+// Duplicate-copy request: email the payslip to the employee and resolve the request.
+export const sendPayslipRequestCopy = async (requestId) =>
+  api.post(`/api/payroll/payslip-requests/${requestId}/send-copy`, {});
+// Open employee requests, for the badges (one row fetched; the count is `open`).
+export const getOpenPayslipRequestCount = async () => {
+  try {
+    const res = await api.get("/api/payroll/payslip-requests", { params: { status: "open", pageSize: 1 } });
+    return Number(res?.open) || 0;
+  } catch {
+    return 0;
+  }
+};
 export const getPayslipAcknowledgements = async (params = {}) => api.get("/api/payroll/payslip-acknowledgements", { params });
 
 // Payslips phase 5 — the employee's personal link (no login; the token is the

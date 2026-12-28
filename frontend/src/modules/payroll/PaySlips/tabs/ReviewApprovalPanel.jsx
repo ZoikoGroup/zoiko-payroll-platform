@@ -22,7 +22,23 @@ const NEXT_STEP = {
 // Review & Approval on the payroll-run workflow (no second approval layer):
 // pick a run, check its payslips (with the previous-month comparison),
 // advance it one step, or return it to Draft with a reason.
-export default function ReviewApprovalPanel({ runs, data, onView, onHistory }) {
+// Employee requests (duplicate copies, corrections) are not approvals of a
+// run; they live in Distribution & Employee Services › Employee Requests.
+function RequestsPointer({ openRequests, onOpenRequests }) {
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border bg-surface-muted/50 px-4 py-3 text-[12px] text-foreground-muted">
+      <span>
+        Employee requests (duplicate copies, corrections) are answered in Distribution &amp; Employee Services › Employee Requests
+        {openRequests ? <strong className="text-foreground"> · {openRequests} open</strong> : null}.
+      </span>
+      {onOpenRequests && (
+        <button type="button" className={btnGhost} onClick={onOpenRequests}>Open employee requests</button>
+      )}
+    </div>
+  );
+}
+
+export default function ReviewApprovalPanel({ runs, data, onView, onHistory, openRequests = 0, onOpenRequests }) {
   const { addToast } = useToast();
   const candidates = runs.filter((r) => NEXT_STEP[r.status]);
   const [selectedId, setSelectedId] = useState(null);
@@ -49,6 +65,7 @@ export default function ReviewApprovalPanel({ runs, data, onView, onHistory }) {
         <SectionHeader icon={ClipboardCheck} title="Review & approval"
           description="Payslips are approved with their payroll run. Runs appear here once they are submitted for review (Payroll Runs › Submit for review)." />
         <EmptyRow icon={ListChecks} title="Nothing waiting for review or approval" />
+        <RequestsPointer openRequests={openRequests} onOpenRequests={onOpenRequests} />
       </div>
     );
   }

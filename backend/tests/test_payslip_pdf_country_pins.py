@@ -72,7 +72,9 @@ def _render(db, organization, country, monkeypatch):
     # font under these names. Unbind them for this test; monkeypatch restores them.
     from reportlab.pdfbase import pdfmetrics
 
-    for name in ("RupeeFont", "RupeeFont-Bold"):
+    names = ("RupeeFont", "RupeeFont-Bold")
+    had = {name for name in names if name in pdfmetrics._fonts}
+    for name in names:
         monkeypatch.delitem(pdfmetrics._fonts, name, raising=False)
     emp = PayrollEmployee(organization_id=organization.id, name="Pin Employee", employee_code=f"PIN-{country}",
                           email=f"pin-{country.lower()}@example.com", country_code=country)
@@ -88,7 +90,16 @@ def _render(db, organization, country, monkeypatch):
                        gross_pay=D("3500.00"), tds=D("400.00"), total_deductions=D("400.00"), net_pay=D("3100.00"))
     db.add(item)
     db.commit()
-    return service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    try:
+        return service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    finally:
+        # A name that did not exist before must not keep the Vera binding after
+        # this test: Vera has no rupee sign, so a later payslip in the same
+        # worker would print "( )" for "(₹)". monkeypatch restores only the
+        # names it removed above.
+        for name in names:
+            if name not in had:
+                pdfmetrics._fonts.pop(name, None)
 
 
 @pytest.mark.parametrize("country", sorted(PINNED))

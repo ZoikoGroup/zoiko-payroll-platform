@@ -75,7 +75,12 @@ def resolve_send_identity(db: Session, organization_id: Optional[int]) -> tuple:
 def is_notification_enabled(db: Session, organization_id: int, kind: str) -> bool:
     """kind: 'payslip_ready' | 'run_approved'. Defaults to True (matches the
     existing DEFAULT_INTEGRATIONS 'notifications'->'email' default of True)
-    if the org has no PayrollEmailSettings row yet."""
+    if the org has no PayrollEmailSettings row yet. Always False while the
+    Policy -> Integrations -> Email main switch is off."""
+    from app.modules.payroll.policy.service import email_channel_enabled
+
+    if not email_channel_enabled(db, organization_id):
+        return False
     row = (
         db.query(PayrollEmailSettings)
         .filter(PayrollEmailSettings.organization_id == organization_id)

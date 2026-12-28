@@ -28,6 +28,10 @@ export function nextStatus(status) {
 
 // Moving INTO these statuses opens ApprovalDialog (summary + confirm); moving
 // into Review or Closed happens directly, exactly as the Actions column does.
+// Shown beside every bank-file format choice: the CSV is the plain bank-upload
+// file (Excel turns its long account numbers into 1.2E+11); the .xlsx keeps them as text.
+export const BANK_CSV_HINT = "CSV is for your bank’s upload. To view or edit in Excel, choose Excel (.xlsx) — account numbers stay complete there.";
+
 export const CONFIRMED_TARGETS = ["Approved", "Authorized", "Paid"];
 
 // PUT /runs/{id}/approve requires get_current_payroll_operator.

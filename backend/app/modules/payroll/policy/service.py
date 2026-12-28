@@ -391,6 +391,36 @@ ATTENDANCE_SOURCE_DISABLED_MESSAGE = {
 }
 
 
+EMAIL_CHANNEL_OFF_MESSAGE = "Email is turned off in Payroll Policy \u2192 Integrations \u2192 Notifications. Turn it on to send payroll emails."
+
+
+def email_channel_enabled(db: Session, organization_id: int) -> bool:
+    """Is the Policy -> Integrations -> Notifications -> Email switch ON? It is
+    the main switch for payroll emails to employees (payslip, run approved,
+    payslip link, request and cancellation emails). No policy row, or no Email
+    row, gets the shipped default (ON). Login, password, invitation and billing
+    emails are not payroll emails and ignore it."""
+    if not organization_id:
+        return True
+    row = (
+        db.query(PolicyIntegration.enabled)
+        .join(PayrollPolicy, PayrollPolicy.id == PolicyIntegration.policy_id)
+        .filter(PayrollPolicy.organization_id == organization_id, PayrollPolicy.is_default == True,  # noqa: E712
+                PolicyIntegration.category == "notifications", PolicyIntegration.provider_key == "email")
+        .first()
+    )
+    return True if row is None else bool(row[0])
+
+
+def require_email_channel(db: Session, organization_id: int) -> None:
+    """409 with a clear reason when an admin asks for a payroll email while
+    the Email switch is off."""
+    if not email_channel_enabled(db, organization_id):
+        from fastapi import HTTPException, status as http_status
+
+        raise HTTPException(http_status.HTTP_409_CONFLICT, detail=EMAIL_CHANNEL_OFF_MESSAGE)
+
+
 def attendance_source_enabled(db: Session, organization_id: int, source: str) -> bool:
     """Is the Policy → Integrations → Attendance switch for `source` ("manual" | "csv_import") ON? An organization with no policy row, or a policy
     without that integration row, gets the shipped default (ON) - nothing changes for organizations that never touched the switch."""

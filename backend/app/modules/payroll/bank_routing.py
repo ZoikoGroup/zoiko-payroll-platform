@@ -321,6 +321,47 @@ def btf_routing_value(obj, country: Optional[str] = None) -> str:
     return _field_value(obj, fields[0]["key"])
 
 
+# Bank-file column headers when a country's routing codes get one column each
+# (btf_routing_columns). A key not listed keeps its ROUTING_FIELDS label; a
+# country with a single routing code keeps its BTF_ROUTING_LABEL header.
+_BTF_COLUMN_LABELS = {
+    "transit_number": "Transit No.",
+    "financial_institution_number": "Institution No.",
+    "bank_code": "Bank Code",
+    "branch_code": "Branch Code",
+    "swift_bic": "SWIFT / BIC",
+    "bank_compe": "Bank COMPE",
+    "bank_agency": "Agency",
+    "bank_ispb": "ISPB",
+    "pix_key": "PIX Key",
+}
+# Keys that hold the account itself: the bank file's Account Number column
+# already carries them (btf_account_value), so they never get a routing column.
+_BTF_ACCOUNT_KEYS = ("bank_account", "account_number")
+
+
+def btf_routing_columns(obj, country: Optional[str] = None) -> List[tuple]:
+    """The bank file's routing columns for one row: [(header, value), ...],
+    one column per routing code of the country (Germany IBAN and BIC,
+    Canada Transit No. and Institution No.). India is exactly
+    [("IFSC", ifsc)], as before. A country with no routing code on file
+    (Singapore, Sweden, Japan...) returns [] — no empty column."""
+    effective = _country_of(obj, country)
+    if not effective:
+        return []
+    specs = [s for s in ROUTING_FIELDS[effective] if s["key"] not in _BTF_ACCOUNT_KEYS]
+    if len(specs) == 1 and effective not in ("MY", "ZA", "BR"):
+        return [(BTF_ROUTING_LABEL.get(effective) or specs[0]["label"], _field_value(obj, specs[0]["key"]))]
+    columns = []
+    for spec in specs:
+        value = _field_value(obj, spec["key"])
+        if effective == "BR" and spec["key"] == "bank_agency" and value:
+            digit = _field_value(obj, "bank_agency_digit")
+            value = f"{value}-{digit}" if digit else value
+        columns.append((_BTF_COLUMN_LABELS.get(spec["key"], spec["label"]), value))
+    return columns
+
+
 def btf_account_value(obj) -> str:
     """The BTF account-number column: the top-level bank_account column, else
     the per-country account stored in compliance_fields (Brazil bank_account,

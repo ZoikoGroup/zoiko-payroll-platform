@@ -19,7 +19,7 @@ const BULK_CHUNK = 500;   // the server's per-request cap
 // follow every delivery in Email History. Only published payslips can ever
 // be emailed — the server enforces it. Each email carries the employee's
 // personal link; Employee Access / Requests / Acknowledgements manage it.
-export default function DistributionTab({ sub, onSub, data, initialStatus = "", onView }) {
+export default function DistributionTab({ sub, onSub, data, initialStatus = "", onView, openRequests = 0 }) {
   const navigate = useNavigate();
   const { addToast } = useToast();
   const [settings, setSettings] = useState(null);
@@ -68,7 +68,7 @@ export default function DistributionTab({ sub, onSub, data, initialStatus = "", 
 
   return (
     <div className="space-y-4">
-      <SubTabs tabs={DISTRIBUTION_SUBS} active={sub} onChange={onSub} label="Distribution and employee services sections" />
+      <SubTabs tabs={DISTRIBUTION_SUBS.map((t) => (t.id === "requests" ? { ...t, badge: openRequests } : t))} active={sub} onChange={onSub} label="Distribution and employee services sections" />
 
       {sub === "distribution" && (
         <>

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as P from "../src/modules/payroll/Attendance/periodPresets.js";
+import { parseClockText, toClock12, to24h, calculateHours } from "../src/modules/payroll/Attendance/attendanceTime.js";
 
 const today = new Date(2026, 11, 14); // Mon 14 Dec 2026
 assert.deepEqual(P.presetRange("this_month", today), { start: "2026-12-01", end: "2026-12-31" });
@@ -104,4 +105,22 @@ assert.equal(V.editBlocked(days[3], worked, true, "2026-12-15"), "");
 assert.ok(page.includes("saveRecord={saveSummaryDay}") && page.includes('saveWithOverwriteGuard([record], { reason: "summary day edit" })'), "an edit goes through the overwrite and approved-run checks");
 const parts = ["SummaryTab", "AttendanceGrid", "EmployeeCalendar", "CellDetails"].map((n) => readFileSync(new URL(`../src/modules/payroll/Attendance/Summary/${n}.jsx`, import.meta.url), "utf8")).join("");
 assert.ok(!/\blate\b/i.test(parts) && parts.split("getAttendanceGrid(").length - 1 === 1, "no late label; one request feeds everything");
+// Clock boxes: typed 12-hour hh:mm + ONE AM/PM selector (no browser time picker with a hidden "--" AM/PM part).
+assert.deepEqual(parseClockText("9"), { time: "09:00", period: null });
+assert.deepEqual(parseClockText("09:00"), { time: "09:00", period: null });
+assert.deepEqual(parseClockText("0930"), { time: "09:30", period: null });
+assert.deepEqual(parseClockText("7.15 pm"), { time: "07:15", period: "PM" });
+assert.deepEqual(parseClockText("19:00"), { time: "07:00", period: "PM" });
+assert.deepEqual(parseClockText("00:30"), { time: "12:30", period: "AM" });
+for (const bad of ["", "25:00", "9:75", "13pm", "abc", "9:0"]) assert.equal(parseClockText(bad), null, bad);
+assert.deepEqual(toClock12("19:00", "AM"), { time: "07:00", period: "PM" }, "a saved 24-hour time shows as PM");
+assert.deepEqual(toClock12("07:00", "PM"), { time: "07:00", period: "PM" });
+assert.equal(toClock12("", "AM"), null);
+assert.equal(to24h("07:00", "PM"), "19:00");
+assert.equal(calculateHours("09:00", "07:00", 0, "AM", "PM"), "10h 0m", "9 AM to 7 PM is 10 hours");
+const clock = readFileSync(new URL("../src/modules/payroll/Attendance/ClockTimeInput.jsx", import.meta.url), "utf8");
+assert.ok(!page.includes('type="time"'), "no browser time pickers on the attendance page");
+assert.equal(page.split("<ClockTimeInput").length - 1, 4, "bulk and per-employee clock in / out use the one control");
+assert.ok(clock.includes('type="text"') && clock.includes('placeholder="hh:mm"') && clock.split("<select").length - 1 === 1, "one AM/PM selector");
+assert.ok(page.includes("Clock in is missing or not a valid time") && page.includes("Clock out is missing or not a valid time"));
 console.log("attendance period validation passed");

@@ -20,6 +20,7 @@ export function SubTabs({ tabs, active, onChange, label }) {
               active === t.id ? "bg-surface text-primary shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-foreground-muted hover:text-foreground"}`}>
             {t.icon && <t.icon size={13} aria-hidden="true" />}
             {t.label}
+            {t.badge ? <span className="rounded-full bg-warning/15 px-1.5 text-[10px] font-bold text-warning" aria-label={`${t.badge} open`}>{t.badge}</span> : null}
             {t.phase && <span className="rounded bg-foreground-muted/10 px-1 text-[9px] font-bold text-foreground-muted">P{t.phase}</span>}
           </button>
         ))}

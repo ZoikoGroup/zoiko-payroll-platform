@@ -956,7 +956,10 @@ export default function PayrollPolicyPage() {
                     </p>
                   </div>
                 )}
-                {cat === "notifications" && <PayrollEmailSettingsPanel />}
+                {cat === "notifications" && (
+                  // Email is the main switch for payroll emails to employees (backend: email_channel_enabled).
+                  <PayrollEmailSettingsPanel emailOn={items.find((i) => i.providerKey === "email")?.enabled !== false} />
+                )}
               </Card>
             );
           })}

@@ -2556,7 +2556,20 @@ def resolve_payslip_request(request_id: int, payload: dict = Body(...), db: Sess
     out = payslip_access.resolve_request(db, current_user.organization_id, request_id,
                                          str(payload.get("status") or ""), payload.get("note"), current_user.id)
     _payslip_audit(db, current_user, "request_answered", [out["payslipId"]] if out.get("payslipId") else (),
-                   detail={"requestId": request_id, "status": out["status"]})
+                   detail={"requestId": request_id, "status": out["status"], "emailed": out.get("emailed")})
+    return out
+
+
+@payroll_router.post(
+    "/payslip-requests/{request_id}/send-copy",
+    summary="Answer a duplicate-copy request: email the payslip to the employee and resolve the request",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def send_payslip_request_copy(request_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_access
+    out = payslip_access.send_requested_copy(db, current_user.organization_id, request_id, current_user.id)
+    _payslip_audit(db, current_user, "copy_sent", [out["payslipId"]] if out.get("payslipId") else (),
+                   detail={"requestId": request_id})
     return out
 
 

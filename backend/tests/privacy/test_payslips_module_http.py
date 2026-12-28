@@ -247,7 +247,9 @@ def test_admin_link_request_and_acknowledgement_routes(client, world, monkeypatc
         assert client.post(f"/api/payroll/payslip-access/employees/{emp_id}/revoke", headers=h).status_code in (401, 403), who
 
     r = client.post(f"/api/payroll/payslip-access/employees/{emp_id}/revoke", headers=ta)
-    assert r.status_code == 200 and r.json()["revoked"] == 2
+    # 2 issued above + 1 in the "your request was answered" email (the
+    # "request received" email carries no new link).
+    assert r.status_code == 200 and r.json()["revoked"] == 3
     assert client.get(f"/api/payroll/public/payslips/{raw}").status_code == 410
 
 # ── phase 6: cancel / supersede / revision history ───────────────────────────

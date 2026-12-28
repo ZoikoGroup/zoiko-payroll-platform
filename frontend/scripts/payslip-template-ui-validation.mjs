@@ -133,9 +133,11 @@ check("import mapping uses the organisation's countries' line names", importModa
 check("gallery has status filters, thumbnails and the organisation-default badge",
   dashboard.includes("const FILTERS") && dashboard.includes("<TemplateThumbnail") && dashboard.includes("IntersectionObserver")
   && dashboard.includes("Organisation default"));
-check("sidebar shortcut to payslip templates, operator roles only, highlighted on its tab",
-  shell.includes('"/payroll/payslips?tab=templates&sub=management"') && shell.includes('unlessTab: "templates"')
-  && shell.includes("isItemActive(item, pathname, search)"));
+// 2026-12-28: templates are reached only through Payslips → Templates & Compliance (no duplicate sidebar item).
+check("no separate Payslip Templates sidebar item; Payslips stays highlighted on every tab",
+  !shell.includes('label: "Payslip Templates"') && !shell.includes("?tab=templates") && !shell.includes("unlessTab")
+  && shell.includes('{ label: "Payslips", href: "/payroll/payslips", icon: FileText }'));
+check("templates tab still in Payslips", read("modules/payroll/PaySlips/PayslipsPage.jsx").includes('{ id: "templates", label: "Templates & Compliance"'));
 
 if (failures.length) {
   console.error(`payslip-template UI validation: ${failures.length} failed, ${passed} passed`);

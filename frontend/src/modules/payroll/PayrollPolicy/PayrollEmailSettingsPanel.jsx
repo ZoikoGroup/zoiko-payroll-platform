@@ -28,7 +28,9 @@ function Toggle({ checked, onChange, disabled = false }) {
 // Sits inside the Integrations tab, directly under the Notifications card.
 // Outbound "From" identity override — sent through the platform's existing
 // shared SMTP connection, no new credentials required.
-export default function PayrollEmailSettingsPanel() {
+// emailOn = Policy → Integrations → Email. Off stops every payroll email to employees, so the
+// settings below are shown but can't be changed until it is on again.
+export default function PayrollEmailSettingsPanel({ emailOn = true }) {
   const { addToast } = useToast();
   const [settings, setSettings] = useState(null);
   const [fromEmail, setFromEmail] = useState("");
@@ -82,8 +84,19 @@ export default function PayrollEmailSettingsPanel() {
 
   return (
     <div className="mt-4 border-t border-border pt-4 space-y-6">
+      {emailOn ? (
+        <p className="text-[11px] text-foreground-muted">
+          Email is the main switch for payroll emails to employees: payslips, payslip links, run approvals and
+          request updates. Login and password emails are not affected.
+        </p>
+      ) : (
+        <p role="status" className="rounded-[10px] border border-warning/30 bg-warning/10 px-3 py-2.5 text-[12px] font-semibold text-warning">
+          Email is off, so no payroll emails are sent to employees (payslips, payslip links, run approvals,
+          request updates). Turn on Email to send payroll emails. Login and password emails are not affected.
+        </p>
+      )}
       {/* ── Outbound sender identity ── */}
-      <div className="space-y-4">
+      <div className={`space-y-4 ${emailOn ? "" : "opacity-60"}`} aria-disabled={!emailOn}>
         <div className="flex items-center gap-2">
           <Mail size={15} className="text-foreground-muted" />
           <p className="text-[13px] font-bold text-foreground">
@@ -106,6 +119,7 @@ export default function PayrollEmailSettingsPanel() {
               className={inputClass}
               placeholder="payroll@yourcompany.com"
               value={fromEmail}
+              disabled={!emailOn}
               onChange={(e) => setFromEmail(e.target.value)}
             />
           </label>
@@ -117,6 +131,7 @@ export default function PayrollEmailSettingsPanel() {
               className={inputClass}
               placeholder="Your Company Payroll"
               value={fromDisplayName}
+              disabled={!emailOn}
               onChange={(e) => setFromDisplayName(e.target.value)}
             />
           </label>
@@ -125,7 +140,7 @@ export default function PayrollEmailSettingsPanel() {
         <div className="flex justify-end">
           <button
             onClick={handleSaveIdentity}
-            disabled={savingIdentity}
+            disabled={savingIdentity || !emailOn}
             className="rounded-[10px] bg-error px-4 py-2 text-[12px] font-bold text-white shadow-[0_2px_8px_rgba(255,110,134,0.3)] disabled:opacity-50"
           >
             {savingIdentity ? "Saving…" : "Save Sender Identity"}
@@ -139,6 +154,7 @@ export default function PayrollEmailSettingsPanel() {
             </span>
             <Toggle
               checked={settings.notifyPayslipReady}
+              disabled={!emailOn}
               onChange={(val) => handleToggle("notifyPayslipReady", val)}
             />
           </div>
@@ -148,6 +164,7 @@ export default function PayrollEmailSettingsPanel() {
             </span>
             <Toggle
               checked={settings.notifyRunApproved}
+              disabled={!emailOn}
               onChange={(val) => handleToggle("notifyRunApproved", val)}
             />
           </div>

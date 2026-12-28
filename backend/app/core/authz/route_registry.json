@@ -19981,8 +19981,38 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_access_links",
     "payslip_audit_events",
+    "payslip_items",
     "payslip_requests"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/payslip-requests/{request_id}/send-copy",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "send-copy",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_cfdi_documents",
+    "payroll_mx_payment_items",
+    "payslip_access_links",
+    "payslip_audit_events",
+    "payslip_distributions",
+    "payslip_items",
+    "payslip_requests",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -20624,6 +20654,8 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_access_links",
     "payslip_audit_events",
     "payslip_items",
     "payslip_revisions"
@@ -22298,6 +22330,8 @@
    "retired_reason": null,
    "note": "token-scoped employee payslip request; capped open requests per employee",
    "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_access_links",
     "payslip_items",
     "payslip_requests",
     "payslip_revisions"
@@ -22670,6 +22704,7 @@
     "payroll_mx_terminations",
     "payroll_mx_vacation_records",
     "payroll_personal_data_access_events",
+    "payslip_access_links",
     "payslip_allowance_items",
     "payslip_items",
     "sgp_ir21_cases"

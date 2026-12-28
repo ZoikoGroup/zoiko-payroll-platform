@@ -228,6 +228,9 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Downloads (bank transfer file, reports) name their file in this header;
+    # without exposing it the browser can't read the real name or extension.
+    expose_headers=["Content-Disposition"],
 )
 
 # ── Routers ──────────────────────────────────────────────────────────────────

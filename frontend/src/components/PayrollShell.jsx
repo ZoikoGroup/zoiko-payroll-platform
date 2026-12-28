@@ -24,7 +24,6 @@ import {
   CreditCard,
   Landmark,
   LifeBuoy,
-  LayoutTemplate,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useOrganization } from "../context/OrganizationContext";
@@ -86,12 +85,8 @@ function buildNavGroups(role) {
       items: [
         { label: "Policy", href: "/payroll/policy", icon: Settings },
         { label: "Payroll Runs", href: "/payroll/payroll-runs", icon: PlayCircle },
-        // On the payslip templates tab the shortcut below is the highlighted item, not Payslips.
-        { label: "Payslips", href: "/payroll/payslips", icon: FileText, unlessTab: "templates" },
-        // Shortcut to Payslips → Templates & Compliance (Phase 5); template changes are operator-only.
-        ...(OPERATOR_ROLES.has(role)
-          ? [{ label: "Payslip Templates", href: "/payroll/payslips?tab=templates&sub=management", icon: LayoutTemplate }]
-          : []),
+        // Payslip templates live in Payslips → Templates & Compliance (one place, no separate sidebar item).
+        { label: "Payslips", href: "/payroll/payslips", icon: FileText },
       ],
     },
     {
@@ -121,10 +116,9 @@ function buildNavGroups(role) {
 function isItemActive(item, pathname, search = "") {
   const [clean, query = ""] = item.href.split("#")[0].split("?");
   const current = new URLSearchParams(search);
-  // An item whose link has a ?tab= is active only on that tab; one marked unlessTab steps aside there.
+  // An item whose link has a ?tab= is active only on that tab.
   const wantedTab = new URLSearchParams(query).get("tab");
   if (wantedTab && current.get("tab") !== wantedTab) return false;
-  if (item.unlessTab && current.get("tab") === item.unlessTab) return false;
   if (item.end) return pathname === clean;
   return pathname === clean || pathname.startsWith(`${clean}/`);
 }

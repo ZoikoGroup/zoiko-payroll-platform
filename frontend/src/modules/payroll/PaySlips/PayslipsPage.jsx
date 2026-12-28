@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { BarChart3, ClipboardList, FileText, LayoutDashboard, LayoutTemplate, Send } from "lucide-react";
 import { LoadError } from "../../../components/LoadState";
 import PayslipStub from "./PayslipStub";
-import { fetchRuns, getEmployees, getPayslipById, getPayslipSummary } from "../../../service/payrollService";
+import { fetchRuns, getEmployees, getOpenPayslipRequestCount, getPayslipById, getPayslipSummary } from "../../../service/payrollService";
 import { getCurrencyForJurisdiction, normalizeCountryCode } from "../../../utils/currency";
 import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
@@ -118,6 +118,17 @@ export default function PayslipsPage() {
     return n;
   });
   const setSub = (subId) => goTo(tab.id, subId);
+  // Open employee requests: badges on Distribution & Employee Services and
+  // Employee Requests, and a pointer from Review & Approval. Re-read when the
+  // tab or section changes, so an answered request drops off the count.
+  const [openRequests, setOpenRequests] = useState(0);
+  const subParam = params.get("sub") || "";
+  useEffect(() => {
+    let cancelled = false;
+    getOpenPayslipRequestCount().then((n) => { if (!cancelled) setOpenRequests(n); });
+    return () => { cancelled = true; };
+  }, [tab.id, subParam]);
+  const openRequestsPanel = () => goTo("distribution", "requests");
   const openPayslip = (p, opts = {}) => setParams((prev) => {
     const n = new URLSearchParams(prev);
     n.set("payslip", String(p.id));
@@ -157,6 +168,7 @@ export default function PayslipsPage() {
                 tab.id === t.id ? "bg-surface text-primary shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-foreground-muted hover:text-foreground"}`}>
               <t.icon size={15} aria-hidden="true" />
               {t.label}
+              {t.id === "distribution" && openRequests ? <span className="rounded-full bg-warning/15 px-1.5 text-[10px] font-bold text-warning" aria-label={`${t.id === "distribution" && openRequests} open`}>{t.id === "distribution" && openRequests}</span> : null}
             </button>
           ))}
         </div>
@@ -167,9 +179,9 @@ export default function PayslipsPage() {
       ) : (
         <div role="tabpanel" aria-label={tab.label}>
           {tab.id === "dashboard" && <DashboardTab data={data} goTo={goTo} />}
-          {tab.id === "management" && <ManagementTab sub={sub} onSub={setSub} data={data} onView={openPayslip} />}
+          {tab.id === "management" && <ManagementTab sub={sub} onSub={setSub} data={data} onView={openPayslip} openRequests={openRequests} onOpenRequests={openRequestsPanel} />}
           {tab.id === "distribution" && (
-            <DistributionTab sub={sub} onSub={setSub} data={data} initialStatus={params.get("status") || ""} onView={openPayslip} />
+            <DistributionTab sub={sub} onSub={setSub} data={data} initialStatus={params.get("status") || ""} onView={openPayslip} openRequests={openRequests} />
           )}
           {tab.id === "templates" && <TemplatesComplianceTab sub={sub} onSub={setSub} />}
           {tab.id === "reports" && <ReportsSettingsTab sub={sub} onSub={setSub} data={data} onView={openPayslip} />}

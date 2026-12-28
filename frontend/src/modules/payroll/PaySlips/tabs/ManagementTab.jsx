@@ -15,7 +15,7 @@ import RevisePayslipDialog from "./RevisePayslipDialog";
 // Payslip Management. Payslips are generated, approved and published by
 // their payroll run — this tab never recalculates and never approves on its
 // own; generation and approval open the existing Payroll Runs workflow.
-export default function ManagementTab({ sub, onSub, data, onView }) {
+export default function ManagementTab({ sub, onSub, data, onView, openRequests = 0, onOpenRequests }) {
   const { addToast } = useToast();
   const navigate = useNavigate();
   const [pendingDelete, setPendingDelete] = useState(null);   // { rows, done }
@@ -65,7 +65,8 @@ export default function ManagementTab({ sub, onSub, data, onView }) {
       )}
 
       {sub === "review" && (
-        <ReviewApprovalPanel runs={runs} data={data} onView={onView} onHistory={setHistoryOf} />
+        <ReviewApprovalPanel runs={runs} data={data} onView={onView} onHistory={setHistoryOf}
+          openRequests={openRequests} onOpenRequests={onOpenRequests} />
       )}
 
       {sub === "published" && (

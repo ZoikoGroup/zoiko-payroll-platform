@@ -42567,8 +42567,10 @@ def send_payslip_email(db: Session, organization_id: int, payslip_id: int, actor
     service. The send runs after the response when there is a request; the
     outcome appears in the email history by the attempt's key."""
     from app.modules.communications.service import queue_email
+    from app.modules.payroll.policy.service import require_email_channel
     from app.services.email_service import send_payslip_ready_email
 
+    require_email_channel(db, organization_id)
     item, run, employee = _sendable_payslip(db, organization_id, payslip_id)
     email = employee.email.strip()
     key = _payslip_email_key(organization_id, email, item.id, trigger)
@@ -42612,6 +42614,9 @@ def retry_payslip_distribution(db: Session, organization_id: int, distribution_i
 
 def bulk_send_check(db: Session, organization_id: int, payslip_ids: List[int]) -> dict:
     """Which of these payslips can be emailed, and why the others cannot."""
+    from app.modules.payroll.policy.service import require_email_channel
+
+    require_email_channel(db, organization_id)
     ids = list(dict.fromkeys(int(i) for i in payslip_ids))
     if not ids:
         raise BadRequestException("Choose at least one payslip.")
@@ -43667,6 +43672,7 @@ def _build_bank_export_rows(db: Session, run: PayrollRun, items: List[PayslipIte
             company_name=company_name,
             routing_label=bank_routing.btf_routing_label(row_country),
             routing_value=bank_routing.btf_routing_value(item, row_country),
+            routing_columns=bank_routing.btf_routing_columns(item, row_country),
         ))
     return rows
 
