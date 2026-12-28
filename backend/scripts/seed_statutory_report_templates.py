@@ -2501,6 +2501,53 @@ def seed_guyana(db):
     print("  seeded 26 Guyana due dates (Draft).")
 
 
+
+def _jm_templates():
+    """Jamaica reports added for the 2026 specimen pack (Caribbean reports 2 P4, 2026-12-28). Values are computed by
+    their own generators (generate_jm_nht, generate_jm_heart, generate_jm_nis_history, generate_jm_c7); source columns
+    are real-column placeholders, the same convention as JM-S01."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+    ])
+    count = ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None)
+    return [
+        dict(template_key="JM-NHT", name="NHT Contribution Report", report_type="JM_NHT", document_scope="AGGREGATE",
+             regulatory_authority="National Housing Trust",
+             description="Monthly: employee 2% and employer 3% NHT by employee, paid with the SO1.",
+             components=[employer, ("totals", "NHT Contributions", [
+                 count,
+                 ("total_nht_employee", "NHT (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                 ("total_nht_employer", "NHT (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+             ])]),
+        dict(template_key="JM-HEART", name="HEART/NSTA Trust Contribution", report_type="JM_HEART",
+             document_scope="AGGREGATE", regulatory_authority="HEART/NSTA Trust",
+             description="Monthly: the employer's 3% HEART contribution on the payroll, paid with the SO1.",
+             components=[employer, ("totals", "HEART/NSTA Trust Contribution", [
+                 count,
+                 ("total_salary_wages", "Total Payroll", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_heart_employer", "HEART (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
+             ])]),
+        dict(template_key="JM-NIS-HISTORY", name="NIS Contribution History", report_type="JM_NIS_HISTORY",
+             document_scope="AGGREGATE", regulatory_authority="Ministry of Labour and Social Security (NIS)",
+             description="Annual: insurable pay up to J$5,000,000, weeks credited and NIS by employee.",
+             components=[employer, ("totals", "NIS Contributions (Annual)", [
+                 count,
+                 ("total_nis_employee", "NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ("total_nis_employer", "NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+             ])]),
+        dict(template_key="JM-C7", name="C7 — Employee Certificate of Pay and Tax Deducted", report_type="JM_C7",
+             document_scope="PER_EMPLOYEE", regulatory_authority="Tax Administration Jamaica",
+             description="Annual, per employee: gross emoluments, PAYE, NIS, NHT and Education Tax for the year. "
+                         "Due 31 March.",
+             components=[employer,
+                         ("employee_info", "Employee Information", [
+                             ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None)]),
+                         ("c7", "Pay and Deductions for the Year", [
+                             ("gross_pay_ytd", "Gross Emoluments", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                             ("tds_ytd", "PAYE Deducted", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+                         ])]),
+    ]
+
 def seed_jamaica(db):
     """Jamaica statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
     on its own, by the seed button (Caribbean reports 2 P1, 2026-12-28)."""
@@ -2583,6 +2630,11 @@ def seed_jamaica(db):
             ]),
         ],
     )
+
+    print("Seeding Jamaica NHT, HEART, NIS history and C7 (Caribbean reports 2)...")
+    for t in _jm_templates():
+        _seed_template(db, country="JM", reporting_year="2026", **t)
+
 
 
 def seed_trinidad_and_tobago(db):

@@ -1420,3 +1420,212 @@ def tt_nib_schedule_sections(rows: list, weeks: dict, payments: list, period_lab
          "rows": payment_rows(payments), "note": f"Typed in under {TT_RECORDS_FIX} -> NIBTT payment."},
     ]
     return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+# ── Jamaica (Caribbean reports 2 P4, 2026-12-28) ───────────────────────────────────────────────────────────────────
+# Rows passed in per employee (service._jm_employee_rows plus nis / nht numbers): {employeeId, employeeName, trn,
+# nisNumber, nhtNumber, salaryWages, contributionPay, payeTaxDeducted, nisEmployee, nisEmployer, nhtEmployee,
+# nhtEmployer, educationTaxEmployee, educationTaxEmployer}.
+JM_RECORDS_FIX = "Payroll -> Reports -> Jamaica -> Statutory records"
+JM_NIS_ANNUAL_CEILING = 5_000_000.0   # specimen: NIS on the first J$5,000,000 a year; payroll does not cap it.
+JM_NIS_RATE = 0.03
+
+
+def jm_missing_trn(trn) -> list:
+    if trn:
+        return []
+    return [warning("WARNING", "TRN_MISSING",
+                    f"Your TRN isn't set. TAJ needs it on every return. Add it under {EMPLOYER_FIX} -> TRN.")]
+
+
+def _jm_trn_missing(rows: list) -> list:
+    missing = [r for r in rows if not r.get("trn")]
+    if not missing:
+        return []
+    return [warning("WARNING", "EMPLOYEE_TRN_MISSING",
+                    f"No TRN is recorded for {names(missing)}. TAJ matches every line by TRN. Add it under {EMPLOYEE_FIX}.")]
+
+
+def jm_so1_sections(rows: list, heart: float, payments: list, period_label: str) -> dict:
+    """SO1 monthly return (specimen: PAYE, NIS, NHT, Education Tax and HEART each separate)."""
+    out = []
+    for r in rows:
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "trn": mask_id(r.get("trn")),
+                    "gross": money(r["salaryWages"]), "paye": money(r["payeTaxDeducted"]),
+                    "nis": money(r["nisEmployee"]), "nht": money(r["nhtEmployee"]),
+                    "edTax": money(r["educationTaxEmployee"]), "nisEr": money(r["nisEmployer"]),
+                    "nhtEr": money(r["nhtEmployer"]), "edTaxEr": money(r["educationTaxEmployer"])})
+    keys = ("gross", "paye", "nis", "nht", "edTax", "nisEr", "nhtEr", "edTaxEr")
+    totals = {k: money(sum(r[k] for r in out)) for k in keys}
+    if out:
+        out.append({"employee": "Total", "trn": "", **totals, "total": True})
+    heart = money(heart)
+    due = money(sum(totals[k] for k in keys if k != "gross") + heart)
+    warnings = _jm_trn_missing(rows)
+    if not rows:
+        warnings.append(warning("INFO", "NO_JM_PAY", f"No finalized Jamaica pay in {period_label}: the SO1 is nil."))
+    paid, balance, result, pay_warnings = payment_check("SO1", due, payments, "TAJ", JM_RECORDS_FIX, period_label)
+    warnings += pay_warnings
+    by_tax = [
+        {"tax": "PAYE (income tax)", "employee": totals["paye"], "employer": 0.0, "amount": totals["paye"]},
+        {"tax": "NIS", "employee": totals["nis"], "employer": totals["nisEr"], "amount": money(totals["nis"] + totals["nisEr"])},
+        {"tax": "NHT", "employee": totals["nht"], "employer": totals["nhtEr"], "amount": money(totals["nht"] + totals["nhtEr"])},
+        {"tax": "Education Tax", "employee": totals["edTax"], "employer": totals["edTaxEr"],
+         "amount": money(totals["edTax"] + totals["edTaxEr"])},
+        {"tax": "HEART/NSTA Trust (employer)", "employee": 0.0, "employer": heart, "amount": heart},
+        {"tax": "Total due to TAJ", "employee": money(totals["paye"] + totals["nis"] + totals["nht"] + totals["edTax"]),
+         "employer": money(totals["nisEr"] + totals["nhtEr"] + totals["edTaxEr"] + heart), "amount": due, "total": True},
+    ]
+    summary = [
+        {"key": "due", "label": "Total due to TAJ", "value": due, "type": "currency"},
+        {"key": "paid", "label": "Paid to TAJ (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "SO1 employee detail", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["trn", "TRN", "text"], ["gross", "Gross pay", "currency"],
+                     ["paye", "PAYE", "currency"], ["nis", "NIS", "currency"], ["nht", "NHT", "currency"],
+                     ["edTax", "Education Tax", "currency"], ["nisEr", "NIS (employer)", "currency"],
+                     ["nhtEr", "NHT (employer)", "currency"], ["edTaxEr", "Ed. Tax (employer)", "currency"]],
+         "rows": out, "note": "From finalized Jamaica payslips paid in the month."},
+        {"key": "byTax", "title": "SO1 totals by tax", "kind": "table",
+         "columns": [["tax", "Tax / contribution", "text"], ["employee", "Employee", "currency"],
+                     ["employer", "Employer", "currency"], ["amount", "Total", "currency"]], "rows": by_tax,
+         "note": "HEART is the employer's whole-payroll liability; it is not split by employee."},
+        {"key": "summary", "title": "Paid to TAJ", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "SO1 payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {JM_RECORDS_FIX} -> SO1 payment to TAJ."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": {**totals, "heart": heart, "due": due},
+            "paid": paid}
+
+
+def jm_so2_sections(rows: list, heart: float, so1_months: list, year: int, closed: bool) -> dict:
+    """SO2 annual return (specimen): year totals per employee, checked against the twelve SO1 returns generated.
+    so1_months: [{label, due (finalized payroll), so1 (total on the generated SO1, None when not generated)}]."""
+    built = jm_so1_sections(rows, heart, [], f"{year}")
+    employees = dict(built["formSections"][0], title=f"SO2 annual employee detail - {year}",
+                     note="Year totals from finalized Jamaica payslips paid in the calendar year.")
+    by_tax = dict(built["formSections"][1], title="SO2 totals by tax")
+    warnings = _jm_trn_missing(rows)
+    checks, missing, differs = [], [], []
+    for m in so1_months:
+        if m["so1"] is None:
+            result = "No payroll" if not m["due"] else "SO1 not generated"
+            if m["due"]:
+                missing.append(m["label"])
+        elif abs(money(m["so1"]) - money(m["due"])) < 0.01:
+            result = "Matches"
+        else:
+            result = "Differs - generate the SO1 again"
+            differs.append(m["label"])
+        checks.append({"month": m["label"], "payroll": money(m["due"]),
+                       "so1": money(m["so1"]) if m["so1"] is not None else NOT_RECORDED, "result": result})
+    if missing:
+        warnings.append(warning("WARNING", "SO1_NOT_GENERATED",
+                                f"No SO1 is generated for {', '.join(missing)}. The SO2 must equal the twelve SO1s; "
+                                "generate them under Payroll -> Reports -> Jamaica -> SO1."))
+    if differs:
+        warnings.append(warning("WARNING", "SO1_DIFFERS",
+                                f"The SO1 for {', '.join(differs)} no longer matches finalized payroll. Generate it again."))
+    if not closed:
+        warnings.append(warning("INFO", "YEAR_NOT_CLOSED",
+                                f"{year} isn't finished yet: the SO2 shows the year so far."))
+    sections = [employees, by_tax, {
+        "key": "so1Check", "title": "SO2 equals the twelve SO1 returns", "kind": "table",
+        "columns": [["month", "Month", "text"], ["payroll", "Due per payroll", "currency"], ["so1", "SO1 generated", "currency"],
+                    ["result", "Result", "text"]], "rows": checks}]
+    return {"formSections": sections, "warnings": warnings, "totals": built["totals"]}
+
+
+def jm_c7_sections(employee: dict, totals: dict, year: int) -> dict:
+    """C7 certificate (specimen): one employee's pay, PAYE and contributions for the year."""
+    rows = [
+        {"key": "employee", "label": "Employee", "value": employee["name"]},
+        {"key": "trn", "label": "TRN", "value": mask_id(employee.get("trn"))},
+        {"key": "nisNumber", "label": "NIS number", "value": mask_id(employee.get("nis") or employee.get("trn"))},
+        {"key": "gross", "label": "Gross emoluments", "value": money(totals["gross"]), "type": "currency"},
+        {"key": "paye", "label": "PAYE deducted", "value": money(totals["paye"]), "type": "currency"},
+        {"key": "nis", "label": "NIS deducted", "value": money(totals["nis"]), "type": "currency"},
+        {"key": "nht", "label": "NHT deducted", "value": money(totals["nht"]), "type": "currency"},
+        {"key": "edTax", "label": "Education Tax deducted", "value": money(totals["edTax"]), "type": "currency"},
+    ]
+    warnings = [] if employee.get("trn") else [warning(
+        "WARNING", "EMPLOYEE_TRN_MISSING", f"No TRN is recorded for {employee['name']}. Add it under {EMPLOYEE_FIX}.")]
+    if not totals["gross"]:
+        warnings.append(warning("INFO", "NO_JM_PAY", f"No finalized Jamaica pay for {employee['name']} in {year}."))
+    return {"formSections": [{"key": "c7", "title": f"C7 certificate - {year}", "kind": "rows", "rows": rows,
+                              "note": "Year totals from finalized Jamaica payslips paid in the calendar year."}],
+            "warnings": warnings}
+
+
+def jm_nht_sections(rows: list, nht_employer_number, period_label: str) -> dict:
+    """NHT contribution report (specimen: employee 2%, employer 3% of gross)."""
+    out = [{"employee": r["employeeName"], "nht": mask_id(r.get("nhtNumber") or r.get("trn")),
+            "pay": money(r["contributionPay"]), "employeeShare": money(r["nhtEmployee"]),
+            "employerShare": money(r["nhtEmployer"]), "totalNht": money(r["nhtEmployee"] + r["nhtEmployer"])} for r in rows]
+    totals = {k: money(sum(r[k] for r in out)) for k in ("pay", "employeeShare", "employerShare", "totalNht")}
+    if out:
+        out.append({"employee": "Total", "nht": "", **totals, "total": True})
+    warnings = []
+    if not nht_employer_number:
+        warnings.append(warning("INFO", "NHT_EMPLOYER_MISSING",
+                                f"Your NHT employer number isn't set; the TRN is used. Add it under {EMPLOYER_FIX} -> "
+                                "NHT employer number."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_JM_PAY", f"No finalized Jamaica pay in {period_label}."))
+    return {"formSections": [{
+        "key": "employees", "title": f"NHT contributions - {period_label}", "kind": "table",
+        "columns": [["employee", "Employee", "text"], ["nht", "NHT no. (or TRN)", "text"], ["pay", "Gross pay", "currency"],
+                    ["employeeShare", "Employee 2%", "currency"], ["employerShare", "Employer 3%", "currency"],
+                    ["totalNht", "Total NHT", "currency"]],
+        "rows": out, "note": "NHT as payroll deducted it; paid with the SO1."}], "warnings": warnings, "totals": totals}
+
+
+def jm_nis_history_sections(rows: list, year: int) -> dict:
+    """NIS contribution history (specimen: 3% employee and 3% employer on insurable pay up to J$5,000,000 a year, weeks
+    credited). rows: per employee {employeeName, nisNumber, trn, pay, nisEmployee, nisEmployer, weeks}."""
+    out, over = [], []
+    for r in rows:
+        insurable = money(min(r["pay"], JM_NIS_ANNUAL_CEILING))
+        capped = money(insurable * JM_NIS_RATE)
+        excess = money(r["nisEmployee"] - capped)
+        out.append({"employee": r["employeeName"], "nis": mask_id(r.get("nisNumber") or r.get("trn")),
+                    "pay": money(r["pay"]), "insurable": insurable, "weeks": r["weeks"],
+                    "employeeShare": money(r["nisEmployee"]), "employerShare": money(r["nisEmployer"]),
+                    "excess": excess if excess > 0.005 else 0.0})
+        if excess > 0.005:
+            over.append(r)
+    totals = {k: money(sum(r[k] for r in out)) for k in ("pay", "insurable", "employeeShare", "employerShare", "excess")}
+    if out:
+        out.append({"employee": "Total", "nis": "", "weeks": "", **totals, "total": True})
+    warnings = []
+    if over:
+        warnings.append(warning("WARNING", "NIS_OVER_CEILING",
+                                f"Payroll deducted NIS on pay above the J${JM_NIS_ANNUAL_CEILING:,.0f} yearly ceiling "
+                                f"for {names(over)}; the excess column shows how much. Pay is not changed - refund or "
+                                "adjust it as you decide."))
+    return {"formSections": [{
+        "key": "employees", "title": f"NIS contribution history - {year}", "kind": "table",
+        "columns": [["employee", "Employee", "text"], ["nis", "NIS no. (or TRN)", "text"], ["pay", "Gross pay", "currency"],
+                    ["insurable", "Insurable (capped)", "currency"], ["weeks", "Weeks credited", "number"],
+                    ["employeeShare", "Employee NIS", "currency"], ["employerShare", "Employer NIS", "currency"],
+                    ["excess", "Deducted above the ceiling", "currency"]],
+        "rows": out, "note": f"Insurable pay is capped at J${JM_NIS_ANNUAL_CEILING:,.0f} a year; a week is credited "
+                             "for each Monday in a month the employee paid NIS."}],
+        "warnings": warnings, "totals": totals}
+
+
+def jm_heart_sections(total_pay: float, heart: float, employees: int, period_label: str) -> dict:
+    """HEART/NSTA Trust (specimen: employer 3% of the payroll)."""
+    rows = [
+        {"key": "employees", "label": "Employees paid", "value": employees},
+        {"key": "pay", "label": "Total payroll (gross)", "value": money(total_pay), "type": "currency"},
+        {"key": "heart", "label": "HEART contribution (employer 3%)", "value": money(heart), "type": "currency"},
+    ]
+    warnings = [] if employees else [warning("INFO", "NO_JM_PAY", f"No finalized Jamaica pay in {period_label}.")]
+    return {"formSections": [{"key": "heart", "title": f"HEART/NSTA Trust - {period_label}", "kind": "rows",
+                              "rows": rows, "note": "As payroll worked it out for the whole payroll; paid with the SO1."}],
+            "warnings": warnings}

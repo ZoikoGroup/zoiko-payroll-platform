@@ -12302,6 +12302,12 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (PAYE / NIS / NHT / Education Tax / HEART, Annual)"),
     ],
+    # Caribbean reports 2 P4 (2026-12-28): NHT, HEART and NIS history (employer-wide) and the C7 per employee.
+    "JM_NHT": [("employer_info", "Employer Information"), ("totals", "NHT Contributions")],
+    "JM_HEART": [("employer_info", "Employer Information"), ("totals", "HEART/NSTA Trust Contribution")],
+    "JM_NIS_HISTORY": [("employer_info", "Employer Information"), ("totals", "NIS Contributions (Annual)")],
+    "JM_C7": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+              ("c7", "Pay and Deductions for the Year")],
     # Singapore — employer-level components only; the real per-employee
     # rows are computed by generate_sg_ir8a / generate_sg_sdl_monthly
     # (same reasoning as JM_S01/JM_S02 above). Both EXPORT_READY only.
@@ -14013,6 +14019,11 @@ _CATALOG_GENERATORS = {
     # annual return / TD4 summary per year.
     **{("TT", t): "tt_month" for t in ("TT_MONTHLY_RETURN", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE")},
     ("TT", "TT_PAYE_ANNUAL_RETURN"): "tt_year",
+    # Caribbean reports 2 P4 (2026-12-28): Jamaica SO1, NHT and HEART per month; SO2 and NIS history per year; C7 per
+    # employee and year.
+    **{("JM", t): "jm_month" for t in ("JM_S01", "JM_NHT", "JM_HEART")},
+    **{("JM", t): "jm_year" for t in ("JM_S02", "JM_NIS_HISTORY")},
+    ("JM", "JM_C7"): "jm_employee_year",
     # Caribbean reports 2 P3 (2026-12-28): the TD4 certificate per employee and calendar year.
     ("TT", "TD4"): "tt_employee_year",
     # United Kingdom (Bugs 19/20, 2026-12-16): P45 / P60 per employee (generate_uk_employee_report), EPS per tax month
@@ -22070,15 +22081,199 @@ def _jm_employee_rows(db: Session, items: list) -> list:
     return rows
 
 
-_JM_FORM_KNOWN_GAPS = [
-    "Employee address and S01/S02's own real field ordering/layout were not re-acquired for this "
-    "pass — only real, engine-computed figures (gross pay, PAYE, NIS, NHT, Education Tax, HEART) "
-    "are populated.",
-    "HEART is shown as an EMPLOYER-ONLY total, never attributed to any one employee's row — it is "
-    "a genuinely employer-wide liability, already correctly aggregated across the whole employer's "
-    "payroll by the org-levy accumulator (JM-008); showing it per-employee would misrepresent it.",
-]
 
+
+
+# Caribbean reports 2 P4 (2026-12-28): the Jamaica forms' sections, checks and payments (caribbean_reports.py).
+def jm_monthly_due_date(year: int, month: int) -> date:
+    """SO1 for month M: the 14th of month M+1 (a weekend moves to the Monday)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, 14))
+
+
+def jm_annual_due_date(year: int) -> date:
+    """SO2 and the C7 certificates for year Y: 31 March of Y+1 (a weekend moves to the Monday)."""
+    return do_next_business_day(date(year + 1, 3, 31))
+
+
+def _jm_employer(db: Session, organization_id: int) -> tuple:
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = (company.tax_identifiers or {}) if company else {}
+    trn = ids.get("trn") or (company.tax_no if company else None)
+    return (company.name if company else None), trn, ids.get("nht_employer_number")
+
+
+def _jm_rows(db: Session, organization_id: int, rows: list) -> list:
+    """_jm_employee_rows plus each employee's NIS and NHT numbers (read for the reports, never stored unmasked)."""
+    employees = _report_employees(db, organization_id, [r["employeeId"] for r in rows])
+    out = []
+    for r in rows:
+        fields = (employees[r["employeeId"]].compliance_fields or {}) if r["employeeId"] in employees else {}
+        out.append({**r, "nisNumber": fields.get("nis_number"), "nhtNumber": fields.get("nht_number")})
+    return out
+
+
+def _jm_details(name, trn, period_label: str, due: date, extra=()) -> list:
+    from app.modules.payroll import caribbean_reports as cr
+
+    return cr.employee_details(name, [("trn", "TRN", trn), *extra]) + [
+        {"key": "period", "label": "Period", "value": period_label},
+        {"key": "dueDate", "label": "Due date", "value": due.isoformat()}]
+
+
+def _jm_due_total(items: list) -> float:
+    z = Decimal("0")
+    return round(float(sum(((i.tds or z) + (i.social_security or z) + (i.employer_social_security or z)
+                            + (i.employee_pension or z) + (i.employer_pension or z) + (i.ni_employee or z)
+                            + (i.employer_ni or z) + (i.employer_payroll_tax or z) for i in items), z)), 2)
+
+
+def _jm_so1_form(db: Session, organization_id: int, year: int, month: int, items: list, rows: list, boxes: dict) -> dict:
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    name, trn, _nht = _jm_employer(db, organization_id)
+    label = _do_month_label(year, month)
+    payments = statutory_records.active_records(db, organization_id, "JM_SO1_PAYMENT", f"{year}-{month:02d}")
+    built = cr.jm_so1_sections(rows, boxes["total_heart_employer"], payments, label)
+    due = jm_monthly_due_date(year, month)
+    return {"dueDate": due.isoformat(), "amountDue": built["totals"]["due"],
+            "formDetails": _jm_details(name, trn, label, due), "formSections": built["formSections"],
+            "validation": cr.jm_missing_trn(trn) + built["warnings"]}
+
+
+def _jm_so2_form(db: Session, organization_id: int, year: int, items: list, rows: list, boxes: dict) -> dict:
+    from app.modules.payroll import caribbean_reports as cr
+
+    name, trn, _nht = _jm_employer(db, organization_id)
+    months = []
+    for month in range(1, 13):
+        m_items = [i for i in items if i.payroll_run and i.payroll_run.pay_date and i.payroll_run.pay_date.month == month]
+        so1 = _latest_period_report(db, organization_id, "JM_S01", f"{year}-{month:02d}")
+        months.append({"label": _do_month_label(year, month), "due": _jm_due_total(m_items),
+                       "so1": (so1.rendered_data or {}).get("amountDue") if so1 else None})
+    built = cr.jm_so2_sections(rows, boxes["total_heart_employer"], months, year, date.today() > date(year, 12, 31))
+    due = jm_annual_due_date(year)
+    return {"dueDate": due.isoformat(), "formDetails": _jm_details(name, trn, f"Calendar year {year}", due),
+            "formSections": built["formSections"], "validation": cr.jm_missing_trn(trn) + built["warnings"]}
+
+
+def _jm_period_report(db: Session, organization_id: int, template, start: date, end: date, year: int, period_key: str,
+                      box_values: dict, rendered_extra: dict, actor_id) -> GeneratedReport:
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        **rendered_extra,
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), period_key, rendered, actor_id)
+
+
+def generate_jm_nht(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """Jamaica NHT contribution report (Caribbean reports 2 P4, 2026-12-28): per employee the NHT number, gross pay and
+    the employee 2% / employer 3% NHT from finalized payslips."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template = _do_month_template(db, report_template_id, "JM_NHT", "generate_jm_nht")
+    start, end = _gy_month_date_range(year, month)
+    rows = _jm_rows(db, organization_id, _jm_employee_rows(db, _jm_finalized_items(db, organization_id, start, end)))
+    name, trn, nht = _jm_employer(db, organization_id)
+    label = _do_month_label(year, month)
+    built = cr.jm_nht_sections(rows, nht, label)
+    due = jm_monthly_due_date(year, month)
+    boxes = {"employer_name": name, "total_employee_count": len(rows),
+             "total_nht_employee": built["totals"]["employeeShare"], "total_nht_employer": built["totals"]["employerShare"]}
+    return _jm_period_report(db, organization_id, template, start, end, year, f"{year}-{month:02d}", boxes, {
+        "dueDate": due.isoformat(), "employeeRows": [{k: v for k, v in r.items() if k not in ("trn", "nisNumber", "nhtNumber")}
+                                                     for r in rows],
+        "formDetails": _jm_details(name, trn, label, due, [("nht", "NHT employer number", nht)]),
+        "formSections": built["formSections"], "validation": cr.jm_missing_trn(trn) + built["warnings"]}, actor_id)
+
+
+def generate_jm_heart(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                      actor_id: Optional[int] = None) -> GeneratedReport:
+    """Jamaica HEART/NSTA Trust contribution (Caribbean reports 2 P4): the employer's 3% on the month's payroll, as
+    payroll worked it out."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template = _do_month_template(db, report_template_id, "JM_HEART", "generate_jm_heart")
+    start, end = _gy_month_date_range(year, month)
+    items = _jm_finalized_items(db, organization_id, start, end)
+    z = Decimal("0")
+    total_pay = float(sum((_income_tax_pay(i) for i in items), z))
+    heart = float(sum((i.employer_payroll_tax or z for i in items), z))
+    employees = len({i.employee_id for i in items})
+    name, trn, _nht = _jm_employer(db, organization_id)
+    label = _do_month_label(year, month)
+    built = cr.jm_heart_sections(total_pay, heart, employees, label)
+    due = jm_monthly_due_date(year, month)
+    boxes = {"employer_name": name, "total_employee_count": employees, "total_salary_wages": round(total_pay, 2),
+             "total_heart_employer": round(heart, 2)}
+    return _jm_period_report(db, organization_id, template, start, end, year, f"{year}-{month:02d}", boxes, {
+        "dueDate": due.isoformat(), "formDetails": _jm_details(name, trn, label, due),
+        "formSections": built["formSections"], "validation": cr.jm_missing_trn(trn) + built["warnings"]}, actor_id)
+
+
+def generate_jm_nis_history(db: Session, organization_id: int, report_template_id: int, year: int,
+                            actor_id: Optional[int] = None) -> GeneratedReport:
+    """Jamaica NIS contribution history (Caribbean reports 2 P4): per employee for the year the insurable pay capped at
+    J$5,000,000, weeks credited and the NIS paid; NIS deducted above the ceiling is flagged (pay is not changed)."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template = _do_month_template(db, report_template_id, "JM_NIS_HISTORY", "generate_jm_nis_history")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    items = _jm_finalized_items(db, organization_id, start, end)
+    rows = _jm_rows(db, organization_id, _jm_employee_rows(db, items))
+    months_paid: dict = {}
+    for i in items:
+        if (i.social_security or 0) and i.payroll_run and i.payroll_run.pay_date:
+            months_paid.setdefault(i.employee_id, set()).add(i.payroll_run.pay_date.month)
+    history = [{"employeeName": r["employeeName"], "nisNumber": r["nisNumber"], "trn": r["trn"],
+                "pay": r["contributionPay"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
+                "weeks": sum(cr.mondays_in_month(year, m) for m in months_paid.get(r["employeeId"], ()))} for r in rows]
+    built = cr.jm_nis_history_sections(history, year)
+    name, trn, _nht = _jm_employer(db, organization_id)
+    due = jm_annual_due_date(year)
+    boxes = {"employer_name": name, "total_employee_count": len(rows),
+             "total_nis_employee": built["totals"]["employeeShare"], "total_nis_employer": built["totals"]["employerShare"]}
+    return _jm_period_report(db, organization_id, template, start, end, year, str(year), boxes, {
+        "dueDate": due.isoformat(), "formDetails": _jm_details(name, trn, f"Calendar year {year}", due),
+        "formSections": built["formSections"], "validation": cr.jm_missing_trn(trn) + built["warnings"]}, actor_id)
+
+
+def generate_jm_c7(db: Session, organization_id: int, report_template_id: int, employee_id: int, year: str,
+                   actor_id: Optional[int] = None) -> GeneratedReport:
+    """Jamaica C7 certificate (Caribbean reports 2 P4): one employee's gross emoluments, PAYE, NIS, NHT and Education
+    Tax for the calendar year, from finalized Jamaica payslips."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "JM_C7")
+    if (employee.country_code or "").upper() != "JM":
+        raise BadRequestException("The C7 is only for employees whose country is Jamaica.")
+    if not str(year or "").isdigit() or len(str(year)) != 4:
+        raise BadRequestException("Choose the calendar year, e.g. 2026.")
+    y = int(year)
+    items = [i for i in _jm_finalized_items(db, organization_id, date(y, 1, 1), date(y, 12, 31))
+             if i.employee_id == employee.id]
+    row = (_jm_employee_rows(db, items) or [{}])[0]
+    totals = {"gross": row.get("salaryWages", 0.0), "paye": row.get("payeTaxDeducted", 0.0),
+              "nis": row.get("nisEmployee", 0.0), "nht": row.get("nhtEmployee", 0.0),
+              "edTax": row.get("educationTaxEmployee", 0.0)}
+    fields = employee.compliance_fields or {}
+    built = cr.jm_c7_sections({"name": employee.name, "trn": fields.get("trn"), "nis": fields.get("nis_number")},
+                              totals, y)
+    name, trn, _nht = _jm_employer(db, organization_id)
+    due = jm_annual_due_date(y)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "taxYear": str(y), "dueDate": due.isoformat(),
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code},
+        "formDetails": _jm_details(name, trn, f"Calendar year {y}", due)
+                       + [{"key": "employee", "label": "Employee", "value": employee.name}],
+        "formSections": built["formSections"], "validation": cr.jm_missing_trn(trn) + built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(y), rendered, actor_id)
 
 def generate_jm_s01(
     db: Session, organization_id: int, report_template_id: int, year: int, month: int,
@@ -22121,7 +22316,7 @@ def generate_jm_s01(
         "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeRows": employee_rows,
         "employerTotals": box_values,
-        "knownGaps": _JM_FORM_KNOWN_GAPS,
+        **_jm_so1_form(db, organization_id, year, month, items, employee_rows, box_values),
     }
 
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
@@ -22191,7 +22386,7 @@ def generate_jm_s02(
         "period": {"year": year, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeRows": employee_rows,
         "employerTotals": box_values,
-        "knownGaps": _JM_FORM_KNOWN_GAPS,
+        **_jm_so2_form(db, organization_id, year, items, employee_rows, box_values),
     }
 
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"

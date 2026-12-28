@@ -17,6 +17,12 @@ import {
   generateBsNibArrears,
   generateBsNibAnnualStatement,
   generateTtTd4,
+  generateJmS01,
+  generateJmS02,
+  generateJmNht,
+  generateJmHeart,
+  generateJmNisHistory,
+  generateJmC7,
   generateKyPensionSubmission,
   generateKyPensionEvents,
   generateKyPensionRecon,
@@ -318,7 +324,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
         au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
-        tt_employee_year: generateTtTd4,
+        tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7,
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
@@ -451,6 +457,11 @@ const PERIOD_GENERATORS = {
   TT_NIBTT_DATA: ["month", generateTtNibttData],
   TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
   TT_PAYE_ANNUAL_RETURN: ["year", generateTtPayeAnnualReturn],
+  JM_S01: ["month", generateJmS01],
+  JM_NHT: ["month", generateJmNht],
+  JM_HEART: ["month", generateJmHeart],
+  JM_S02: ["year", generateJmS02],
+  JM_NIS_HISTORY: ["year", generateJmNisHistory],
   CA_T4_SUMMARY: ["year", generateCaT4Summary],
   CA_RQ_RETURN: ["month", generateCaRqReturn],
   CA_RL1_SUMMARY: ["year", generateCaRl1Summary],
@@ -707,7 +718,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
-    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year",
+    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year", "jm_employee_year",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -745,7 +756,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

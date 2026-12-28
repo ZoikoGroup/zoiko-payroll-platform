@@ -5738,6 +5738,70 @@ def generate_jm_s02(
     )
 
 
+@payroll_router.post(
+    "/jamaica/reports/nht", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Jamaica NHT contribution report for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_jm_nht(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_jm_nht(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/jamaica/reports/heart", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Jamaica HEART/NSTA Trust contribution report for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_jm_heart(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_jm_heart(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/jamaica/reports/nis-history", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Jamaica NIS contribution history for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_jm_nis_history(
+    data: JMAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_jm_nis_history(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/jamaica/reports/c7", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Jamaica C7 certificate for one employee and calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_jm_c7(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_jm_c7(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.financial_year or "",
+        actor_id=current_user.id,
+    )
+
+
 # ── Singapore: IR8A annual employment-income data extract (EXPORT_READY only)
 
 @payroll_router.post(

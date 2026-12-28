@@ -245,3 +245,72 @@ def test_generate_jm_s02_rejects_wrong_report_type(db, organization):
     template = _build_template(db, creator, approver, country="JM", version="jms02-neg")
     with pytest.raises(BadRequestException):
         service.generate_jm_s02(db, organization.id, template.id, 2026)
+
+
+def _seed_jm_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _jm_templates, _seed_template
+
+    (definition,) = [t for t in _jm_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="JM", reporting_year="2026", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_jm_specimen_so1_so2_nht_heart_nis_history_and_c7(db, organization):
+    """Caribbean reports 2 P4 (2026-12-28). Specimen employee Andre, J$250,000 a month: NIS 7,500, NHT 5,000,
+    Education Tax 5,456.25, PAYE 20,992.50 (deductions 38,948.75). SO1 by employee and by tax, matched to the TAJ
+    payment; SO2 against the twelve SO1s; NHT, HEART, the NIS history (a J$600,000-a-month earner flagged above the
+    J$5M ceiling - pay unchanged) and the C7."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_jmp4@test.example.com")
+    approver = _make_user(db, "approver_jmp4@test.example.com")
+    _make_company(db, organization.id, country="JM")
+    andre = _make_jm_employee(db, organization.id, code="JMP4A", name="Andre Campbell", country_code="JM",
+                              compliance_fields={"trn": "123456789"})
+    keisha = _make_jm_employee(db, organization.id, code="JMP4B", name="Keisha Brown", country_code="JM",
+                               compliance_fields={"trn": "987654321", "nis_number": "NIS-55555"})
+    andre_pay = dict(gross_pay=250000, tds=20992.50, social_security=7500, employer_social_security=7500,
+                     employee_pension=5000, employer_pension=7500, ni_employee=5456.25, employer_ni=8487.50,
+                     employer_payroll_tax=7500, total_deductions=38948.75, net_pay=211051.25)
+    _make_jm_run_with_payslip(db, organization.id, andre.id, date(2026, 1, 30), employee_name="Andre Campbell", **andre_pay)
+    for month in range(1, 10):
+        _make_jm_run_with_payslip(db, organization.id, keisha.id, date(2026, month, 28), employee_name="Keisha Brown",
+                                  gross_pay=600000, tds=0, social_security=18000, employer_social_security=18000,
+                                  employee_pension=0, employer_pension=0, ni_employee=0, employer_ni=0,
+                                  employer_payroll_tax=0, total_deductions=18000, net_pay=582000)
+    records.record(db, organization.id, record_type="JM_SO1_PAYMENT", period_key="2026-01",
+                   data={"amount": 105936.25, "paidDate": "2026-02-13"})
+
+    s01 = service.generate_jm_s01(db, organization.id, _build_jm_s01_template(db, creator, approver).id, 2026, 1).rendered_data
+    andre_row = [r for r in s01["formSections"][0]["rows"] if r.get("employee") == "Andre Campbell"][0]
+    assert andre_row["trn"] == "XXXXX6789"
+    assert round(andre_row["paye"] + andre_row["nis"] + andre_row["nht"] + andre_row["edTax"], 2) == 38948.75
+    total_row = s01["formSections"][1]["rows"][-1]
+    assert total_row["total"] is True and total_row["amount"] == s01["amountDue"] == 105936.25
+    summary = {r["key"]: r["value"] for r in s01["formSections"][2]["rows"]}
+    assert summary["result"] == "Paid in full" and s01["dueDate"] == "2026-02-16"   # the 14th is a Saturday
+    assert "knownGaps" not in s01
+
+    s02 = service.generate_jm_s02(db, organization.id, _build_jm_s02_template(db, creator, approver).id, 2026).rendered_data
+    check = {r["month"]: r["result"] for r in s02["formSections"][2]["rows"]}
+    assert check["January 2026"] == "Matches" and check["February 2026"] == "SO1 not generated"
+    assert "SO1_NOT_GENERATED" in {w["code"] for w in s02["validation"]}
+
+    nht = service.generate_jm_nht(db, organization.id, _seed_jm_template(db, "JM_NHT", creator, approver).id, 2026, 1)
+    nht_row = [r for r in nht.rendered_data["formSections"][0]["rows"] if r.get("employee") == "Andre Campbell"][0]
+    assert (nht_row["employeeShare"], nht_row["employerShare"], nht_row["nht"]) == (5000.0, 7500.0, "XXXXX6789")
+    heart = service.generate_jm_heart(db, organization.id, _seed_jm_template(db, "JM_HEART", creator, approver).id, 2026, 1)
+    assert {r["key"]: r["value"] for r in heart.rendered_data["formSections"][0]["rows"]}["heart"] == 7500.0
+
+    history = service.generate_jm_nis_history(
+        db, organization.id, _seed_jm_template(db, "JM_NIS_HISTORY", creator, approver).id, 2026).rendered_data
+    keisha_row = [r for r in history["formSections"][0]["rows"] if r.get("employee") == "Keisha Brown"][0]
+    assert keisha_row["insurable"] == 5000000.0 and keisha_row["excess"] == 12000.0 and keisha_row["nis"] == "XXX-X5555"
+    assert "NIS_OVER_CEILING" in {w["code"] for w in history["validation"]}
+
+    c7 = service.generate_jm_c7(db, organization.id, _seed_jm_template(db, "JM_C7", creator, approver).id, andre.id, "2026")
+    boxes = {r["key"]: r["value"] for r in c7.rendered_data["formSections"][0]["rows"]}
+    assert boxes["paye"] == 20992.5 and boxes["edTax"] == 5456.25 and boxes["nisNumber"] == "XXXXX6789"

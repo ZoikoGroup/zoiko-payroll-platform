@@ -1924,6 +1924,22 @@ export const generateIndiaForm123 = async (payload) => {
   });
 };
 
+// Caribbean reports 2 P4 (2026-12-28): Jamaica SO1, SO2, NHT, HEART, NIS history and C7.
+const jmMonth = (path) => async (payload) =>
+  await api.post(`/api/payroll/jamaica/reports/${path}`, {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+const jmYear = (path) => async (payload) =>
+  await api.post(`/api/payroll/jamaica/reports/${path}`, { report_template_id: payload.reportTemplateId, year: payload.year });
+export const generateJmS01 = jmMonth("s01");
+export const generateJmNht = jmMonth("nht");
+export const generateJmHeart = jmMonth("heart");
+export const generateJmS02 = jmYear("s02");
+export const generateJmNisHistory = jmYear("nis-history");
+export const generateJmC7 = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/jamaica/reports/c7", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
 export const generateGyForm2 = async (payload) => {
   return await api.post("/api/payroll/guyana/reports/form2", {
     report_template_id: payload.reportTemplateId,
