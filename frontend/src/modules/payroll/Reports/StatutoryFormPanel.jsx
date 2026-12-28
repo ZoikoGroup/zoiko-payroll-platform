@@ -80,6 +80,10 @@ import {
   generateChUvgKtgAnnual,
   generateCaEmployeeForm,
   generateGyForm2,
+  generateGyForm5,
+  generateGyNisSchedule,
+  generateGyNisF200f6,
+  generateGyNisF200f3,
   generateIndiaForm122,
   generateIndiaForm123,
   generateIndiaForm124,
@@ -462,6 +466,10 @@ const PERIOD_GENERATORS = {
   JM_HEART: ["month", generateJmHeart],
   JM_S02: ["year", generateJmS02],
   JM_NIS_HISTORY: ["year", generateJmNisHistory],
+  GY_FORM_5: ["month", generateGyForm5],
+  GY_NIS_SCHEDULE: ["month", generateGyNisSchedule],
+  GY_NIS_F200F6: ["month", generateGyNisF200f6],
+  GY_NIS_F200F3: ["month", generateGyNisF200f3],
   CA_T4_SUMMARY: ["year", generateCaT4Summary],
   CA_RQ_RETURN: ["month", generateCaRqReturn],
   CA_RL1_SUMMARY: ["year", generateCaRl1Summary],
@@ -756,7 +764,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

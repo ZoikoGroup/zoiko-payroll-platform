@@ -1629,3 +1629,187 @@ def jm_heart_sections(total_pay: float, heart: float, employees: int, period_lab
     return {"formSections": [{"key": "heart", "title": f"HEART/NSTA Trust - {period_label}", "kind": "rows",
                               "rows": rows, "note": "As payroll worked it out for the whole payroll; paid with the SO1."}],
             "warnings": warnings}
+
+
+# ── Guyana (Caribbean reports 2 P5, 2026-12-28) ────────────────────────────────────────────────────────────────────
+# Rows passed in per employee (service._gy_employee_rows): {employeeId, employeeName, graTin, nisNumber, salaryWages,
+# contributionPay, payeTaxDeducted, nisEmployee, nisEmployer}.
+GY_RECORDS_FIX = "Payroll -> Reports -> Guyana -> Statutory records"
+
+
+def gy_missing_employer_ids(tin, nis=None, need_tin=True, need_nis=False) -> list:
+    out = []
+    if need_tin and not tin:
+        out.append(warning("WARNING", "GRA_TIN_MISSING",
+                           f"Your GRA TIN isn't set. The GRA needs it on every return. Add it under {EMPLOYER_FIX} -> GRA TIN."))
+    if need_nis and not nis:
+        out.append(warning("WARNING", "NIS_EMPLOYER_MISSING",
+                           f"Your NIS employer number isn't set. Add it under {EMPLOYER_FIX} -> NIS Number."))
+    return out
+
+
+def _gy_missing(rows: list, key: str, code: str, label: str, why: str) -> list:
+    missing = [r for r in rows if not r.get(key)]
+    if not missing:
+        return []
+    return [warning("WARNING", code, f"No {label} is recorded for {names(missing)}. {why} Add it under {EMPLOYEE_FIX}.")]
+
+
+def _gy_paye_rows(rows: list, allowance: float, months: int = 1) -> tuple:
+    """Per employee gross, the personal allowance (the higher of the fixed allowance or one-third of pay), NIS,
+    chargeable income and PAYE as payroll withheld it."""
+    out = []
+    for r in rows:
+        gross = money(r["salaryWages"])
+        personal = money(max(allowance * months, gross / 3))
+        chargeable = money(max(gross - personal - r["nisEmployee"], 0))
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "tin": mask_id(r.get("graTin")),
+                    "gross": gross, "allowance": personal, "nis": money(r["nisEmployee"]), "chargeable": chargeable,
+                    "paye": money(r["payeTaxDeducted"])})
+    totals = {k: money(sum(r[k] for r in out)) for k in ("gross", "allowance", "nis", "chargeable", "paye")}
+    if out:
+        out.append({"employee": "Total", "tin": "", **totals, "total": True})
+    columns = [["employee", "Employee", "text"], ["tin", "GRA TIN", "text"], ["gross", "Gross pay", "currency"],
+               ["allowance", "Personal allowance", "currency"], ["nis", "NIS (employee)", "currency"],
+               ["chargeable", "Chargeable income", "currency"], ["paye", "PAYE", "currency"]]
+    return out, totals, columns
+
+
+def gy_form5_sections(rows: list, allowance: float, payments: list, period_label: str) -> dict:
+    """GRA Form 5 (specimen: monthly PAYE return): per employee gross, allowance, NIS, chargeable income and PAYE, with
+    the payment to the GRA recorded."""
+    out, totals, columns = _gy_paye_rows(rows, allowance)
+    warnings = _gy_missing(rows, "graTin", "EMPLOYEE_TIN_MISSING", "GRA TIN", "The GRA matches PAYE by it.")
+    if not rows:
+        warnings.append(warning("INFO", "NO_GY_PAY", f"No finalized Guyana pay in {period_label}: Form 5 is nil."))
+    paid, balance, result, pay_warnings = payment_check("Form 5", totals["paye"], payments, "the GRA", GY_RECORDS_FIX,
+                                                        period_label)
+    warnings += pay_warnings
+    summary = [
+        {"key": "employees", "label": "Employees paid", "value": len(rows)},
+        {"key": "paye", "label": "PAYE deducted", "value": totals["paye"], "type": "currency"},
+        {"key": "paid", "label": "Paid to the GRA (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "Form 5 monthly PAYE return", "kind": "table", "columns": columns, "rows": out,
+         "note": f"From finalized Guyana payslips paid in the month. Personal allowance: the higher of "
+                 f"G${allowance:,.0f} a month or one-third of pay; chargeable income = gross - allowance - NIS."},
+        {"key": "summary", "title": "Paid to the GRA", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "GRA payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {GY_RECORDS_FIX} -> GRA payment (Form 5)."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+def gy_form2_sections(rows: list, allowance: float, months: list, year: int, closed: bool) -> dict:
+    """GRA Form 2 (specimen: annual return): each employee's year, checked against the twelve Form 5 returns.
+    months: the existing reconciliation rows {month, payslipPaye, form5Paye, status}."""
+    out, totals, columns = _gy_paye_rows(rows, allowance, months=12)
+    status_text = {"MATCHED": "Matches", "MISMATCH": "Differs - generate Form 5 again", "FORM_5_MISSING": "Form 5 not generated",
+                   "NO_PAYROLL": "No payroll"}
+    checks = [{"month": date(year, m["month"], 1).strftime("%B %Y"), "payroll": money(m["payslipPaye"]),
+               "form5": money(m["form5Paye"]) if m["form5Paye"] is not None else NOT_RECORDED,
+               "result": status_text.get(m["status"], m["status"])} for m in months]
+    warnings = _gy_missing(rows, "graTin", "EMPLOYEE_TIN_MISSING", "GRA TIN", "Form 2 lists every employee by it.")
+    missing = [c["month"] for c, m in zip(checks, months) if m["status"] == "FORM_5_MISSING"]
+    differs = [c["month"] for c, m in zip(checks, months) if m["status"] == "MISMATCH"]
+    if missing:
+        warnings.append(warning("WARNING", "FORM_5_NOT_GENERATED",
+                                f"No Form 5 is generated for {', '.join(missing)}. Form 2 must equal the twelve Form 5s."))
+    if differs:
+        warnings.append(warning("WARNING", "FORM_5_DIFFERS",
+                                f"Form 5 for {', '.join(differs)} no longer matches finalized payroll. Generate it again."))
+    if not closed:
+        warnings.append(warning("INFO", "YEAR_NOT_CLOSED", f"{year} isn't finished yet: Form 2 shows the year so far."))
+    sections = [
+        {"key": "employees", "title": f"Form 2 annual return - {year}", "kind": "table", "columns": columns, "rows": out,
+         "note": "Year totals from finalized Guyana payslips paid in the calendar year (allowance on a yearly basis)."},
+        {"key": "form5Check", "title": "Form 2 equals the twelve Form 5 returns", "kind": "table",
+         "columns": [["month", "Month", "text"], ["payroll", "PAYE per payroll", "currency"],
+                     ["form5", "Form 5 generated", "currency"], ["result", "Result", "text"]], "rows": checks},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+GY_NIS_COLUMNS = [["employee", "Employee", "text"], ["nis", "NIS no.", "text"], ["earnings", "Earnings", "currency"],
+                  ["insurable", "Insurable (capped)", "currency"], ["employeeShare", "Employee 5.6%", "currency"],
+                  ["employerShare", "Employer 8.4%", "currency"], ["totalNis", "Total NIS", "currency"]]
+
+
+def _gy_nis_table(entries: list) -> tuple:
+    out = [{**e, "nis": mask_id(e.get("nisNumber")), "earnings": money(e["earnings"]), "insurable": money(e["insurable"]),
+            "employeeShare": money(e["employeeShare"]), "employerShare": money(e["employerShare"]),
+            "totalNis": money(e["employeeShare"] + e["employerShare"])} for e in entries]
+    for r in out:
+        r.pop("nisNumber", None)
+    totals = {k: money(sum(r[k] for r in out)) for k in ("earnings", "insurable", "employeeShare", "employerShare", "totalNis")}
+    if out:
+        out.append({"employee": "Total", "nis": "", **totals, "total": True})
+    return out, totals
+
+
+def gy_f200f2_sections(entries: list, ceiling: float, period_label: str) -> dict:
+    """NIS F200F2 (specimen: monthly schedule for monthly-paid employees, 5.6% / 8.4% on pay up to the monthly ceiling).
+    entries: {employee, nisNumber, earnings, insurable, employeeShare, employerShare}."""
+    out, totals = _gy_nis_table(entries)
+    warnings = _gy_missing([{"employeeName": e["employee"], **e} for e in entries], "nisNumber", "NIS_NUMBER_MISSING",
+                           "NIS number", "The NIS credits contributions by it.")
+    if not entries:
+        warnings.append(warning("INFO", "NO_MONTHLY_PAID", f"No monthly-paid Guyana employees in {period_label}."))
+    return {"formSections": [{"key": "employees", "title": f"F200F2 monthly contribution schedule - {period_label}",
+                              "kind": "table", "columns": GY_NIS_COLUMNS, "rows": out,
+                              "note": f"Monthly-paid employees. Insurable pay is capped at G${ceiling:,.0f} a month; NIS "
+                                      "as payroll deducted it."}],
+            "warnings": warnings, "totals": totals}
+
+
+def gy_f200f6_sections(entries: list, ceiling: float, period_label: str) -> dict:
+    """NIS F200F6 (specimen: weekly schedule for weekly-paid employees). entries add {week} (the pay date)."""
+    out, totals = _gy_nis_table(entries)
+    if not entries:
+        return {"formSections": [{"key": "notRequired", "title": f"F200F6 weekly contribution schedule - {period_label}",
+                                  "kind": "text", "text": "Not required this month: no weekly-paid Guyana employees "
+                                                          "were paid."}],
+                "warnings": [], "totals": totals}
+    warnings = _gy_missing([{"employeeName": e["employee"], **e} for e in entries], "nisNumber", "NIS_NUMBER_MISSING",
+                           "NIS number", "The NIS credits contributions by it.")
+    return {"formSections": [{"key": "weeks", "title": f"F200F6 weekly contribution schedule - {period_label}",
+                              "kind": "table", "columns": [["week", "Week paid", "date"]] + GY_NIS_COLUMNS, "rows": out,
+                              "note": f"Weekly-paid employees, one line a week. Insurable pay is capped at "
+                                      f"G${ceiling:,.0f} a week."}],
+            "warnings": warnings, "totals": totals}
+
+
+def gy_f200f3_sections(monthly: dict, weekly: dict, counts: tuple, payments: list, period_label: str) -> dict:
+    """NIS F200F3 (specimen: summary of F200F2 and F200F6), with the NIS payment recorded."""
+    due = money(monthly["totalNis"] + weekly["totalNis"])
+    rows = [
+        {"schedule": "F200F2 monthly-paid", "employees": counts[0], "insurable": monthly["insurable"],
+         "employeeShare": monthly["employeeShare"], "employerShare": monthly["employerShare"], "totalNis": monthly["totalNis"]},
+        {"schedule": "F200F6 weekly-paid", "employees": counts[1], "insurable": weekly["insurable"],
+         "employeeShare": weekly["employeeShare"], "employerShare": weekly["employerShare"], "totalNis": weekly["totalNis"]},
+    ]
+    rows.append({"schedule": "Total", "employees": counts[0] + counts[1],
+                 **{k: money(rows[0][k] + rows[1][k]) for k in ("insurable", "employeeShare", "employerShare", "totalNis")},
+                 "total": True})
+    paid, balance, result, warnings = payment_check("F200F3", due, payments, "the NIS", GY_RECORDS_FIX, period_label)
+    summary = [
+        {"key": "due", "label": "NIS due (employee + employer)", "value": due, "type": "currency"},
+        {"key": "paid", "label": "Paid to the NIS (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "summary", "title": f"F200F3 contribution summary - {period_label}", "kind": "table",
+         "columns": [["schedule", "Schedule", "text"], ["employees", "Employees", "number"],
+                     ["insurable", "Insurable pay", "currency"], ["employeeShare", "Employee NIS", "currency"],
+                     ["employerShare", "Employer NIS", "currency"], ["totalNis", "Total NIS", "currency"]], "rows": rows},
+        {"key": "payment", "title": "Paid to the NIS", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "NIS payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {GY_RECORDS_FIX} -> NIS payment."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "paid": paid, "due": due}

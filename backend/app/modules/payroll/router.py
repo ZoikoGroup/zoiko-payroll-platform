@@ -5569,6 +5569,38 @@ def generate_gy_nis_schedule(
 
 
 @payroll_router.post(
+    "/guyana/reports/nis-f200f6", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Guyana NIS F200F6 weekly contribution schedule for a calendar month (weekly-paid employees)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_gy_nis_f200f6(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_gy_nis_f200f6(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/guyana/reports/nis-f200f3", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Guyana NIS F200F3 contribution summary for a calendar month, matched to the NIS payment recorded",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_gy_nis_f200f3(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_gy_nis_f200f3(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/guyana/reports/form2", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a Guyana GRA Form 2 annual employer return — employer-wide, sums every finalized payslip in the calendar year and checks it against the monthly Form 5 returns",
     dependencies=[Depends(get_current_payroll_operator)],

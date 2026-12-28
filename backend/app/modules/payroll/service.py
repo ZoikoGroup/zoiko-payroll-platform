@@ -12305,6 +12305,8 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # Caribbean reports 2 P4 (2026-12-28): NHT, HEART and NIS history (employer-wide) and the C7 per employee.
     "JM_NHT": [("employer_info", "Employer Information"), ("totals", "NHT Contributions")],
     "JM_HEART": [("employer_info", "Employer Information"), ("totals", "HEART/NSTA Trust Contribution")],
+    "GY_NIS_F200F6": [("employer_info", "Employer Information"), ("totals", "NIS Contributions (Weekly-paid)")],
+    "GY_NIS_F200F3": [("employer_info", "Employer Information"), ("totals", "NIS Contribution Summary")],
     "JM_NIS_HISTORY": [("employer_info", "Employer Information"), ("totals", "NIS Contributions (Annual)")],
     "JM_C7": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
               ("c7", "Pay and Deductions for the Year")],
@@ -13999,6 +14001,8 @@ _CATALOG_GENERATORS = {
     ("IN", "FORM_124"): "in_form_124",
     **{("CA", report_type): "ca_employee_form" for report_type in CA_EMPLOYEE_FORM_REPORT_TYPES},
     ("GY", "GY_FORM_2"): "gy_form_2",
+    # Caribbean reports 2 P5 (2026-12-28): Guyana Form 5 and the NIS F200F2 / F200F6 / F200F3 per month.
+    **{("GY", t): "gy_month" for t in ("GY_FORM_5", "GY_NIS_SCHEDULE", "GY_NIS_F200F6", "GY_NIS_F200F3")},
     ("BS", "BS_C10"): "bs_month",
     **{("PR", t): "pr_quarter" for t in ("PR_499R1B", "PR_941", "PR_DTRH_QUARTERLY")},
     ("PR", "PR_499R1A"): "pr_month",
@@ -19402,16 +19406,182 @@ def _gy_employee_rows(db: Session, items: list) -> list:
     return rows
 
 
-_GY_FORM_5_KNOWN_GAPS = [
-    "Employee address, pay frequency, full/part-time and primary/secondary-job flags are not "
-    "tracked in this platform and are omitted rather than fabricated.",
-    "No separate overtime, board-and-lodging, or other-allowance columns exist — salaryWages/"
-    "totalIncome is gross pay as a single figure, not GY-023's itemized breakdown.",
-    "Personal allowance, medical/life deduction, and children deduction are not persisted as "
-    "distinct, reportable figures — only the tax actually withheld (payeTaxDeducted) is shown.",
-    "Bank details and the child-declaration number are not included.",
-]
 
+
+
+# Caribbean reports 2 P5 (2026-12-28): the Guyana forms' sections, checks and payments (caribbean_reports.py).
+def gy_form5_due_date(year: int, month: int) -> date:
+    """Form 5 for month M: the 14th of month M+1 (a weekend moves to the Monday)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, 14))
+
+
+def gy_nis_due_date(year: int, month: int) -> date:
+    """NIS schedules for month M: the 15th of month M+1 (a weekend moves to the Monday)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, 15))
+
+
+def gy_form2_due_date(year: int) -> date:
+    """Form 2 for year Y: 31 January of Y+1 (2026 specimen; a weekend moves to the Monday)."""
+    return do_next_business_day(date(year + 1, 1, 31))
+
+
+def _gy_parameters(db: Session, organization_id: int) -> tuple:
+    """(monthly personal allowance, monthly NIS ceiling, weekly NIS ceiling) as the Guyana engine reads them."""
+    from app.modules.payroll.engine.countries.guyana import _GY_PERSONAL_ALLOWANCE, _resolve_nis_ceiling
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
+
+    rate_map = {_normalize_engine_component_key(r.component_key): r
+                for r in get_contribution_rates(db, organization_id, country="GY")}
+    allowance = resolve_jurisdiction_parameter(rate_map, "gy_personal_allowance", _GY_PERSONAL_ALLOWANCE, country="GY")
+    return float(allowance), float(_resolve_nis_ceiling(rate_map, "Monthly")), float(_resolve_nis_ceiling(rate_map, "Weekly"))
+
+
+def _gy_employer(db: Session, organization_id: int) -> tuple:
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = (company.tax_identifiers or {}) if company else {}
+    return (company.name if company else None), (company.tax_no if company else None), \
+        ids.get("nis_employer_number") or ids.get("nis_number")
+
+
+def _gy_details(name, ids: list, period_label: str, due: date) -> list:
+    from app.modules.payroll import caribbean_reports as cr
+
+    return cr.employee_details(name, ids) + [{"key": "period", "label": "Period", "value": period_label},
+                                             {"key": "dueDate", "label": "Due date", "value": due.isoformat()}]
+
+
+def _gy_form5_form(db: Session, organization_id: int, year: int, month: int, rows: list) -> dict:
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    name, tin, _nis = _gy_employer(db, organization_id)
+    allowance, _monthly, _weekly = _gy_parameters(db, organization_id)
+    label = _do_month_label(year, month)
+    payments = statutory_records.active_records(db, organization_id, "GY_GRA_PAYMENT", f"{year}-{month:02d}")
+    built = cr.gy_form5_sections(rows, allowance, payments, label)
+    due = gy_form5_due_date(year, month)
+    return {"dueDate": due.isoformat(), "formDetails": _gy_details(name, [("tin", "GRA TIN", tin)], label, due),
+            "formSections": built["formSections"], "validation": cr.gy_missing_employer_ids(tin) + built["warnings"]}
+
+
+def _gy_form2_form(db: Session, organization_id: int, year: int, rows: list, months: list) -> dict:
+    from app.modules.payroll import caribbean_reports as cr
+
+    name, tin, _nis = _gy_employer(db, organization_id)
+    allowance, _monthly, _weekly = _gy_parameters(db, organization_id)
+    built = cr.gy_form2_sections(rows, allowance, months, year, date.today() > date(year, 12, 31))
+    due = gy_form2_due_date(year)
+    return {"dueDate": due.isoformat(),
+            "formDetails": _gy_details(name, [("tin", "GRA TIN", tin)], f"Calendar year {year}", due),
+            "formSections": built["formSections"], "validation": cr.gy_missing_employer_ids(tin) + built["warnings"]}
+
+
+def _gy_is_weekly(item) -> bool:
+    run = getattr(item, "payroll_run", None)
+    return bool(run is not None and getattr(run, "pay_schedule", None) == "Weekly")
+
+
+def _gy_nis_entries(db: Session, organization_id: int, items: list) -> tuple:
+    """(monthly-paid entries per employee, weekly-paid entries per employee and week, ceilings)."""
+    _allowance, monthly_ceiling, weekly_ceiling = _gy_parameters(db, organization_id)
+    employees = _report_employees(db, organization_id, {i.employee_id for i in items})
+    z = Decimal("0")
+
+    def ident(employee_id, item):
+        employee = employees.get(employee_id)
+        return {"employeeId": employee_id, "employee": employee.name if employee else item.employee_name,
+                "nisNumber": ((employee.compliance_fields or {}) if employee else {}).get("nis_number")}
+
+    monthly: dict = {}
+    weekly = []
+    for item in items:
+        pay = _contribution_pay(item)
+        if _gy_is_weekly(item):
+            weekly.append({**ident(item.employee_id, item), "week": item.payroll_run.pay_date.isoformat(),
+                           "earnings": float(pay), "insurable": float(min(pay, Decimal(str(weekly_ceiling)))),
+                           "employeeShare": float(item.social_security or z),
+                           "employerShare": float(item.employer_social_security or z)})
+            continue
+        entry = monthly.setdefault(item.employee_id, {**ident(item.employee_id, item), "earnings": 0.0,
+                                                      "employeeShare": 0.0, "employerShare": 0.0})
+        entry["earnings"] += float(pay)
+        entry["employeeShare"] += float(item.social_security or z)
+        entry["employerShare"] += float(item.employer_social_security or z)
+    for entry in monthly.values():
+        entry["insurable"] = min(entry["earnings"], monthly_ceiling)
+    monthly_rows = sorted(monthly.values(), key=lambda e: e["employee"] or "")
+    weekly.sort(key=lambda e: (e["employee"] or "", e["week"]))
+    return monthly_rows, weekly, monthly_ceiling, weekly_ceiling
+
+
+def _gy_f200f2_form(db: Session, organization_id: int, year: int, month: int, items: list) -> dict:
+    from app.modules.payroll import caribbean_reports as cr
+
+    name, _tin, nis = _gy_employer(db, organization_id)
+    monthly, _weekly, ceiling, _wc = _gy_nis_entries(db, organization_id, items)
+    label = _do_month_label(year, month)
+    built = cr.gy_f200f2_sections(monthly, ceiling, label)
+    due = gy_nis_due_date(year, month)
+    return {"dueDate": due.isoformat(), "formDetails": _gy_details(name, [("nis", "NIS employer number", nis)], label, due),
+            "formSections": built["formSections"],
+            "validation": cr.gy_missing_employer_ids(None, nis, need_tin=False, need_nis=True) + built["warnings"]}
+
+
+def _gy_nis_month(db: Session, organization_id: int, report_template_id: int, report_type: str, generator: str,
+                  year: int, month: int):
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    start, end = _gy_month_date_range(year, month)
+    items = _gy_month_finalized_items(db, organization_id, start, end)
+    return template, items, _gy_nis_entries(db, organization_id, items)
+
+
+def generate_gy_nis_f200f6(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                           actor_id: Optional[int] = None) -> GeneratedReport:
+    """Guyana NIS F200F6 weekly contribution schedule (Caribbean reports 2 P5, 2026-12-28): weekly-paid employees, one
+    line a week, from finalized payslips of weekly runs. Says "not required" in a month with none."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template, _items, (_monthly, weekly, _mc, weekly_ceiling) = _gy_nis_month(
+        db, organization_id, report_template_id, "GY_NIS_F200F6", "generate_gy_nis_f200f6", year, month)
+    name, _tin, nis = _gy_employer(db, organization_id)
+    label = _do_month_label(year, month)
+    built = cr.gy_f200f6_sections(weekly, weekly_ceiling, label)
+    due = gy_nis_due_date(year, month)
+    boxes = {"employer_name": name, "total_employee_count": len({e["employeeId"] for e in weekly}),
+             "total_nis_employee": built["totals"].get("employeeShare", 0.0),
+             "total_nis_employer": built["totals"].get("employerShare", 0.0)}
+    rendered = _do_month_base(db, template, year, month, boxes)
+    rendered.update({"dueDate": due.isoformat(),
+                     "formDetails": _gy_details(name, [("nis", "NIS employer number", nis)], label, due),
+                     "formSections": built["formSections"],
+                     "validation": (cr.gy_missing_employer_ids(None, nis, need_tin=False, need_nis=True) if weekly else [])
+                                   + built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_gy_nis_f200f3(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                           actor_id: Optional[int] = None) -> GeneratedReport:
+    """Guyana NIS F200F3 contribution summary (Caribbean reports 2 P5): the F200F2 monthly and F200F6 weekly totals,
+    matched to the NIS payment recorded for the month."""
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    template, _items, (monthly, weekly, _mc, _wc) = _gy_nis_month(
+        db, organization_id, report_template_id, "GY_NIS_F200F3", "generate_gy_nis_f200f3", year, month)
+    name, _tin, nis = _gy_employer(db, organization_id)
+    label = _do_month_label(year, month)
+    _rows, monthly_totals = cr._gy_nis_table(monthly)
+    _rows, weekly_totals = cr._gy_nis_table(weekly)
+    payments = statutory_records.active_records(db, organization_id, "GY_NIS_PAYMENT", f"{year}-{month:02d}")
+    built = cr.gy_f200f3_sections(monthly_totals, weekly_totals,
+                                  (len(monthly), len({e["employeeId"] for e in weekly})), payments, label)
+    due = gy_nis_due_date(year, month)
+    boxes = {"employer_name": name, "total_employee_count": len(monthly) + len({e["employeeId"] for e in weekly}),
+             "total_nis_due": built["due"], "paid_to_nis": built["paid"]}
+    rendered = _do_month_base(db, template, year, month, boxes)
+    rendered.update({"dueDate": due.isoformat(),
+                     "formDetails": _gy_details(name, [("nis", "NIS employer number", nis)], label, due),
+                     "formSections": built["formSections"],
+                     "validation": cr.gy_missing_employer_ids(None, nis, need_tin=False, need_nis=True) + built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
 
 def generate_gy_form_5(
     db: Session, organization_id: int, report_template_id: int, year: int, month: int,
@@ -19454,7 +19624,7 @@ def generate_gy_form_5(
         "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeRows": employee_rows,
         "employerTotals": box_values,
-        "knownGaps": _GY_FORM_5_KNOWN_GAPS,
+        **_gy_form5_form(db, organization_id, year, month, employee_rows),
     }
 
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
@@ -19532,14 +19702,7 @@ def generate_gy_nis_schedule(
             for r in employee_rows
         ],
         "employerTotals": box_values,
-        "knownGaps": [
-            "Weekly insurable-earnings ceiling capping (NIS applies a per-week, not per-month, "
-            "insurable wage ceiling) is not separately re-derived here — this report sums the "
-            "same social_security/employer_social_security figures the engine already computed "
-            "(and already capped) at calculation time, never a second independent cap.",
-            "Employee address and the electronic schedule's file-transmission format are not "
-            "modeled — this is an internal record, not GRA's real upload byte format.",
-        ],
+        **_gy_f200f2_form(db, organization_id, year, month, items),
     }
 
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
@@ -19578,9 +19741,6 @@ def generate_gy_nis_schedule(
 # a month with payroll but no current Generated Form 5, or a Form 5 whose
 # PAYE total no longer matches that month's payslips, is flagged.
 
-_GY_FORM_2_KNOWN_GAPS = _GY_FORM_5_KNOWN_GAPS + [
-    "This is an internal record of the annual return, not GRA's own submission file format.",
-]
 
 
 def generate_gy_form_2(
@@ -19655,7 +19815,7 @@ def generate_gy_form_2(
         "employeeRows": employee_rows,
         "employerTotals": box_values,
         "form5Reconciliation": reconciliation,
-        "knownGaps": _GY_FORM_2_KNOWN_GAPS,
+        **_gy_form2_form(db, organization_id, year, employee_rows, reconciliation["months"]),
     }
 
     scope_key = f"YEAR:{year}"

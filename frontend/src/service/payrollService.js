@@ -1940,6 +1940,13 @@ export const generateJmC7 = async ({ reportTemplateId, employeeId, taxYear }) =>
   await api.post("/api/payroll/jamaica/reports/c7", {
     report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
   });
+// Caribbean reports 2 P5 (2026-12-28): Guyana Form 5 and the NIS F200F2 / F200F6 / F200F3, one month each.
+const gyMonth = (path) => async ({ reportTemplateId, year, month }) =>
+  await api.post(`/api/payroll/guyana/reports/${path}`, { report_template_id: reportTemplateId, year, month });
+export const generateGyForm5 = gyMonth("form5");
+export const generateGyNisSchedule = gyMonth("nis-schedule");
+export const generateGyNisF200f6 = gyMonth("nis-f200f6");
+export const generateGyNisF200f3 = gyMonth("nis-f200f3");
 export const generateGyForm2 = async (payload) => {
   return await api.post("/api/payroll/guyana/reports/form2", {
     report_template_id: payload.reportTemplateId,

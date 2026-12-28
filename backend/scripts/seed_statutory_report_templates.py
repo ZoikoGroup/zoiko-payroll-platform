@@ -218,9 +218,9 @@ def gy_filing_calendar_2026():
         month_end = date(2026, month, _calendar.monthrange(2026, month)[1])
         label = month_end.strftime("%B 2026")
         rows.append(("GY_FORM_5", f"2026-{month:02d}", label, month_end + timedelta(days=14)))
-        rows.append(("GY_NIS_SCHEDULE", f"2026-{month:02d}", label,
-                     date(2026 + (month == 12), month % 12 + 1, 15)))
-    rows.append(("GY_FORM_2", "ANNUAL", "Calendar year 2026", date(2027, 2, 28)))
+        for report_type in ("GY_NIS_SCHEDULE", "GY_NIS_F200F6", "GY_NIS_F200F3"):   # F200F6/F3: Caribbean reports 2 P5
+            rows.append((report_type, f"2026-{month:02d}", label, date(2026 + (month == 12), month % 12 + 1, 15)))
+    rows.append(("GY_FORM_2", "ANNUAL", "Calendar year 2026", date(2027, 1, 31)))   # 2026 specimen (P5)
     rows.append(("FORM_7B", "ANNUAL", "Calendar year 2026", date(2027, 2, 28)))
     return rows
 
@@ -2369,6 +2369,34 @@ def seed_bahamas(db):
     print("  seeded 24 Bahamas due dates (Draft).")
 
 
+def _gy_templates():
+    """Guyana NIS schedules added for the 2026 specimen pack (Caribbean reports 2 P5, 2026-12-28). Values are computed
+    by generate_gy_nis_f200f6 / generate_gy_nis_f200f3; source columns are real-column placeholders, the same
+    convention as GY-NIS-SCHEDULE."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+    ])
+    count = ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None)
+    return [
+        dict(template_key="GY-NIS-F200F6", name="NIS F200F6 Weekly Contribution Schedule", report_type="GY_NIS_F200F6",
+             document_scope="AGGREGATE", regulatory_authority="National Insurance Scheme (Guyana)",
+             description="Monthly: weekly-paid employees, one line a week; not required in a month with none.",
+             components=[employer, ("totals", "NIS Contributions (Weekly-paid)", [
+                 count,
+                 ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+             ])]),
+        dict(template_key="GY-NIS-F200F3", name="NIS F200F3 Contribution Summary", report_type="GY_NIS_F200F3",
+             document_scope="AGGREGATE", regulatory_authority="National Insurance Scheme (Guyana)",
+             description="Monthly: F200F2 plus F200F6 totals, matched to the NIS payment recorded.",
+             components=[employer, ("totals", "NIS Contribution Summary", [
+                 count,
+                 ("total_nis_due", "Total NIS Due", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ("paid_to_nis", "Paid to the NIS", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+             ])]),
+    ]
+
+
 def seed_guyana(db):
     """Guyana statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
     on its own, by the seed button (Caribbean reports 2 P1, 2026-12-28)."""
@@ -2499,6 +2527,10 @@ def seed_guyana(db):
             ), actor_id=None,
         )
     print("  seeded 26 Guyana due dates (Draft).")
+
+    print("Seeding Guyana NIS F200F6 and F200F3 (Caribbean reports 2)...")
+    for t in _gy_templates():
+        _seed_template(db, country="GY", reporting_year="2026", **t)
 
 
 
