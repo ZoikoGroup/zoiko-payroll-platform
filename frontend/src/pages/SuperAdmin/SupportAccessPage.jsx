@@ -4,10 +4,9 @@ import { Copy, Check, Eye, EyeOff, ExternalLink, Loader2, ShieldAlert, RefreshCw
 import { getStoredUser } from "../../api/client";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import Modal from "../../components/Modal";
-import { SCOPE_LABELS, supportAccessOperator as svc } from "../../service/supportAccessService";
+import { SCOPE_HELP, SCOPE_LABELS, supportAccessOperator as svc } from "../../service/supportAccessService";
 import { formatCountdown, formatDateTime, msUntil } from "../../utils/time";
 import useNow from "../../utils/useNow";
-import { SEARCH_DEBOUNCE_MS } from "../../utils/useSearchInput";
 
 // JIT Support Access - operator / Platform Security page (ZP-PRIV Part D.6).
 // Tabs are role-aware; a role never calls an endpoint it cannot use.
@@ -45,12 +44,13 @@ function Banner({ tone = "info", children }) {
   return <div role={tone === "error" ? "alert" : "status"} className={`rounded-lg p-3 text-sm ${tones[tone]}`}>{children}</div>;
 }
 
-const STEPS = ["Request", "Organization approves", "Temporary login", "Auto-ends"];
+const STEPS = ["Request", "Organization approves", "Start session", "Session running (ends by itself)"];
 
 function Tracker({ grant }) {
   let current = 0;
   if (grant?.status === "pending_approval") current = 1;
-  if (grant?.status === "active") current = 2;
+  if (grant?.status === "approved") current = 2;
+  if (grant?.status === "active") current = 3;
   return (
     <ol className="flex flex-wrap gap-2 text-xs">
       {STEPS.map((label, i) => (
@@ -65,62 +65,115 @@ function Tracker({ grant }) {
   );
 }
 
+// Step 1: jurisdiction (every jurisdiction with an active organization).
+// Step 2: every active organization of it, in an inline list with a filter
+// (no floating dropdown to cover the form, no 20-row limit).
 function TenantPicker({ value, onChange, initialCode }) {
-  const [query, setQuery] = useState(initialCode || "");
-  const [options, setOptions] = useState([]);
-  const [open, setOpen] = useState(false);
-  const seq = useRef(0);
+  const [jurisdictions, setJurisdictions] = useState(null);
+  const [juris, setJuris] = useState("");
+  const [orgs, setOrgs] = useState([]);
+  const [loadingOrgs, setLoadingOrgs] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [error, setError] = useState(null);
+  const triedInitial = useRef(false);
 
   useEffect(() => {
-    const mine = ++seq.current;
-    const timer = setTimeout(async () => {
-      try {
-        const rows = await svc.searchTenants(query);
-        if (mine !== seq.current) return; // an older, slower response: ignore it
-        setOptions(rows);
-        if (initialCode && !value) {
-          const match = rows.find((r) => r.code === initialCode);
-          if (match) onChange(match);
-        }
-      } catch {
-        if (mine === seq.current) setOptions([]);
+    svc.jurisdictions().then(setJurisdictions).catch((err) => {
+      setJurisdictions([]);
+      setError(err.message || "Could not load jurisdictions.");
+    });
+  }, []);
+
+  // Opened from a link with ?org=CODE: pick that organization directly.
+  useEffect(() => {
+    if (!initialCode || value || triedInitial.current) return;
+    triedInitial.current = true;
+    svc.searchTenants(initialCode).then((rows) => {
+      const match = (rows || []).find((r) => r.code === initialCode);
+      if (match) {
+        setJuris(match.jurisdiction || "");
+        onChange(match);
       }
-    }, SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [query, initialCode, value, onChange]);
+    }).catch(() => {});
+  }, [initialCode, value, onChange]);
+
+  useEffect(() => {
+    if (!juris) return undefined;
+    let live = true;
+    svc.searchTenants("", juris === "__none" ? null : juris)
+      .then((rows) => { if (live) setOrgs(rows || []); })
+      .catch((err) => { if (live) { setOrgs([]); setError(err.message || "Could not load organizations."); } })
+      .finally(() => { if (live) setLoadingOrgs(false); });
+    return () => { live = false; };
+  }, [juris]);
+
+  const shown = useMemo(() => {
+    const f = filter.trim().toLowerCase();
+    if (!f) return orgs;
+    return orgs.filter((o) => o.name.toLowerCase().includes(f) || String(o.code || "").toLowerCase().includes(f));
+  }, [orgs, filter]);
+
+  if (value) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-light bg-surface-muted px-3 py-2 text-sm">
+        <span>
+          <span className="font-medium text-foreground">{value.name}</span>{" "}
+          <span className="text-foreground-secondary">· Code {value.code}{value.jurisdiction ? ` · ${value.jurisdiction}` : ""}</span>
+        </span>
+        <button type="button" className={subtle} onClick={() => onChange(null)}>Change</button>
+      </div>
+    );
+  }
 
   return (
-    <div className="relative">
-      <input
+    <div className="space-y-2">
+      <select
         className={input}
-        placeholder="Search organizations by name or code"
-        value={value ? `${value.name} (${value.code})` : query}
+        value={juris}
         onChange={(e) => {
-          onChange(null);
-          setQuery(e.target.value);
-          setOpen(true);
+          setFilter("");
+          setOrgs([]);
+          setLoadingOrgs(Boolean(e.target.value));
+          setJuris(e.target.value);
         }}
-        onFocus={() => setOpen(true)}
-        aria-label="Organization"
-      />
-      {open && !value && options.length > 0 && (
-        <ul className="absolute z-10 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-border-light bg-surface shadow">
-          {options.map((o) => (
-            <li key={o.id}>
-              <button
-                type="button"
-                className="w-full px-3 py-2 text-left text-sm hover:bg-surface-muted"
-                onClick={() => {
-                  onChange(o);
-                  setOpen(false);
-                }}
-              >
-                <span className="font-medium text-foreground">{o.name}</span>{" "}
-                <span className="text-foreground-secondary">· {o.code}{o.jurisdiction ? ` · ${o.jurisdiction}` : ""}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        aria-label="Jurisdiction"
+      >
+        <option value="">{jurisdictions === null ? "Loading jurisdictions…" : "1. Choose a jurisdiction…"}</option>
+        {(jurisdictions || []).map((j) => (
+          <option key={j.code || "__none"} value={j.code || "__none"}>
+            {j.name} ({j.organizationCount} active organization{j.organizationCount === 1 ? "" : "s"})
+          </option>
+        ))}
+      </select>
+      {error && <Banner tone="error">{error}</Banner>}
+      {juris && (
+        <div className="rounded-lg border border-border-light">
+          <input
+            className="w-full rounded-t-lg border-b border-border-light bg-surface px-3 py-2 text-sm text-foreground"
+            placeholder={`2. Choose an organization (${orgs.length}) — type to filter by name or code`}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            aria-label="Filter organizations"
+          />
+          <ul className="max-h-64 overflow-auto" aria-label="Organizations">
+            {loadingOrgs && <li className="px-3 py-2 text-sm text-foreground-secondary">Loading organizations…</li>}
+            {!loadingOrgs && shown.length === 0 && (
+              <li className="px-3 py-2 text-sm text-foreground-secondary">No active organization matches.</li>
+            )}
+            {!loadingOrgs && shown.map((o) => (
+              <li key={o.id}>
+                <button
+                  type="button"
+                  className="w-full px-3 py-2 text-left text-sm hover:bg-surface-muted"
+                  onClick={() => onChange(o)}
+                >
+                  <span className="font-medium text-foreground">{o.name}</span>{" "}
+                  <span className="text-foreground-secondary">· Code {o.code}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );
@@ -157,6 +210,14 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
   const loadTicket = () => svc.ticketNumber().then((r) => setTicket(r.ticketReference)).catch(() => setTicket(""));
   useEffect(() => { loadTicket(); }, []);
 
+  // A different organization: its own entities and pay groups, scope reset.
+  const chooseTenant = useCallback((t) => {
+    setTenant(t);
+    setEntityId("");
+    setGroupId("");
+    setScopeType("diagnostics");
+    setScopeOptions({ legalEntities: [], payGroups: [] });
+  }, []);
   useEffect(() => {
     if (!tenant) return;
     svc.scopeOptions(tenant.id).then(setScopeOptions).catch(() => setScopeOptions({ legalEntities: [], payGroups: [] }));
@@ -192,9 +253,18 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
     }
   }
 
-  const ready = tenant && reason.trim() &&
-    (scopeType !== "entity" || entityId) && (scopeType !== "pay_group" || groupId) &&
-    (scopeType !== "employees" || codes.trim());
+  // Everything still missing, said plainly under the Send button.
+  const missing = [];
+  if (!tenant) missing.push("an organization");
+  if (!reason.trim()) missing.push(isOther ? "a description of the reason" : "a reason");
+  if (tenant && scopeType === "entity" && !entityId) missing.push("a legal entity");
+  if (tenant && scopeType === "pay_group" && !groupId) missing.push("a pay group");
+  if (tenant && scopeType === "employees" && !codes.trim()) missing.push("at least one employee code");
+  const ready = missing.length === 0;
+  const scopeDisabled = {
+    entity: scopeOptions.legalEntities.length === 0,
+    pay_group: scopeOptions.payGroups.length === 0,
+  };
 
   return (
     <form onSubmit={submit} className={`${card} space-y-4`}>
@@ -202,7 +272,7 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
       {narrow && <NarrowNotice />}
       <label className="block space-y-1 text-sm">
         <span className="text-foreground-secondary">Organization</span>
-        <TenantPicker value={tenant} onChange={setTenant} initialCode={initialCode} />
+        <TenantPicker value={tenant} onChange={chooseTenant} initialCode={initialCode} />
       </label>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="block space-y-1 text-sm">
@@ -234,12 +304,28 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
             onChange={(e) => setOtherReason(e.target.value)} />
         </label>
       )}
-      <fieldset className="space-y-2 text-sm">
-        <legend className="text-foreground-secondary">Scope</legend>
+      {!tenant && (
+        <p className="text-xs text-foreground-secondary">Choose the organization first; its scope choices appear here.</p>
+      )}
+      {tenant && <fieldset className="space-y-2 text-sm">
+        <legend className="text-foreground-secondary">Scope — what the temporary login can see</legend>
         {["diagnostics", "entity", "pay_group", "employees"].map((s) => (
-          <label key={s} className="flex items-center gap-2 text-foreground">
-            <input type="radio" name="scope" checked={scopeType === s} onChange={() => setScopeType(s)} />
-            {SCOPE_LABELS[s]}
+          <label key={s} className={`flex items-start gap-2 ${scopeDisabled[s] ? "opacity-50" : ""}`}>
+            <input
+              type="radio"
+              name="scope"
+              className="mt-1"
+              checked={scopeType === s}
+              disabled={Boolean(scopeDisabled[s])}
+              onChange={() => setScopeType(s)}
+            />
+            <span>
+              <span className="text-foreground">{SCOPE_LABELS[s]}</span>
+              {scopeDisabled[s] && (
+                <span className="text-foreground-secondary"> — none set up in this organization</span>
+              )}
+              <span className="block text-xs text-foreground-secondary">{SCOPE_HELP[s]}</span>
+            </span>
           </label>
         ))}
         {scopeType === "entity" && (
@@ -264,16 +350,18 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
             aria-label="Employee codes"
           />
         )}
-        {scopeType !== "diagnostics" && (
-          <p className="text-xs text-foreground-secondary">
-            Worker-level scope also needs an independent Platform Security approval.
-          </p>
-        )}
-      </fieldset>
+        <p className="text-xs text-foreground-secondary">
+          Needs one approval, from {tenant.name}&apos;s administrator (they can narrow the scope and choose the fields).
+          After approval you have 60 minutes to press Start session; the {minutes}-minute clock starts then.
+        </p>
+      </fieldset>}
       {error && <Banner tone="error">{error}</Banner>}
       <button type="submit" className={primary} disabled={!ready || busy || narrow}>
         {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />} Send request
       </button>
+      {!ready && (
+        <p className="text-xs text-foreground-secondary">To send, add {missing.join(", ")}.</p>
+      )}
     </form>
   );
 }
@@ -314,6 +402,12 @@ function CredentialsPanel({ grantId }) {
   }
   return (
     <div className="space-y-3 rounded-lg bg-surface-muted p-4 text-sm">
+      <ol className="list-decimal space-y-1 pl-5 text-foreground-secondary">
+        <li>Open a private (incognito) window, so your admin session stays separate.</li>
+        <li>Open the login page there (button below opens it in a new tab).</li>
+        <li>Paste the User ID and password below, then sign in. You land on the support session screen.</li>
+        <li>Press End session here when you are done; it also ends by itself.</li>
+      </ol>
       {[["User ID", creds.username, true], ["Password", creds.password, reveal]].map(([label, value, shown]) => (
         <div key={label} className="flex flex-wrap items-center gap-2">
           <span className="w-20 text-foreground-secondary">{label}</span>
@@ -328,12 +422,17 @@ function CredentialsPanel({ grantId }) {
           </button>
         </div>
       ))}
-      <a href="/login" target="_blank" rel="noreferrer" className={`${subtle} w-fit`}>
-        Open login page <ExternalLink className="h-4 w-4" aria-hidden="true" />
-      </a>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={subtle} onClick={() => copy("both", `${creds.username}\n${creds.password}`)}>
+          {copied === "both" ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
+          Copy both
+        </button>
+        <a href="/login" target="_blank" rel="noreferrer" className={subtle}>
+          Open login page <ExternalLink className="h-4 w-4" aria-hidden="true" />
+        </a>
+      </div>
       <p className="text-xs text-foreground-secondary">
-        Sign in from a private (incognito) window so your admin session stays separate. The login is read-only and
-        stops working when the session ends.
+        The login is read-only and stops working when the session ends.
       </p>
     </div>
   );
@@ -384,12 +483,12 @@ function MyAccess({ config, role, initialCode, narrow, onCounts }) {
     }
 
     const grant = activeGrant;
-    if (lastStatus.current === "pending_approval" && grant?.status === "active") {
-      setNotice("Approved — your temporary login is ready.");
+    if (lastStatus.current === "pending_approval" && grant?.status === "approved") {
+      setNotice("Approved — press Start session within 60 minutes.");
     }
     lastStatus.current = grant?.status || null;
     setActive(grant);
-    setHistory(mineRows.filter((g) => !["pending_approval", "active"].includes(g.status)));
+    setHistory(mineRows.filter((g) => !["pending_approval", "approved", "active"].includes(g.status)));
     onCounts?.(grant ? 1 : 0);
 
     // Surface errors from either endpoint without wiping good data.
@@ -429,6 +528,7 @@ function MyAccess({ config, role, initialCode, narrow, onCounts }) {
 
   if (loading) return <p className="text-sm text-foreground-secondary">Loading…</p>;
   const pendingMs = msUntil(active?.approvalExpiresAt, now);
+  const startMs = msUntil(active?.startByAt, now);
   const activeMs = msUntil(active?.expiresAt, now);
 
   return (
@@ -461,6 +561,30 @@ function MyAccess({ config, role, initialCode, narrow, onCounts }) {
                 <button type="button" className={subtle} disabled={narrow || refreshing} onClick={() => setConfirm("cancel")}>Cancel request</button>
               </div>
             </>
+          ) : active.status === "approved" ? (
+            <>
+              <h3 className="text-base font-semibold text-foreground">
+                Approved by {active.organizationName} — start your session
+              </h3>
+              <p className="text-sm text-foreground-secondary">
+                {active.scopeLabel}. Fields: {(active.allowedFieldClasses || []).join(", ")}. Duration {active.requestedMinutes} minutes,
+                counted from when you press Start session.
+              </p>
+              <p className="text-sm text-foreground">
+                Start within <strong>{formatCountdown(startMs)}</strong>, or the approval lapses.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={primary}
+                  disabled={narrow || busy}
+                  onClick={() => act(async () => { setNotice(null); await svc.start(active.id); })}
+                >
+                  {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />} Start session
+                </button>
+                <button type="button" className={subtle} disabled={narrow || busy} onClick={() => setConfirm("cancel")}>Cancel request</button>
+              </div>
+            </>
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -490,8 +614,9 @@ function MyAccess({ config, role, initialCode, narrow, onCounts }) {
             <p>Zoiko staff have no standing access to employees, salaries, bank details, tax IDs or payslips.</p>
             <ol className="list-decimal space-y-1 pl-5 text-foreground-secondary">
               <li>Request time-limited, read-only access with a reason and ticket.</li>
-              <li>The organization&apos;s administrator approves (and Platform Security for employee data).</li>
-              <li>A temporary login appears here; it ends by itself after at most 30 minutes.</li>
+              <li>The organization&apos;s administrator approves (one approval, for every scope).</li>
+              <li>Press Start session within 60 minutes; a temporary login appears here.</li>
+              <li>The session ends by itself after the chosen 5, 15 or 30 minutes.</li>
             </ol>
           </div>
           <RequestForm config={config} initialCode={initialCode} narrow={narrow} onCreated={() => refresh()} />
@@ -624,7 +749,7 @@ function SecurityQueues({ kind, narrow, onCounts }) {
 
   const load = useCallback(async () => {
     try {
-      const data = kind === "approvals" ? await svc.approvals() : kind === "live" ? await svc.live() : await svc.pendingReview();
+      const data = kind === "live" ? await svc.live() : await svc.pendingReview();
       setRows(data);
       onCounts?.(data.length);
       setError(null);
@@ -683,21 +808,9 @@ function SecurityQueues({ kind, narrow, onCounts }) {
         <GrantTable
           rows={rows}
           now={now}
-          actions={(g) =>
-            kind === "approvals" ? (
-              <button
-                type="button"
-                className={primary}
-                disabled={narrow || g.requesterEmail === me?.email}
-                title={g.requesterEmail === me?.email ? "You cannot approve your own request" : undefined}
-                onClick={() => run(() => svc.zoikoApprove(g.id))}
-              >
-                Approve
-              </button>
-            ) : (
-              <button type="button" className={danger} disabled={narrow} onClick={() => setRevoke(g)}>Revoke</button>
-            )
-          }
+          actions={(g) => (
+            <button type="button" className={danger} disabled={narrow} onClick={() => setRevoke(g)}>Revoke</button>
+          )}
         />
       )}
       {revoke && (
@@ -780,8 +893,7 @@ export default function SupportAccessPage() {
   const tabs = useMemo(() => {
     const t = [{ key: "mine", label: "My Access" }];
     if (isSecurity) {
-      t.push({ key: "approvals", label: "Approvals" }, { key: "live", label: "Live Sessions" },
-        { key: "reviews", label: "Break-Glass Reviews" });
+      t.push({ key: "live", label: "Live Sessions" }, { key: "reviews", label: "Break-Glass Reviews" });
     }
     return t;
   }, [isSecurity]);
@@ -793,7 +905,7 @@ export default function SupportAccessPage() {
 
   const setCount = useCallback((key) => (n) => setCounts((c) => (c[key] === n ? c : { ...c, [key]: n })), []);
   const countSetters = useMemo(
-    () => ({ mine: setCount("mine"), approvals: setCount("approvals"), live: setCount("live"), reviews: setCount("reviews") }),
+    () => ({ mine: setCount("mine"), live: setCount("live"), reviews: setCount("reviews") }),
     [setCount],
   );
 

@@ -1491,9 +1491,12 @@
    "scope_level": "self",
    "field_classes": [],
    "retired_reason": null,
-   "note": null,
-   "scan_worker_tables": [],
-   "overridden": false
+   "note": "support_session adds only recordsInScope (a count of the live grant's employees); no worker rows",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "support_grant_employees"
+   ],
+   "overridden": true
   },
   {
    "method": "GET",
@@ -36436,22 +36439,6 @@
    "overridden": false
   },
   {
-   "method": "GET",
-   "path": "/api/super-admin/support-access/approvals",
-   "data_class": "support",
-   "action": "read",
-   "resource": "approvals",
-   "principals": [
-    "platform_security"
-   ],
-   "scope_level": "tenant",
-   "field_classes": [],
-   "retired_reason": null,
-   "note": null,
-   "scan_worker_tables": [],
-   "overridden": false
-  },
-  {
    "method": "POST",
    "path": "/api/super-admin/support-access/break-glass",
    "data_class": "support",
@@ -36473,6 +36460,24 @@
    "data_class": "support",
    "action": "read",
    "resource": "config",
+   "principals": [
+    "platform_security",
+    "super_admin",
+    "support_operator"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/support-access/jurisdictions",
+   "data_class": "support",
+   "action": "read",
+   "resource": "jurisdictions",
    "principals": [
     "platform_security",
     "super_admin",
@@ -36695,12 +36700,14 @@
   },
   {
    "method": "POST",
-   "path": "/api/super-admin/support-access/{grant_id}/zoiko-approve",
+   "path": "/api/super-admin/support-access/{grant_id}/start",
    "data_class": "support",
    "action": "create",
-   "resource": "zoiko-approve",
+   "resource": "start",
    "principals": [
-    "platform_security"
+    "platform_security",
+    "super_admin",
+    "support_operator"
    ],
    "scope_level": "tenant",
    "field_classes": [],

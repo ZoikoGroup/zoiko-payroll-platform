@@ -101,14 +101,17 @@ def _email(db: Session, user_id: Optional[int]) -> Optional[str]:
 
 
 def _outcome(grant: M.SupportAccessGrant) -> str:
-    """Plain-language history line (D.6)."""
+    """Plain-language history line (D.6). One approval (the organization's)
+    since 2026-12-28; older rows that waited for the retired Zoiko approval
+    still read correctly."""
     if grant.status == M.PENDING:
-        waiting = []
-        if grant.approved_by_user_id is None:
-            waiting.append("the organization")
+        return "Waiting for the organization to approve"
+    if grant.status == M.APPROVED:
+        return "Approved \u2014 waiting for the requester to start the session"
+    if grant.status == M.EXPIRED_UNUSED and grant.approved_by_user_id is not None:
         if grant.zoiko_required and grant.zoiko_approved_by_user_id is None:
-            waiting.append("Platform Security")
-        return "Waiting for " + " and ".join(waiting) + " to approve"
+            return "Approved by the organization, but the former second approval never came"
+        return "Approved but not started within 60 minutes"
     return {
         M.ACTIVE: "Active",
         M.DENIED: f"Declined: {grant.decline_reason or ''}".strip(),
@@ -117,8 +120,16 @@ def _outcome(grant: M.SupportAccessGrant) -> str:
                     else f"Revoked by Platform Security: {grant.revoke_reason or ''}"),
         M.EXITED: "Ended by the requester",
         M.EXPIRED: "Ended automatically when the time limit was reached",
-        M.EXPIRED_UNUSED: "No one approved it within 60 minutes",
+        M.EXPIRED_UNUSED: "Nobody at the organization approved it within 60 minutes",
     }.get(grant.status, grant.status)
+
+
+def _signed_in(db: Session, grant: M.SupportAccessGrant) -> bool:
+    if grant.activated_at is None:
+        return False
+    return db.query(M.SupportAccessAuditEvent.id).filter(
+        M.SupportAccessAuditEvent.grant_id == grant.id,
+        M.SupportAccessAuditEvent.event_type == "API_CALL").first() is not None
 
 
 def grant_view(db: Session, grant: M.SupportAccessGrant, audience: str) -> Dict[str, Any]:
@@ -138,18 +149,19 @@ def grant_view(db: Session, grant: M.SupportAccessGrant, audience: str) -> Dict[
         "employeeCount": (len(grant.requested_employee_codes or [])
                           if grant.scope_type == M.SCOPE_EMPLOYEES else None),
         "allowedFieldClasses": grant.allowed_field_classes or list(service.DEFAULT_FIELD_CLASSES),
-        "zoikoRequired": bool(grant.zoiko_required),
         "tenantApproved": grant.approved_by_user_id is not None,
-        "zoikoApproved": grant.zoiko_approved_by_user_id is not None,
         "requestedAt": _z(grant.requested_at),
         "approvalExpiresAt": _z(grant.approval_expires_at) if grant.status == M.PENDING else None,
+        # Approved: Start session must be pressed before this time.
+        "startByAt": _z(grant.start_by_at) if grant.status == M.APPROVED else None,
+        # Whether the temporary login was ever used (its requests are audited).
+        "signedIn": _signed_in(db, grant),
         "approvedAt": _z(grant.approved_at),
         "activatedAt": _z(grant.activated_at),
         "expiresAt": _z(grant.expires_at),
         "endedAt": _z(grant.ended_at),
         "requesterEmail": _email(db, grant.requested_by_user_id),
         "approverEmail": _email(db, grant.approved_by_user_id),
-        "zoikoApproverEmail": _email(db, grant.zoiko_approved_by_user_id),
         "approvalNote": grant.approval_note,
         "declineReason": grant.decline_reason,
         "revokeReason": grant.revoke_reason,
@@ -165,6 +177,8 @@ def grant_view(db: Session, grant: M.SupportAccessGrant, audience: str) -> Dict[
                               and grant.review_due_at <= datetime.utcnow()),
         "supportUsername": grant.support_username if grant.status == M.ACTIVE else None,
     }
+    if grant.activated_at is not None and grant.status in (M.EXPIRED, M.EXITED, M.REVOKED):
+        view["outcome"] += " \u00b7 signed in" if view["signedIn"] else " \u00b7 never signed in"
     if audience == "security":
         # Approvals / live sessions: no personal data, no ticket free text
         # beyond what the requester typed for the approver.
@@ -236,19 +250,62 @@ def support_access_ticket_number(current_user=Depends(get_current_support_reques
     return {"ticketReference": service.generate_ticket_reference(db)}
 
 
-@operator_router.get("/tenants", summary="Tenant picker over registry metadata only")
-def search_tenants(q: str = Query("", max_length=80), limit: int = Query(20, ge=1, le=50),
-                   current_user=Depends(get_current_support_requester), db: Session = Depends(get_db)):
+def _active_org_rows(db: Session, q: str = ""):
+    """Active organizations with their jurisdiction code (registry metadata
+    only). The jurisdiction is the Compliance page's country, falling back to
+    the country given at registration; one row per organization."""
+    from app.modules.billing.jurisdiction_entitlement import normalize_country_code
     from app.modules.organizations.models import Organization
     from app.modules.payroll.models import CompanyComplianceDetails
 
     query = (db.query(Organization.id, Organization.organization_name, Organization.organization_code,
-                      Organization.is_active, CompanyComplianceDetails.jurisdiction_country)
-             .outerjoin(CompanyComplianceDetails, CompanyComplianceDetails.organization_id == Organization.id))
+                      Organization.country, CompanyComplianceDetails.jurisdiction_country)
+             .outerjoin(CompanyComplianceDetails, CompanyComplianceDetails.organization_id == Organization.id)
+             .filter(Organization.is_active.is_(True)))
     if q.strip():
         query = query.filter(search_filter(q, Organization.organization_name, Organization.organization_code))
-    rows = query.order_by(Organization.organization_name).limit(limit).all()
-    return [{"id": i, "name": n, "code": c, "isActive": a, "jurisdiction": j} for i, n, c, a, j in rows]
+    seen, out = set(), []
+    for oid, name, code, country, compliance in query.all():
+        if oid in seen:
+            continue
+        seen.add(oid)
+        juris = normalize_country_code(compliance) or normalize_country_code(country)
+        out.append({"id": oid, "name": (name or "").strip(), "code": code, "isActive": True,
+                    "jurisdiction": juris})
+    out.sort(key=lambda r: (r["name"].lower(), r["id"]))
+    return out
+
+
+@operator_router.get("/jurisdictions", summary="Jurisdictions that have active organizations (picker step 1)")
+def support_jurisdictions(current_user=Depends(get_current_support_requester), db: Session = Depends(get_db)):
+    from app.modules.billing.jurisdiction_entitlement import country_name
+
+    counts: Dict[str, int] = {}
+    for row in _active_org_rows(db):
+        key = row["jurisdiction"] or ""
+        counts[key] = counts.get(key, 0) + 1
+    items = [{"code": code or None, "name": country_name(code) if code else "Not set",
+              "organizationCount": n} for code, n in counts.items()]
+    items.sort(key=lambda r: (r["code"] is None, r["name"].lower()))
+    return items
+
+
+@operator_router.get("/tenants", summary="Tenant picker over registry metadata only")
+def search_tenants(q: str = Query("", max_length=80), jurisdiction: Optional[str] = Query(None, max_length=40),
+                   limit: int = Query(20, ge=1, le=500),
+                   current_user=Depends(get_current_support_requester), db: Session = Depends(get_db)):
+    """Active organizations only. With a jurisdiction (step 1 of the picker)
+    every active organization of it is returned (up to 500); without one, a
+    name/code search returns the first `limit` matches."""
+    rows = _active_org_rows(db, q)
+    if jurisdiction is not None:
+        wanted = jurisdiction.strip().upper()
+        if wanted in ("", "NONE", "NOT_SET"):
+            rows = [r for r in rows if not r["jurisdiction"]]
+        else:
+            rows = [r for r in rows if (r["jurisdiction"] or "").upper() == wanted]
+        return rows[:500]
+    return rows[:limit]
 
 
 @operator_router.get("/tenants/{organization_id}/scope-options",
@@ -261,6 +318,8 @@ def tenant_scope_options(organization_id: int, current_user=Depends(get_current_
                 .filter(LegalEntity.organization_id == organization_id, LegalEntity.is_active.is_(True)).all())
     groups = (db.query(PayGroup.id, PayGroup.name)
               .filter(PayGroup.organization_id == organization_id, PayGroup.is_active.is_(True)).all())
+    # Names only: a platform principal may not read worker tables, not even
+    # to count rows (tenant_context guard), so no employee counts here.
     return {"legalEntities": [{"id": i, "name": n} for i, n in entities],
             "payGroups": [{"id": i, "name": n} for i, n in groups]}
 
@@ -276,10 +335,16 @@ def request_access(body: SupportAccessRequest, request: Request,
     return grant_view(db, grant, "operator")
 
 
-@operator_router.post("/{grant_id}/cancel", summary="Cancel your own pending request")
+@operator_router.post("/{grant_id}/cancel", summary="Cancel your own request before it starts")
 def cancel_request(grant_id: int, request: Request, current_user=Depends(get_current_support_requester),
                    db: Session = Depends(get_db)):
     return grant_view(db, service.cancel(db, current_user, grant_id, request=request), "operator")
+
+
+@operator_router.post("/{grant_id}/start", summary="Start your approved session (creates the temporary login)")
+def start_session(grant_id: int, request: Request, current_user=Depends(get_current_support_requester),
+                  db: Session = Depends(get_db)):
+    return grant_view(db, service.start_session(db, current_user, grant_id, request=request), "operator")
 
 
 @operator_router.post("/{grant_id}/exit", summary="End your own active session now")
@@ -316,17 +381,6 @@ def security_revoke(grant_id: int, body: ReasonBody, request: Request,
                     current_user=Depends(get_current_platform_security), db: Session = Depends(get_db)):
     grant = service.security_revoke(db, current_user, grant_id, body.reason, request=request)
     return grant_view(db, grant, "security")
-
-
-@operator_router.get("/approvals", summary="Requests waiting for the independent Zoiko approval")
-def approvals(current_user=Depends(get_current_platform_security), db: Session = Depends(get_db)):
-    return [grant_view(db, g, "security") for g in service.approvals_queue(db)]
-
-
-@operator_router.post("/{grant_id}/zoiko-approve", summary="Independent Zoiko approval (never the requester)")
-def zoiko_approve(grant_id: int, request: Request, current_user=Depends(get_current_platform_security),
-                  _mfa=Depends(require_recent_mfa), db: Session = Depends(get_db)):
-    return grant_view(db, service.zoiko_approve(db, current_user, grant_id, request=request), "security")
 
 
 @operator_router.post("/break-glass", summary="Emergency access (Platform Security; fresh MFA code required)")
@@ -372,10 +426,9 @@ def _tenant_admin(current_user=Depends(get_current_org_admin)):
 def tenant_list(current_user=Depends(_tenant_admin), db: Session = Depends(get_db)):
     grants = service.tenant_grants(db, current_user)
     return {
-        "pending": [tenant_grant_view(db, g) for g in grants
-                    if g.status == M.PENDING and g.approved_by_user_id is None],
-        "awaitingZoiko": [tenant_grant_view(db, g) for g in grants
-                          if g.status == M.PENDING and g.approved_by_user_id is not None],
+        "pending": [tenant_grant_view(db, g) for g in grants if g.status == M.PENDING],
+        # Approved by you; the requester has not pressed Start session yet.
+        "approved": [tenant_grant_view(db, g) for g in grants if g.status == M.APPROVED],
         "active": [tenant_grant_view(db, g) for g in grants if g.status == M.ACTIVE],
         "history": [tenant_grant_view(db, g) for g in grants if g.status in M.ENDED_STATUSES],
         "fieldClassChoices": list(service.FIELD_CLASS_CHOICES),
@@ -397,7 +450,7 @@ def tenant_deny(grant_id: int, body: ReasonBody, request: Request, current_user=
     return tenant_grant_view(db, service.deny(db, current_user, grant_id, body.reason, request=request))
 
 
-@tenant_router.post("/{grant_id}/revoke", summary="Revoke active access now (reason required)")
+@tenant_router.post("/{grant_id}/revoke", summary="Revoke approved or active access now (reason required)")
 def tenant_revoke(grant_id: int, body: ReasonBody, request: Request, current_user=Depends(_tenant_admin),
                   db: Session = Depends(get_db)):
     grant = service.tenant_revoke(db, current_user, grant_id, body.reason, request=request)

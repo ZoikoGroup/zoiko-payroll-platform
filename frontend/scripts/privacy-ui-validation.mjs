@@ -107,8 +107,13 @@ check("credentials panel: masked, reveal, copy, login link, private-window advic
 check("credentials are fetched on demand only (audited reads)", () => op.includes("svc.credentials(grantId)"));
 check("tabs are role-aware; non-security roles never call security endpoints", () =>
   op.includes('if (isSecurity)') && op.includes("{tab !== \"mine\" && isSecurity &&"));
-check("tenant picker debounced and ignores out-of-order responses", () =>
-  op.includes("setTimeout(") && op.includes("mine !== seq.current"));
+check("tenant picker: jurisdiction first, every active org of it, stale responses ignored", () =>
+  op.includes("svc.jurisdictions()") && op.includes('svc.searchTenants("", juris') && op.includes("if (live) setOrgs")
+  && !op.includes("absolute z-10 mt-1 max-h-56"));
+check("one approval only: no Zoiko approval queue or call", () =>
+  !op.includes("zoikoApprove") && !op.includes('"approvals"') && !svc.includes("zoiko-approve"));
+check("approved grants need Start session before the temporary login exists", () =>
+  op.includes("svc.start(active.id)") && op.includes('active.status === "approved"') && svc.includes("/start`"));
 check("employee codes are never kept after submit", () => op.includes('setCodes(""); // codes are never kept'));
 check("write actions blocked on small screens", () => op.includes("innerWidth < 640") && op.includes("NarrowNotice"));
 check("break-glass needs incident, reason and acknowledgement (two-step verification is off)", () =>

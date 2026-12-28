@@ -2185,8 +2185,8 @@ def send_support_access_request_email(
 
 def send_support_access_ready_email(email: str, grant_id: int, organization_name: str, db=None) -> bool:
     return _payroll_send(email, "support_access_ready.html", {
-        "subject": "Your support access is approved | Zoiko Payroll",
-        "preheader": "Your temporary login is ready on the Support Access page.",
+        "subject": "Your support access is approved — start it within 60 minutes | Zoiko Payroll",
+        "preheader": "Press Start session on the Support Access page within 60 minutes.",
         "heading": "Support access approved",
         "cta_url": f"{_frontend_base()}/super-admin/support-access?tab=mine",
         "cta_label": "Open Support Access",

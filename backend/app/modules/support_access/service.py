@@ -8,11 +8,13 @@ Lifecycle
   request (support_operator / super_admin / platform_security)
     -> pending_approval  (lapses to expired_unused after 60 minutes)
     -> tenant org admin approves (scope may be narrowed, never widened;
-       field classes chosen; default identifier+contact)
-       [+ independent Platform Security approval when the scope includes
-        worker-level data - decision 4]
+       field classes chosen; default identifier+contact). One approval for
+       every scope (the independent Zoiko approval was retired 2026-12-28).
+    -> approved: the requester has 60 minutes to press Start session
+       (lapses to expired_unused otherwise); the org admin may revoke
     -> active: a temporary read-only tenant login exists until expires_at
-       (5, 15 or 30 minutes - 30 is the hard maximum, decision 6)
+       (5, 15 or 30 minutes from Start session - 30 is the hard maximum,
+       decision 6)
     -> ends at the earliest of: time limit, operator exit, tenant revoke,
        Platform Security revoke, the operator logging out. Ending deactivates
        the temporary account immediately, wipes its stored password and
@@ -63,6 +65,7 @@ EV_TENANT_APPROVED = "TENANT_APPROVED"
 EV_ZOIKO_APPROVED = "ZOIKO_APPROVED"
 EV_SCOPE_NARROWED = "SCOPE_NARROWED"
 EV_GRANTED = "GRANTED"
+EV_READY = "APPROVED_READY_TO_START"
 EV_DENIED = "DENIED"
 EV_CANCELLED = "CANCELLED"
 EV_REVOKED = "REVOKED"
@@ -259,6 +262,11 @@ def lazy_expire(db: Session, grant: Optional[M.SupportAccessGrant]) -> Optional[
         grant.ended_at = now
         audit(db, EV_EXPIRED_UNUSED, grant, reason="No one approved it within 60 minutes", commit=False)
         db.commit()
+    elif grant.status == M.APPROVED and grant.start_by_at and grant.start_by_at <= now:
+        grant.status = M.EXPIRED_UNUSED
+        grant.ended_at = now
+        audit(db, EV_EXPIRED_UNUSED, grant, reason="Approved but not started in time", commit=False)
+        db.commit()
     elif grant.status == M.ACTIVE and grant.expires_at and grant.expires_at <= now:
         _end(db, grant, M.EXPIRED, EV_EXPIRED, reason="Time limit reached")
     return grant
@@ -431,13 +439,13 @@ def request_grant(db: Session, actor, *, organization_id: int, reason: str, tick
         allowed_field_classes=list(DEFAULT_FIELD_CLASSES),
         requested_at=now,
         approval_expires_at=now + timedelta(minutes=settings.SUPPORT_ACCESS_APPROVAL_WINDOW_MINUTES),
-        zoiko_required=scope_type != M.SCOPE_DIAGNOSTICS,
+        zoiko_required=False,   # one approval (the organization's) for every scope
     )
     db.add(grant)
     db.flush()
     audit(db, EV_REQUESTED, grant, actor=actor, reason=reason, request=request,
           detail={"ticket": ticket_reference, "minutes": minutes, "scopeType": scope_type,
-                  "employeeCodeCount": len(codes), "zoikoRequired": grant.zoiko_required},
+                  "employeeCodeCount": len(codes)},
           commit=False)
     db.commit()
     db.refresh(grant)
@@ -462,9 +470,31 @@ def temp_session_summary(db: Session, temp_user) -> Optional[dict]:
             value = value.astimezone(_tz.utc).replace(tzinfo=None)
         return value.replace(microsecond=0).isoformat() + "Z"
 
+    # Basic organization details for the session screen (registry metadata
+    # only, never worker data): name, code, jurisdiction.
+    jurisdiction = None
+    try:
+        from app.modules.billing.jurisdiction_entitlement import country_name, normalize_country_code
+        from app.modules.payroll.models import CompanyComplianceDetails
+
+        compliance = (db.query(CompanyComplianceDetails.jurisdiction_country)
+                      .filter(CompanyComplianceDetails.organization_id == grant.organization_id).first())
+        code = normalize_country_code(compliance[0] if compliance else None) or normalize_country_code(
+            getattr(org, "country", None))
+        jurisdiction = {"code": code, "name": country_name(code)} if code else None
+    except Exception:  # pragma: no cover - display only
+        jurisdiction = None
+    records = None
+    if grant.status == M.ACTIVE and grant.scope_type != M.SCOPE_DIAGNOSTICS:
+        from types import SimpleNamespace
+
+        records = len(grant_employee_scope(db, SimpleNamespace(
+            support_grant_id=grant.id, organization_id=temp_user.organization_id, user_id=temp_user.id)))
     return {
         "grantId": grant.id, "organizationName": getattr(org, "organization_name", None),
+        "organizationCode": getattr(org, "organization_code", None), "jurisdiction": jurisdiction,
         "ticketReference": grant.ticket_reference, "reason": grant.reason, "scope": scope_label(grant),
+        "scopeType": grant.scope_type, "recordsInScope": records,
         "allowedFieldClasses": list(grant.allowed_field_classes or []), "expiresAt": z(grant.expires_at),
         "isBreakGlass": bool(grant.is_break_glass), "status": grant.status,
     }
@@ -509,8 +539,8 @@ def _own_grant(db: Session, actor, grant_id: int) -> M.SupportAccessGrant:
 
 def cancel(db: Session, actor, grant_id: int, request=None) -> M.SupportAccessGrant:
     grant = _own_grant(db, actor, grant_id)
-    if grant.status != M.PENDING:
-        raise BadRequestException("Only a pending request can be cancelled.")
+    if grant.status not in (M.PENDING, M.APPROVED):
+        raise BadRequestException("Only a request that has not started can be cancelled.")
     grant.status = M.CANCELLED
     grant.ended_at = _now()
     audit(db, EV_CANCELLED, grant, actor=actor, request=request, commit=False)
@@ -641,8 +671,8 @@ def tenant_revoke(db: Session, org_admin, grant_id: int, reason: str, request=No
     reason = (reason or "").strip()
     if not reason:
         raise BadRequestException("A reason is required to revoke access.")
-    if grant.status != M.ACTIVE:
-        raise BadRequestException("Only active access can be revoked.")
+    if grant.status not in (M.APPROVED, M.ACTIVE):
+        raise BadRequestException("Only approved or active access can be revoked.")
     return _end(db, grant, M.REVOKED, EV_REVOKED, actor=org_admin, reason=reason, request=request,
                 by_tenant=True)
 
@@ -662,32 +692,6 @@ def _security_grant(db: Session, grant_id: int) -> M.SupportAccessGrant:
     return grant
 
 
-def approvals_queue(db: Session) -> List[M.SupportAccessGrant]:
-    rows = (db.query(M.SupportAccessGrant)
-            .filter(M.SupportAccessGrant.status == M.PENDING,
-                    M.SupportAccessGrant.zoiko_required.is_(True),
-                    M.SupportAccessGrant.zoiko_approved_by_user_id.is_(None))
-            .order_by(M.SupportAccessGrant.id).all())
-    return [g for g in (lazy_expire(db, r) for r in rows) if g.status == M.PENDING]
-
-
-def zoiko_approve(db: Session, officer, grant_id: int, request=None) -> M.SupportAccessGrant:
-    grant = _security_grant(db, grant_id)
-    if grant.status != M.PENDING:
-        raise BadRequestException("This request is no longer waiting for approval.")
-    if not grant.zoiko_required:
-        raise BadRequestException("This request does not need a Zoiko approval.")
-    if grant.zoiko_approved_by_user_id is not None:
-        raise BadRequestException("This request already has its Zoiko approval.")
-    if officer.id == grant.requested_by_user_id:
-        raise ForbiddenException("You cannot approve your own request.")
-    grant.zoiko_approved_by_user_id = officer.id
-    grant.zoiko_approved_at = _now()
-    audit(db, EV_ZOIKO_APPROVED, grant, actor=officer, request=request, commit=False)
-    db.commit()
-    return _maybe_activate(db, grant, request=request)
-
-
 def live_sessions(db: Session) -> List[M.SupportAccessGrant]:
     rows = (db.query(M.SupportAccessGrant)
             .filter(M.SupportAccessGrant.status.in_(M.LIVE_STATUSES))
@@ -700,7 +704,7 @@ def security_revoke(db: Session, officer, grant_id: int, reason: str, request=No
     reason = (reason or "").strip()
     if not reason:
         raise BadRequestException("A reason is required to revoke access.")
-    if grant.status == M.PENDING:
+    if grant.status in (M.PENDING, M.APPROVED):
         grant.status = M.REVOKED
         grant.revoked_at = grant.ended_at = _now()
         grant.revoked_by_user_id = officer.id
@@ -710,7 +714,7 @@ def security_revoke(db: Session, officer, grant_id: int, reason: str, request=No
         db.commit()
         return grant
     if grant.status != M.ACTIVE:
-        raise BadRequestException("Only pending or active access can be revoked.")
+        raise BadRequestException("Only pending, approved or active access can be revoked.")
     return _end(db, grant, M.REVOKED, EV_REVOKED, actor=officer, reason=reason, request=request,
                 by_tenant=False)
 
@@ -826,12 +830,30 @@ def review_break_glass(db: Session, officer, grant_id: int, outcome: str, findin
 # ── Activation + temporary credentials ──────────────────────────────────────
 
 def _maybe_activate(db: Session, grant: M.SupportAccessGrant, request=None) -> M.SupportAccessGrant:
+    """After the organization's approval: ready to start. The temporary
+    login and the session clock only begin at start_session()."""
     if grant.status != M.PENDING or grant.approved_by_user_id is None:
         return grant
-    if grant.zoiko_required and grant.zoiko_approved_by_user_id is None:
-        return grant
-    _activate(db, grant, request=request)
+    now = _now()
+    grant.status = M.APPROVED
+    grant.start_by_at = now + timedelta(minutes=settings.SUPPORT_ACCESS_START_WINDOW_MINUTES)
+    audit(db, EV_READY, grant, reason=f"Start within {settings.SUPPORT_ACCESS_START_WINDOW_MINUTES} minutes",
+          request=request, detail={"startByAt": grant.start_by_at.isoformat() + "Z"}, commit=False)
+    db.commit()
+    db.refresh(grant)
     _notify_operator_ready(db, grant)
+    return grant
+
+
+def start_session(db: Session, actor, grant_id: int, request=None) -> M.SupportAccessGrant:
+    """The requester presses Start session: create the temporary login and
+    start the 5/15/30-minute clock. Owner only, approved only, in time."""
+    grant = _own_grant(db, actor, grant_id)   # applies a lapsed start window first
+    if grant.status == M.ACTIVE:
+        return grant
+    if grant.status != M.APPROVED:
+        raise BadRequestException("Only an approved request can be started.")
+    _activate(db, grant, request=request)
     return grant
 
 

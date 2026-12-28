@@ -77,7 +77,7 @@ def build_inventory(db: Session) -> dict:
             "tenantAdmins": sum(1 for h in humans if h["plane"] == "tenant"),
             "withoutMfa": sum(1 for h in humans if not h["mfaEnrolled"] and h["isActive"]),
             "machineClients": len(machines),
-            "liveGrants": sum(1 for g in grants if g["status"] in ("active", "pending_approval")),
+            "liveGrants": sum(1 for g in grants if g["status"] in ("active", "approved", "pending_approval")),
             "emergencyGrantsAwaitingReview": sum(1 for g in grants if g["isBreakGlass"] and not g["reviewed"]),
         },
         "humans": humans,

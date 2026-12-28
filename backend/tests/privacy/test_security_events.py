@@ -55,6 +55,7 @@ def test_grant_events_mfa_failures_and_credential_resets_emit(client, world, db)
         "organizationCode": "PRIVA", "reason": "r", "ticketReference": "T-9", "minutes": 5,
         "scopeType": "diagnostics"}).json()
     client.post(f"/api/organization-admin/support-access/{req['id']}/approve", headers=world.headers("TA"), json={})
+    client.post(f"/api/super-admin/support-access/{req['id']}/start", headers=world.headers("SP"))
     # Tenant A has a live, tenant-approved grant -> a reset there is allowed;
     # tenant B has none -> refused. Both are security events.
     assert client.put(f"/api/super-admin/users/{world.users['PA'].id}/reset-password",
