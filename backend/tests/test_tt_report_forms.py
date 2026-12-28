@@ -397,3 +397,51 @@ def test_tt_filing_calendar_2026_has_the_catalogue_due_dates():
     assert rows[("TT_NIBTT_DATA", "2026-12")] == date(2027, 1, 15)
     assert rows[("TT_PAYE_ANNUAL_RETURN", "ANNUAL")] == rows[("TD4", "ANNUAL")] == date(2027, 3, 1)
     assert all(d.weekday() < 5 for d in rows.values())
+
+
+def test_tt_specimen_forms_show_sections_payments_and_the_nis_relief(db, organization):
+    """Caribbean reports 2 P3 (2026-12-28). Specimen employee Anil, TT$20,000 a month: NIS 734.50, Health Surcharge
+    35.75; payroll's PAYE is 3,125.00 (no 70% NIS relief - the report shows the relief, 514.15, and says so; pay is
+    not changed). Monthly return and NIB schedule matched to the BIR / NIBTT payments; TD4 Summary and TD4."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_ttp3@test.example.com")
+    approver = _make_user(db, "approver_ttp3@test.example.com")
+    _make_company(db, organization.id, country="TT")
+    anil = _make_tt_employee(db, organization.id, code="TTP3A", name="Anil Ramdass", country_code="TT",
+                             compliance_fields={"bir_file_number": "100234567", "nibtt_number": "NIS-778899"})
+    _make_tt_run_with_payslip(db, organization.id, anil.id, date(2026, 1, 30), employee_name="Anil Ramdass",
+                              gross_pay=20000, tds=3125, professional_tax=35.75, social_security=734.50,
+                              employer_social_security=1469.00, total_deductions=3895.25, net_pay=16104.75)
+    records.record(db, organization.id, record_type="TT_BIR_PAYMENT", period_key="2026-01",
+                   data={"amount": 3160.75, "paidDate": "2026-02-13", "reference": "BIR-01"})
+    records.record(db, organization.id, record_type="TT_NIB_PAYMENT", period_key="2026-01",
+                   data={"amount": 2203.50, "paidDate": "2026-02-13"})
+
+    monthly = service.generate_tt_monthly_return(
+        db, organization.id, _build_tt_monthly_return_template(db, creator, approver).id, 2026, 1).rendered_data
+    row = monthly["formSections"][0]["rows"][0]
+    assert (row["paye"], row["hs"], row["nis"], row["relief"]) == (3125.0, 35.75, 734.5, 514.15)
+    assert row["id"] == "XXXXX4567" and monthly["dueDate"] == "2026-02-16"
+    summary = {r["key"]: r["value"] for r in monthly["formSections"][1]["rows"]}
+    assert summary["due"] == 3160.75 and summary["result"] == "Paid in full"
+    assert "NIS_RELIEF_NOT_APPLIED" in {w["code"] for w in monthly["validation"]}
+    assert "knownGaps" not in monthly
+
+    nib = service.generate_tt_nibtt_data(
+        db, organization.id, _build_tt_nibtt_data_template(db, creator, approver).id, 2026, 1).rendered_data
+    row = nib["formSections"][0]["rows"][0]
+    assert (row["weeks"], row["totalNis"], row["nis"]) == (4, 2203.5, "XXX-XX8899")
+    remittance = service.generate_tt_nis_remittance(
+        db, organization.id, _seed_tt_template(db, "TT_NIS_REMITTANCE", creator, approver).id, 2026, 1).rendered_data
+    assert remittance["payment"]["amountPaid"] == 2203.5 and remittance["payment"]["paidOn"] == "2026-02-13"
+
+    summary = service.generate_tt_paye_annual_return(
+        db, organization.id, _seed_tt_template(db, "TT_PAYE_ANNUAL_RETURN", creator, approver).id, 2026).rendered_data
+    rows = {r["key"]: r["value"] for r in summary["formSections"][1]["rows"]}
+    assert rows["withheld"] == 3160.75 and rows["remitted"] == 3160.75 and rows["difference"] == 0
+
+    td4 = service.generate_tt_td4(db, organization.id, _build_tt_td4_template(db, creator, approver).id, anil.id, "2026")
+    boxes = {r["key"]: r["value"] for r in td4.rendered_data["formSections"][0]["rows"]}
+    assert boxes["paye"] == 3125.0 and boxes["relief"] == 514.15 and boxes["bir"] == "XXXXX4567"
+    assert td4.rendered_data["employees"][0]["values"]["tds_ytd"] == 3125.0

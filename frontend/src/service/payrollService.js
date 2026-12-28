@@ -2034,6 +2034,10 @@ export const generateBsNibArrears = async (payload) => {
   });
 };
 
+export const generateTtTd4 = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/tt/reports/td4", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
 export const generateBsNibAnnualStatement = async ({ reportTemplateId, employeeId, taxYear }) =>
   await api.post("/api/payroll/bahamas/reports/nib-annual-statement", {
     report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,

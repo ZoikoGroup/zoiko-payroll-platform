@@ -16,6 +16,7 @@ import {
   generateBsNibPaymentEvidence,
   generateBsNibArrears,
   generateBsNibAnnualStatement,
+  generateTtTd4,
   generateKyPensionSubmission,
   generateKyPensionEvents,
   generateKyPensionRecon,
@@ -317,6 +318,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
         au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
+        tt_employee_year: generateTtTd4,
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
@@ -705,7 +707,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
-    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year",
+    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>

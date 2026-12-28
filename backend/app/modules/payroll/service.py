@@ -14013,6 +14013,8 @@ _CATALOG_GENERATORS = {
     # annual return / TD4 summary per year.
     **{("TT", t): "tt_month" for t in ("TT_MONTHLY_RETURN", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE")},
     ("TT", "TT_PAYE_ANNUAL_RETURN"): "tt_year",
+    # Caribbean reports 2 P3 (2026-12-28): the TD4 certificate per employee and calendar year.
+    ("TT", "TD4"): "tt_employee_year",
     # United Kingdom (Bugs 19/20, 2026-12-16): P45 / P60 per employee (generate_uk_employee_report), EPS per tax month
     # (generate_uk_eps), the PAYE / NIC payment per tax month and statutory pay records per tax year. FPS and the
     # pension auto-enrolment schedule are per payroll run (generic run generator).
@@ -21632,6 +21634,123 @@ def tt_annual_due_date(year: int) -> date:
     return do_next_business_day(date(year + 1, 2, _calendar.monthrange(year + 1, 2)[1]))
 
 
+
+# Caribbean reports 2 P3 (2026-12-28): the Trinidad and Tobago forms' sections, checks and payments (caribbean_reports.py).
+def _tt_employer(db: Session, organization_id: int) -> tuple:
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = (company.tax_identifiers or {}) if company else {}
+    return (company.name if company else None), (company.tax_no if company else None), ids.get("nibtt_employer_number")
+
+
+def _tt_details(name, ids: list, period_label: str, due: date) -> list:
+    from app.modules.payroll import caribbean_reports as cr
+
+    return cr.employee_details(name, ids) + [{"key": "period", "label": "Period", "value": period_label},
+                                             {"key": "dueDate", "label": "Due date", "value": due.isoformat()}]
+
+
+def _tt_monthly_form(db: Session, organization_id: int, year: int, month: int, rows: list) -> dict:
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    name, bir, _nibtt = _tt_employer(db, organization_id)
+    label = _do_month_label(year, month)
+    payments = statutory_records.active_records(db, organization_id, "TT_BIR_PAYMENT", f"{year}-{month:02d}")
+    built = cr.tt_monthly_return_sections(rows, payments, label)
+    due = tt_monthly_due_date(year, month)
+    return {"dueDate": due.isoformat(), "formDetails": _tt_details(name, [("bir", "BIR file number", bir)], label, due),
+            "formSections": built["formSections"], "validation": cr.tt_missing_employer_ids(bir) + built["warnings"]}
+
+
+def _tt_nib_built(db: Session, organization_id: int, year: int, month: int, rows: list) -> tuple:
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    name, bir, nibtt = _tt_employer(db, organization_id)
+    label = _do_month_label(year, month)
+    weeks = {r["employeeId"]: cr.mondays_in_month(year, month) if (r["nisEmployee"] or r["nisEmployer"]) else 0
+             for r in rows}
+    payments = statutory_records.active_records(db, organization_id, "TT_NIB_PAYMENT", f"{year}-{month:02d}")
+    built = cr.tt_nib_schedule_sections(rows, weeks, payments, label)
+    due = tt_monthly_due_date(year, month)
+    missing = [w for w in cr.tt_missing_employer_ids(bir, nibtt, need_nibtt=True) if w["code"] != "BIR_NUMBER_MISSING"]
+    details = _tt_details(name, [("nibtt", "NIBTT employer number", nibtt)], label, due)
+    return built, payments, details, missing, due
+
+
+def _tt_nib_form(db: Session, organization_id: int, year: int, month: int, rows: list) -> dict:
+    built, _payments, details, missing, due = _tt_nib_built(db, organization_id, year, month, rows)
+    return {"dueDate": due.isoformat(), "formDetails": details, "formSections": built["formSections"],
+            "validation": missing + built["warnings"]}
+
+
+def _tt_remittance_form(db: Session, organization_id: int, year: int, month: int, rows: list, nibtt) -> dict:
+    """NIS remittance: what is due, the NIBTT payments recorded for the month, and the payment lines filled from them."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    built, payments, details, missing, _due = _tt_nib_built(db, organization_id, year, month, rows)
+    recorded = cr.payment_rows(payments)
+    payment = {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None}
+    if recorded:
+        payment.update({"paidOn": recorded[-1]["paidDate"], "amountPaid": built["paid"],
+                        "receiptReference": recorded[-1]["reference"]})
+    warnings = list(built["warnings"])
+    if not nibtt and rows:
+        warnings.append(cr.warning("INFO", "NIBTT_DATA_NOT_GENERATED",
+                                   f"No NIB contribution schedule has been generated for {_do_month_label(year, month)} "
+                                   "yet. Generate it under Payroll -> Reports -> Trinidad and Tobago -> NIBTT data."))
+    return {"payment": payment, "formDetails": details, "formSections": built["formSections"][1:],
+            "validation": missing + warnings}
+
+
+def _tt_td4_summary_form(db: Session, organization_id: int, year: int, rows: list) -> dict:
+    from app.modules.payroll import caribbean_reports as cr, statutory_records
+
+    name, bir, _nibtt = _tt_employer(db, organization_id)
+    payments = [r for m in range(1, 13)
+                for r in statutory_records.active_records(db, organization_id, "TT_BIR_PAYMENT", f"{year}-{m:02d}")]
+    remitted = round(sum(float((r.data or {}).get("amount") or 0) for r in payments), 2)
+    built = cr.tt_td4_summary_sections(rows, remitted, bool(payments), year, date.today() > date(year, 12, 31))
+    due = tt_annual_due_date(year)
+    return {"formDetails": _tt_details(name, [("bir", "BIR file number", bir)], f"Calendar year {year}", due),
+            "formSections": built["formSections"], "validation": cr.tt_missing_employer_ids(bir) + built["warnings"]}
+
+
+def generate_tt_td4(db: Session, organization_id: int, report_template_id: int, employee_id: int, year: str,
+                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """TD4 certificate (Caribbean reports 2 P3, 2026-12-28): one employee's emoluments, PAYE, Health Surcharge and NIS
+    for the calendar year, from finalized Trinidad and Tobago payslips."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "TD4")
+    if (employee.country_code or "").upper() != "TT":
+        raise BadRequestException("The TD4 is only for employees whose country is Trinidad and Tobago.")
+    if not str(year or "").isdigit() or len(str(year)) != 4:
+        raise BadRequestException("Choose the calendar year, e.g. 2026.")
+    y = int(year)
+    items = [i for i in _tt_month_finalized_items(db, organization_id, date(y, 1, 1), date(y, 12, 31))
+             if i.employee_id == employee.id]
+    row = (_tt_employee_rows(db, items) or [{}])[0]
+    totals = {"emoluments": row.get("salaryWages", 0.0), "paye": row.get("payeTaxDeducted", 0.0),
+              "hs": row.get("healthSurcharge", 0.0), "nis": row.get("nisEmployee", 0.0)}
+    fields = employee.compliance_fields or {}
+    built = cr.tt_td4_sections({"name": employee.name, "bir": fields.get("bir_file_number"),
+                                "nis": fields.get("nibtt_number")}, totals, y)
+    boxes = {"employee_name": employee.name, "gross_pay_ytd": totals["emoluments"], "tds_ytd": totals["paye"],
+             "professional_tax_ytd": totals["hs"], "nis_employee_ytd": totals["nis"]}
+    name, bir, _nibtt = _tt_employer(db, organization_id)
+    due = tt_annual_due_date(y)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": {**values, **boxes}}],
+        "taxYear": str(y), "dueDate": due.isoformat(),
+        "formDetails": _tt_details(name, [("bir", "BIR file number", bir)], f"Calendar year {y}", due)
+                       + [{"key": "employee", "label": "Employee", "value": employee.name}],
+        "formSections": built["formSections"],
+        "validation": cr.tt_missing_employer_ids(bir) + built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(y), rendered, actor_id)
+
 def generate_tt_paye_annual_return(db: Session, organization_id: int, report_template_id: int, year: int,
                                    actor_id: Optional[int] = None) -> GeneratedReport:
     """PAYE annual return / TD4 summary: one row per employee for the calendar year (emoluments, PAYE, Health
@@ -21656,8 +21775,7 @@ def generate_tt_paye_annual_return(db: Session, organization_id: int, report_tem
         "employeeRows": rows,
         "employerTotals": box_values,
         "dueDate": tt_annual_due_date(year).isoformat(),
-        "knownGaps": ["The IRD supplementary (electronic) file format is not specified in the configuration document; "
-                      "this is the annual return's content, one row per employee's TD4 figures."],
+        **_tt_td4_summary_form(db, organization_id, year, rows),
     }
     return _save_period_report(db, organization_id, template, period_start, period_end, str(year), str(year), rendered, actor_id)
 
@@ -21693,11 +21811,7 @@ def generate_tt_nis_remittance(db: Session, organization_id: int, report_templat
                       "total": round(nis_employee + nis_employer, 2), "employeeCount": len(rows)},
         "dueDate": tt_monthly_due_date(year, month).isoformat(),
         "nibttData": {"reportId": nibtt.id, "total": (nibtt.rendered_data or {}).get("employerTotals")} if nibtt else None,
-        "payment": {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None},
-        "notes": ["Complete the payment lines when NIS is paid and keep the NIBTT receipt with this statement.",
-                  "Zoiko does not record the NIS payment itself; the amounts due are the month's finalized Trinidad and "
-                  "Tobago payslips (the same figures as the NIBTT contribution data)."]
-                 + ([] if nibtt else [f"No NIBTT contribution data has been generated for {period_key} yet."]),
+        **_tt_remittance_form(db, organization_id, year, month, rows, nibtt),
     }
     return _save_period_report(db, organization_id, template, period_start, period_end, str(year), period_key,
                                rendered, actor_id)
@@ -21753,12 +21867,7 @@ def generate_tt_monthly_return(
         "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeRows": employee_rows,
         "employerTotals": box_values,
-        "knownGaps": [
-            "Employee address and TT-023's own field ordering/layout were not re-acquired for this pass — "
-            "only real, engine-computed figures (gross pay, PAYE, Health Surcharge, NIS) are populated.",
-            "No pension/annuity or other allowable-deduction breakdown is modeled beyond what the engine "
-            "already computes into tds/professional_tax.",
-        ],
+        **_tt_monthly_form(db, organization_id, year, month, employee_rows),
     }
 
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
@@ -21854,15 +21963,7 @@ def generate_tt_nibtt_data(
         "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeRows": weekly_rows,
         "employerTotals": box_values,
-        "knownGaps": [
-            "The Week 1-5 bucketing is this platform's own best-effort day-of-month convention "
-            "(days 1-7 = Week 1, 8-14 = Week 2, ...), not independently verified against NIBTT's "
-            "real encoding rule (TT-024) — verify against the authority's own schedule before relying "
-            "on this for a real electronic submission.",
-            "The 16-class NIS table's weekly-vs-monthly classification is unaffected by this — this "
-            "report only re-groups the SAME already-classified social_security/employer_social_security "
-            "figures the engine computed, never a second independent classification.",
-        ],
+        **_tt_nib_form(db, organization_id, year, month, employee_rows),
     }
 
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"

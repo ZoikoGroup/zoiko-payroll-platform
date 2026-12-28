@@ -1234,3 +1234,189 @@ def pr_499r3_sections(quarters: list, w2pr_total, deposits: float, deposits_reco
         {"key": "summary", "title": "Withheld, reported and deposited", "kind": "rows", "rows": summary},
     ]
     return {"formSections": sections, "warnings": warnings}
+
+
+# ── Trinidad and Tobago (Caribbean reports 2 P3, 2026-12-28) ───────────────────────────────────────────────────────
+# Rows passed in per employee: {employeeId, employeeName, birFileNumber, nibttNumber, salaryWages, contributionPay,
+# payeTaxDeducted, healthSurcharge, nisEmployee, nisEmployer} (service._tt_employee_rows).
+TT_RECORDS_FIX = "Payroll -> Reports -> Trinidad and Tobago -> Statutory records"
+TT_NIS_RELIEF = 0.70   # 70% of the employee's NIS comes off chargeable income (specimen); payroll does not apply it.
+
+
+def tt_missing_employer_ids(bir, nibtt=None, need_nibtt=False) -> list:
+    out = []
+    if not bir:
+        out.append(warning("WARNING", "BIR_NUMBER_MISSING",
+                           f"Your BIR file number isn't set. The BIR needs it on every return. Add it under "
+                           f"{EMPLOYER_FIX} -> BIR File Number."))
+    if need_nibtt and not nibtt:
+        out.append(warning("WARNING", "NIBTT_EMPLOYER_MISSING",
+                           f"Your NIBTT employer number isn't set. Add it under {EMPLOYER_FIX} -> NIBTT Employer Number."))
+    return out
+
+
+def tt_relief(nis_employee) -> float:
+    return money(float(nis_employee or 0) * TT_NIS_RELIEF)
+
+
+def tt_relief_warning(rows: list) -> list:
+    if not any(r.get("nisEmployee") for r in rows):
+        return []
+    return [warning("INFO", "NIS_RELIEF_NOT_APPLIED",
+                    "PAYE is worked out by payroll without the 70% NIS relief: 70% of the employee's NIS comes off "
+                    "chargeable income. The relief column shows the amount; the employee can claim it from the BIR on "
+                    "assessment. Pay is not changed.")]
+
+
+def _tt_rows(rows: list, id_key: str, id_label: str) -> tuple:
+    out = []
+    for r in rows:
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "id": mask_id(r.get(id_key)),
+                    "emoluments": money(r["salaryWages"]), "paye": money(r["payeTaxDeducted"]),
+                    "hs": money(r["healthSurcharge"]), "nis": money(r["nisEmployee"]),
+                    "relief": tt_relief(r["nisEmployee"])})
+    totals = {k: money(sum(r[k] for r in out)) for k in ("emoluments", "paye", "hs", "nis", "relief")}
+    if out:
+        out.append({"employee": "Total", "id": "", **totals, "total": True})
+    columns = [["employee", "Employee", "text"], ["id", id_label, "text"], ["emoluments", "Emoluments", "currency"],
+               ["paye", "PAYE", "currency"], ["hs", "Health Surcharge", "currency"], ["nis", "NIS (employee)", "currency"],
+               ["relief", "70% NIS relief (not applied)", "currency"]]
+    return out, totals, columns
+
+
+def _tt_missing(rows: list, key: str, code: str, label: str, why: str) -> list:
+    missing = [r for r in rows if not r.get(key)]
+    if not missing:
+        return []
+    return [warning("WARNING", code, f"No {label} is recorded for {names(missing)}. {why} Add it under {EMPLOYEE_FIX}.")]
+
+
+def tt_monthly_return_sections(rows: list, payments: list, period_label: str) -> dict:
+    """Monthly PAYE and Health Surcharge return (specimen): per employee emoluments, PAYE, Health Surcharge and NIS,
+    with the payment to the BIR recorded for the month."""
+    out, totals, columns = _tt_rows(rows, "birFileNumber", "BIR file no.")
+    due = money(totals["paye"] + totals["hs"])
+    warnings = _tt_missing(rows, "birFileNumber", "BIR_FILE_MISSING", "BIR file number",
+                           "The BIR matches PAYE to the employee by it.") + tt_relief_warning(rows)
+    if not rows:
+        warnings.append(warning("INFO", "NO_TT_PAY", f"No finalized Trinidad and Tobago pay in {period_label}: the return is nil."))
+    paid, balance, result, pay_warnings = payment_check("Monthly return", due, payments, "the BIR", TT_RECORDS_FIX,
+                                                        period_label)
+    warnings += pay_warnings
+    summary = [
+        {"key": "employees", "label": "Employees paid", "value": len(rows)},
+        {"key": "paye", "label": "PAYE deducted", "value": totals["paye"], "type": "currency"},
+        {"key": "hs", "label": "Health Surcharge deducted", "value": totals["hs"], "type": "currency"},
+        {"key": "due", "label": "Due to the BIR (PAYE + Health Surcharge)", "value": due, "type": "currency"},
+        {"key": "paid", "label": "Paid to the BIR (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "Monthly PAYE and Health Surcharge return", "kind": "table", "columns": columns,
+         "rows": out, "note": "From finalized Trinidad and Tobago payslips paid in the month."},
+        {"key": "summary", "title": "Paid to the BIR", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "BIR payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {TT_RECORDS_FIX} -> BIR payment."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+def tt_td4_summary_sections(rows: list, remitted: float, remitted_recorded: bool, year: int, closed: bool) -> dict:
+    """TD4 Summary / PAYE annual return (specimen): each employee's TD4 figures for the year, the totals, and what was
+    remitted to the BIR (the year's BIR payments recorded)."""
+    out, totals, columns = _tt_rows(rows, "birFileNumber", "BIR file no.")
+    withheld = money(totals["paye"] + totals["hs"])
+    warnings = _tt_missing(rows, "birFileNumber", "BIR_FILE_MISSING", "BIR file number",
+                           "Every TD4 needs it.") + tt_relief_warning(rows)
+    if not closed:
+        warnings.append(warning("INFO", "YEAR_NOT_CLOSED",
+                                f"{year} isn't finished yet: the summary shows the year so far. Generate it again after "
+                                "December's payroll is finalized."))
+    if not remitted_recorded and withheld:
+        warnings.append(warning("WARNING", "PAYMENT_NOT_RECORDED",
+                                f"No BIR payment is recorded for {year}. Record each month's payment under "
+                                f"{TT_RECORDS_FIX} -> BIR payment."))
+    elif abs(withheld - remitted) >= 0.01 and withheld:
+        warnings.append(warning("WARNING", "REMITTED_DIFFERS",
+                                f"PAYE and Health Surcharge withheld in {year} total {withheld:,.2f}; BIR payments "
+                                f"recorded total {money(remitted):,.2f}."))
+    summary = [
+        {"key": "employees", "label": "TD4 certificates (employees)", "value": len(rows)},
+        {"key": "emoluments", "label": "Total emoluments", "value": totals["emoluments"], "type": "currency"},
+        {"key": "withheld", "label": "PAYE and Health Surcharge withheld", "value": withheld, "type": "currency"},
+        {"key": "remitted", "label": "Remitted to the BIR (recorded)",
+         "value": money(remitted) if remitted_recorded else NOT_RECORDED, "type": "currency"},
+        {"key": "difference", "label": "Difference (withheld - remitted)", "value": money(withheld - remitted),
+         "type": "currency"},
+    ]
+    sections = [
+        {"key": "employees", "title": f"TD4 Summary - {year}", "kind": "table", "columns": columns, "rows": out,
+         "note": "Each row is the employee's TD4 figures from finalized Trinidad and Tobago payslips paid in the year."},
+        {"key": "summary", "title": "Withheld and remitted", "kind": "rows", "rows": summary},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+def tt_td4_sections(employee: dict, totals: dict, year: int) -> dict:
+    """TD4 certificate (specimen): one employee's emoluments, PAYE, Health Surcharge and NIS for the year."""
+    rows = [
+        {"key": "employee", "label": "Employee", "value": employee["name"]},
+        {"key": "bir", "label": "BIR file number", "value": mask_id(employee.get("bir"))},
+        {"key": "nis", "label": "NIS number", "value": mask_id(employee.get("nis"))},
+        {"key": "emoluments", "label": "Emoluments", "value": money(totals["emoluments"]), "type": "currency"},
+        {"key": "paye", "label": "PAYE deducted", "value": money(totals["paye"]), "type": "currency"},
+        {"key": "hs", "label": "Health Surcharge deducted", "value": money(totals["hs"]), "type": "currency"},
+        {"key": "nisEmployee", "label": "NIS deducted (employee)", "value": money(totals["nis"]), "type": "currency"},
+        {"key": "relief", "label": "70% NIS relief (not applied by payroll)", "value": tt_relief(totals["nis"]),
+         "type": "currency"},
+    ]
+    warnings = []
+    if not employee.get("bir"):
+        warnings.append(warning("WARNING", "BIR_FILE_MISSING",
+                                f"No BIR file number is recorded for {employee['name']}. Add it under {EMPLOYEE_FIX}."))
+    if not totals["emoluments"]:
+        warnings.append(warning("INFO", "NO_TT_PAY", f"No finalized Trinidad and Tobago pay for {employee['name']} in {year}."))
+    warnings += tt_relief_warning([{"nisEmployee": totals["nis"]}])
+    sections = [{"key": "td4", "title": f"TD4 certificate - {year}", "kind": "rows", "rows": rows,
+                 "note": "Year totals from finalized Trinidad and Tobago payslips paid in the calendar year."}]
+    return {"formSections": sections, "warnings": warnings}
+
+
+def tt_nib_schedule_sections(rows: list, weeks: dict, payments: list, period_label: str) -> dict:
+    """NIB contribution schedule (specimen): per employee the NIS number, insurable earnings, weeks contributed and the
+    employee and employer NIS, with the payment to the NIBTT recorded. weeks: employeeId -> weeks paid in the month."""
+    out = []
+    for r in rows:
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "nis": mask_id(r.get("nibttNumber")),
+                    "earnings": money(r["contributionPay"]), "weeks": weeks.get(r["employeeId"], 0),
+                    "employeeShare": money(r["nisEmployee"]), "employerShare": money(r["nisEmployer"]),
+                    "totalNis": money(r["nisEmployee"] + r["nisEmployer"])})
+    totals = {k: money(sum(r[k] for r in out)) for k in ("earnings", "employeeShare", "employerShare", "totalNis")}
+    if out:
+        out.append({"employee": "Total", "nis": "", "weeks": "", **totals, "total": True})
+    warnings = _tt_missing(rows, "nibttNumber", "NIS_NUMBER_MISSING", "NIS number",
+                           "The NIBTT credits contributions by it.")
+    paid, balance, result, pay_warnings = payment_check("NIB schedule", totals["totalNis"], payments, "the NIBTT",
+                                                        TT_RECORDS_FIX, period_label)
+    warnings += pay_warnings
+    summary = [
+        {"key": "due", "label": "NIS due (employee + employer)", "value": totals["totalNis"], "type": "currency"},
+        {"key": "paid", "label": "Paid to the NIBTT (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "NIB contribution schedule", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["nis", "NIS no.", "text"], ["earnings", "Insurable earnings", "currency"],
+                     ["weeks", "Weeks", "number"], ["employeeShare", "Employee NIS", "currency"],
+                     ["employerShare", "Employer NIS", "currency"], ["totalNis", "Total NIS", "currency"]],
+         "rows": out, "note": "NIS as payroll worked it out from the NIBTT earnings classes; weeks are the Mondays in "
+                              "the month for weekly-paid staff, as NIBTT counts them."},
+        {"key": "summary", "title": "Paid to the NIBTT", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "NIBTT payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {TT_RECORDS_FIX} -> NIBTT payment."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
