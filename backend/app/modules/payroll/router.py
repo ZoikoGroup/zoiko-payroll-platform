@@ -1192,6 +1192,7 @@ def preview_run(
     if not data.period_start or not data.period_end:
         raise BadRequestException("Choose the pay period (start and end date) before calculating payroll.")
     service.enforce_run_period_not_future(db, current_user.organization_id, data.period_start, data.period_end)
+    service.enforce_pay_date_in_period(data.period_start, data.period_end, data.pay_date)     # Bug 17; no pay date -> not checked
     return service.preview_payroll_run(
         db, current_user.organization_id, data.employee_ids, data.country,
         data.period_start, data.period_end, data.calculation_mode, pay_date=data.pay_date,
@@ -5169,6 +5170,22 @@ def generate_hong_kong_termination_statement(
 # service.generate_us_941/generate_us_940.
 
 @payroll_router.post(
+    "/pr/reports/499r1a", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Puerto Rico 499R-1A (monthly deposit of income tax withheld) for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_pr_499r1a(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_pr_499r1a(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/pr/reports/499r1b", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a Puerto Rico Form 499 R-1B (quarterly Hacienda withholding return) for one calendar quarter",
     dependencies=[Depends(get_current_payroll_operator)],
@@ -5553,6 +5570,38 @@ def generate_gy_nis_schedule(
 
 
 @payroll_router.post(
+    "/guyana/reports/nis-f200f6", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Guyana NIS F200F6 weekly contribution schedule for a calendar month (weekly-paid employees)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_gy_nis_f200f6(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_gy_nis_f200f6(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/guyana/reports/nis-f200f3", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Guyana NIS F200F3 contribution summary for a calendar month, matched to the NIS payment recorded",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_gy_nis_f200f3(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_gy_nis_f200f3(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/guyana/reports/form2", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a Guyana GRA Form 2 annual employer return — employer-wide, sums every finalized payslip in the calendar year and checks it against the monthly Form 5 returns",
     dependencies=[Depends(get_current_payroll_operator)],
@@ -5718,6 +5767,70 @@ def generate_jm_s02(
 ):
     return service.generate_jm_s02(
         db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/jamaica/reports/nht", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Jamaica NHT contribution report for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_jm_nht(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_jm_nht(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/jamaica/reports/heart", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Jamaica HEART/NSTA Trust contribution report for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_jm_heart(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_jm_heart(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/jamaica/reports/nis-history", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Jamaica NIS contribution history for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_jm_nis_history(
+    data: JMAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_jm_nis_history(
+        db, current_user.organization_id, data.report_template_id, data.year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/jamaica/reports/c7", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Jamaica C7 certificate for one employee and calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_jm_c7(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_jm_c7(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.financial_year or "",
         actor_id=current_user.id,
     )
 
@@ -6875,6 +6988,22 @@ def generate_bs_nib_arrears(
 ):
     return service.generate_bs_nib_arrears(
         db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/tt/reports/td4", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Trinidad and Tobago TD4 certificate for one employee and calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_tt_td4(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_tt_td4(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.financial_year or "",
         actor_id=current_user.id,
     )
 

@@ -1491,9 +1491,12 @@
    "scope_level": "self",
    "field_classes": [],
    "retired_reason": null,
-   "note": null,
-   "scan_worker_tables": [],
-   "overridden": false
+   "note": "support_session adds only recordsInScope (a count of the live grant's employees); no worker rows",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "support_grant_employees"
+   ],
+   "overridden": true
   },
   {
    "method": "GET",
@@ -8950,6 +8953,7 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -8978,6 +8982,49 @@
     "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/guyana/reports/nis-f200f3",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "nis-f200f3",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/guyana/reports/nis-f200f6",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "nis-f200f6",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
    ],
    "overridden": false
   },
@@ -11280,6 +11327,89 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/jamaica/reports/c7",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "c7",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/jamaica/reports/heart",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "heart",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/jamaica/reports/nht",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "nht",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/jamaica/reports/nis-history",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "nis-history",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/jamaica/reports/s01",
    "data_class": "worker",
    "action": "create",
@@ -11295,6 +11425,7 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -21978,6 +22109,28 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/pr/reports/499r1a",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "499r1a",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/pr/reports/499r1b",
    "data_class": "worker",
    "action": "create",
@@ -21991,7 +22144,9 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -22012,6 +22167,7 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -22031,7 +22187,9 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -22052,6 +22210,7 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -26017,6 +26176,7 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -26038,6 +26198,7 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -26059,6 +26220,7 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -26069,6 +26231,28 @@
    "data_class": "worker",
    "action": "create",
    "resource": "paye-annual-return",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/tt/reports/td4",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "td4",
    "principals": [
     "org_admin",
     "payroll_admin"
@@ -26099,15 +26283,9 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payroll_leave_requests",
-    "payroll_salary_tds_claims",
-    "payroll_salary_tds_declarations",
-    "payroll_statutory_records",
-    "payslip_items",
-    "payslip_revisions"
+    "payslip_items"
    ],
    "overridden": false
   },
@@ -36261,22 +36439,6 @@
    "overridden": false
   },
   {
-   "method": "GET",
-   "path": "/api/super-admin/support-access/approvals",
-   "data_class": "support",
-   "action": "read",
-   "resource": "approvals",
-   "principals": [
-    "platform_security"
-   ],
-   "scope_level": "tenant",
-   "field_classes": [],
-   "retired_reason": null,
-   "note": null,
-   "scan_worker_tables": [],
-   "overridden": false
-  },
-  {
    "method": "POST",
    "path": "/api/super-admin/support-access/break-glass",
    "data_class": "support",
@@ -36298,6 +36460,24 @@
    "data_class": "support",
    "action": "read",
    "resource": "config",
+   "principals": [
+    "platform_security",
+    "super_admin",
+    "support_operator"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/support-access/jurisdictions",
+   "data_class": "support",
+   "action": "read",
+   "resource": "jurisdictions",
    "principals": [
     "platform_security",
     "super_admin",
@@ -36520,12 +36700,14 @@
   },
   {
    "method": "POST",
-   "path": "/api/super-admin/support-access/{grant_id}/zoiko-approve",
+   "path": "/api/super-admin/support-access/{grant_id}/start",
    "data_class": "support",
    "action": "create",
-   "resource": "zoiko-approve",
+   "resource": "start",
    "principals": [
-    "platform_security"
+    "platform_security",
+    "super_admin",
+    "support_operator"
    ],
    "scope_level": "tenant",
    "field_classes": [],

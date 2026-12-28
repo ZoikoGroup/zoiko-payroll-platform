@@ -200,6 +200,14 @@ check("Compliance form pre-fills the primary field only from a matching legacy t
   check("end = today refused", problem("Monthly", "2026-12-01", "2026-12-31", "2026-12-31").includes("2027-01-01"));
   check("the day after is allowed", problem("Monthly", "2026-12-01", "2026-12-31", "2027-01-01") === "");
   check("blank period refused", problem("Monthly", "", "", D15) === "Choose a pay period.");
+  // Bug 17 (2026-12-28): the pay date must be in [period start, period end + 31 days].
+  const payProblem = (payDate) => periodProblem({ schedule: "Monthly", periodStart: "2026-09-01", periodEnd: "2026-09-30", payDate }, D15);
+  check("pay date before the period refused (Sep run paid 1 Jun)", payProblem("2026-06-01").includes("before the pay period"));
+  check("pay date on the period end allowed", payProblem("2026-09-30") === "");
+  check("pay date 31 days after allowed", payProblem("2026-10-31") === "");
+  check("pay date 32 days after refused", payProblem("2026-11-01").includes("more than 31 days"));
+  check("blank pay date refused", payProblem("") === "Choose a pay date.");
+  check("no pay date passed: not checked", problem("Monthly", "2026-11-01", "2026-11-30", D15) === "");
   check("policy switch allows the current period, never a future one",
     problem("Monthly", "2026-12-01", "2026-12-31", D15, { allowUnfinished: true }) === ""
     && problem("Monthly", "2027-01-01", "2027-01-31", D15, { allowUnfinished: true }) !== "");
@@ -217,7 +225,8 @@ check("Compliance form pre-fills the primary field only from a matching legacy t
   check("Calculate is disabled for a bad period", wizard.includes("disabled={Boolean(period.error) || selectedEmployees.length === 0"));
   check("figures wait for both checks", wizard.includes('readinessStatus === "ready" && (!attendance || Boolean(attendance.readiness))') && wizard.split("{checksDone && (<>").length === 3);
   check("Approve & Continue waits for both checks", wizard.includes("selectedBlockedCount > 0 || !checksDone ||"));
-  check("changing the period drops the old figures", page.includes("setWizardConfig((c) => ({ ...c, ...changes }));\n    resetCalculation();"));
+  check("changing the period drops the old figures", /setWizardConfig\(\(c\) => \{[\s\S]*?return next;\s*\}\);\s*resetCalculation\(\);/.test(page));
+  check("a new period moves a pay date that no longer fits to the period end (Bug 17)", page.includes("next.payDate = next.periodEnd;"));
 }
 
 if (failures.length) {

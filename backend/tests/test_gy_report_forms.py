@@ -407,10 +407,125 @@ def test_gy_2026_filing_calendar_due_dates():
     from scripts.seed_statutory_report_templates import gy_filing_calendar_2026
 
     rows = {(r[0], r[1]): r[3] for r in gy_filing_calendar_2026()}
-    assert len(rows) == 26
-    assert rows[("GY_FORM_5", "2026-01")] == date(2026, 2, 14)   # 14 days after month end
+    assert len(rows) == 50                                       # + F200F6 / F200F3 each month (P5)
+    assert rows[("GY_FORM_5", "2026-01")] == date(2026, 2, 16)   # 14 Feb 2026 is a Saturday -> Monday, as Form 5 shows
     assert rows[("GY_FORM_5", "2026-12")] == date(2027, 1, 14)
-    assert rows[("GY_NIS_SCHEDULE", "2026-01")] == date(2026, 2, 15)
+    assert rows[("GY_NIS_SCHEDULE", "2026-01")] == date(2026, 2, 16)   # 15 Feb is a Sunday
     assert rows[("GY_NIS_SCHEDULE", "2026-12")] == date(2027, 1, 15)
-    assert rows[("GY_FORM_2", "ANNUAL")] == date(2027, 2, 28)
+    assert rows[("GY_FORM_2", "ANNUAL")] == date(2027, 2, 1)         # 31 January 2027 is a Sunday
+    assert rows[("GY_NIS_F200F3", "2026-12")] == date(2027, 1, 15)
     assert rows[("FORM_7B", "ANNUAL")] == date(2027, 2, 28)
+
+
+def _seed_gy_template(db, creator, approver, report_type, key):
+    template = service.upsert_report_template(
+        db, ReportTemplateUpsert(
+            templateKey=key, name=report_type, reportType=report_type,
+            jurisdictionCountry="GY", reportingYear="2026", documentScope="AGGREGATE",
+        ), actor_id=creator.id,
+    )
+    employer_info = service.upsert_report_component(
+        db, template.id, ReportTemplateComponentUpsert(componentKey="employer_info", label="Employer Information"),
+        actor_id=creator.id,
+    )
+    service.upsert_report_field(
+        db, employer_info.id, ReportTemplateFieldUpsert(
+            fieldKey="employer_name", label="Employer Name", fieldType="text",
+            dataSourceKind="EMPLOYER_PROFILE", sourceColumn="name",
+        ), actor_id=creator.id,
+    )
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_gy_specimen_form_5_nis_schedules_payments_and_form_2(db, organization):
+    """Caribbean reports 2 P5 (2026-12-28): specimen Rajesh G$400,000 a month -> NIS 15,680 (capped at G$280,000),
+    PAYE 61,080 (allowance G$140,000), net 323,240; a weekly-paid employee goes on F200F6 only; F200F3 sums both and
+    matches the NIS payment recorded; Form 5 matches the GRA payment."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_gy_spec@test.example.com")
+    approver = _make_user(db, "approver_gy_spec@test.example.com")
+    _make_company(db, organization.id, country="GY")
+    rajesh = _make_gy_employee(db, organization.id, code="GYSP1", name="Rajesh Persaud")
+    devi = _make_gy_employee(db, organization.id, code="GYSP2", name="Devi Ramsaroop",
+                             compliance_fields={"gra_tin": "7654321"})
+    _make_gy_run_with_payslip(db, organization.id, rajesh.id, date(2026, 1, 30), employee_name="Rajesh Persaud",
+                              gross_pay=400000, tds=61080, social_security=15680, employer_social_security=23520,
+                              total_deductions=76760, net_pay=323240)
+    for day in (9, 16):
+        run, _item = _make_gy_run_with_payslip(db, organization.id, devi.id, date(2026, 1, day), employee_name="Devi Ramsaroop",
+                                               gross_pay=70000, tds=0, social_security=3618.44,
+                                               employer_social_security=5427.66, total_deductions=3618.44, net_pay=66381.56)
+        run.pay_schedule = "Weekly"
+    db.commit()
+    records.record(db, organization.id, record_type="GY_GRA_PAYMENT", period_key="2026-01",
+                   data={"amount": 61080, "paidDate": "2026-02-13"})
+    records.record(db, organization.id, record_type="GY_NIS_PAYMENT", period_key="2026-01",
+                   data={"amount": 57292.20, "paidDate": "2026-02-13"})
+
+    def make(report_type):
+        return _seed_gy_template(db, creator, approver, report_type, f"{report_type}-SPEC").id
+
+    form5 = service.generate_gy_form_5(db, organization.id, make("GY_FORM_5"), 2026, 1).rendered_data
+    assert form5["dueDate"] == "2026-02-16"                      # 14 Feb 2026 is a Saturday
+    assert "knownGaps" not in form5
+    raj = [r for r in form5["formSections"][0]["rows"] if r.get("employee") == "Rajesh Persaud"][0]
+    assert (raj["allowance"], raj["nis"], raj["chargeable"], raj["paye"]) == (140000, 15680, 244320, 61080)
+    assert raj["gross"] - raj["nis"] - raj["paye"] == 323240
+    summary = {r["key"]: r["value"] for r in form5["formSections"][1]["rows"]}
+    assert summary["paid"] == 61080 and summary["balance"] == 0
+    codes = {w["code"] for w in form5["validation"]}
+    assert "EMPLOYEE_TIN_MISSING" not in codes
+
+    f2 = service.generate_gy_nis_schedule(db, organization.id, make("GY_NIS_SCHEDULE"), 2026, 1).rendered_data
+    rows = f2["formSections"][0]["rows"]
+    assert [r["employee"] for r in rows if not r.get("total")] == ["Rajesh Persaud"]
+    assert (rows[0]["insurable"], rows[0]["employeeShare"], rows[0]["employerShare"]) == (280000, 15680, 23520)
+    assert rows[0]["nis"] == "XXS-001"                            # last 4 letters/digits shown
+    assert f2["dueDate"] == "2026-02-16"
+
+    f6_template = make("GY_NIS_F200F6")
+    f6 = service.generate_gy_nis_f200f6(db, organization.id, f6_template, 2026, 1).rendered_data
+    weeks = [r for r in f6["formSections"][0]["rows"] if not r.get("total")]
+    assert [(r["week"], r["insurable"]) for r in weeks] == [("2026-01-09", 64615), ("2026-01-16", 64615)]
+    assert any(w["code"] == "NIS_NUMBER_MISSING" for w in f6["validation"])   # Devi has no NIS number
+    february = service.generate_gy_nis_f200f6(db, organization.id, f6_template, 2026, 2).rendered_data
+    assert february["formSections"][0]["key"] == "notRequired"
+
+    f3 = service.generate_gy_nis_f200f3(db, organization.id, make("GY_NIS_F200F3"), 2026, 1).rendered_data
+    total = f3["formSections"][0]["rows"][-1]
+    assert total["total"] is True and total["employees"] == 2 and total["totalNis"] == 57292.20
+    pay = {r["key"]: r["value"] for r in f3["formSections"][1]["rows"]}
+    assert pay["paid"] == 57292.20 and pay["balance"] == 0
+
+    form2 = service.generate_gy_form_2(db, organization.id, make("GY_FORM_2"), 2026).rendered_data
+    assert form2["dueDate"] == "2027-02-01"                      # 31 Jan 2027 is a Sunday
+    assert "knownGaps" not in form2
+    check = form2["formSections"][1]["rows"]
+    assert check[0]["month"] == "January 2026" and check[0]["result"] == "Matches"
+    assert check[1]["result"] == "No payroll"
+
+    from tests.test_ky_report_forms import _assert_form_pdfs_print
+
+    _assert_form_pdfs_print(db, organization.id)   # Caribbean reports 2 P6: every form prints as a form-style PDF
+
+
+def test_pr_tt_jm_gy_forms_have_a_form_style_pdf_on_both_sides():
+    """Caribbean reports 2 P6 (2026-12-28): the PR / TT / JM / GY Category A and B forms are listed for the form-style
+    PDF in the backend and the frontend; on forms where "nis" is an amount it is never swapped for a number."""
+    from pathlib import Path
+
+    from app.modules.payroll import uk_ca_form_pdf
+
+    forms = {t for t, (country, *_rest) in uk_ca_form_pdf.FORMS.items() if country in ("PR", "TT", "JM", "GY")}
+    assert len(forms) == 22
+    renderer = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "modules" / "payroll" / "Reports"
+                / "templateReportRenderer.js").read_text(encoding="utf-8")
+    assert all(f'"{t}"' in renderer for t in forms)
+    for amount_form in ("TT_MONTHLY_RETURN", "JM_S01", "GY_FORM_5"):
+        assert "nis" not in (uk_ca_form_pdf._FORM_ID_KEYS.get(amount_form)
+                             or uk_ca_form_pdf._ID_KEYS[uk_ca_form_pdf.FORMS[amount_form][0]])
+

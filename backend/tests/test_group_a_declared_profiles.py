@@ -80,6 +80,9 @@ def test_a_swedish_employee_declared_on_the_form_is_calculated(db, organization)
 
     assert not row.get("blocked"), row.get("blockedReasonMessage")
     assert D(str(row["monthlyNet"])) < D(str(row["monthlyGross"]))       # withholding / contributions applied
+    # 2026-12-28: the badge beside the preliminary tax is its effective rate, never "0%" (Sweden's tax is not `tds`).
+    tax, gross = D(str(row["monthlyTax"])), D(str(row["monthlyGross"]))
+    assert tax > 0 and row["taxSlabRate"] == service._effective_rate_badge(tax, gross) and row["taxSlabRate"] != "0%"
 
 
 def test_sweden_profile_rules_still_apply_to_declared_facts(db, organization):

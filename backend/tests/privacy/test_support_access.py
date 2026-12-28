@@ -28,9 +28,23 @@ def _approve(client, world, gid, who="TA", **body):
     return client.post(f"{ORG_BASE}/{gid}/approve", headers=world.headers(who), json=body)
 
 
+def _start(client, world, gid, who="SP"):
+    return client.post(f"{SA_BASE}/{gid}/start", headers=world.headers(who))
+
+
+def _approve_and_start(client, world, gid, **body):
+    assert _approve(client, world, gid, **body).json()["status"] == "approved"
+    resp = _start(client, world, gid)
+    assert resp.status_code == 200 and resp.json()["status"] == "active", resp.text
+    return resp
+
+
 def test_diagnostics_grant_needs_only_the_tenant_and_has_no_worker_scope(client, world):
     gid = _request(client, world).json()["id"]
-    assert _approve(client, world, gid).json()["status"] == "active"   # decision 4
+    approved = _approve(client, world, gid).json()
+    assert approved["status"] == "approved" and approved["startByAt"].endswith("Z")   # one approval
+    assert client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SP")).status_code == 404  # not started
+    assert _start(client, world, gid).json()["status"] == "active"
     creds = client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SP")).json()
     assert creds["username"].startswith(f"support-{gid}-")
     login = client.post("/api/auth/login", json={"email": creds["username"], "password": creds["password"]})
@@ -56,9 +70,10 @@ def test_self_approval_is_impossible_in_the_service_and_the_database(client, wor
     from app.modules.support_access.models import SupportAccessGrant
 
     gid = _request(client, world, who="APP", scopeType="employees", employeeCodes=["A-0001"]).json()["id"]
-    resp = client.post(f"{SA_BASE}/{gid}/zoiko-approve", headers=world.headers("APP"))
-    assert resp.status_code == 403
+    # The independent Zoiko approval is retired (one approval): its route is gone.
+    assert client.post(f"{SA_BASE}/{gid}/zoiko-approve", headers=world.headers("APP")).status_code in (404, 405)
     grant = db.query(SupportAccessGrant).get(gid)
+    assert grant.zoiko_required is False
     grant.zoiko_approved_by_user_id = grant.requested_by_user_id
     with pytest.raises(IntegrityError):
         db.commit()
@@ -97,7 +112,7 @@ def test_unanswered_request_lapses_after_60_minutes(client, world, db):
     assert client.get(f"{SA_BASE}/active", headers=world.headers("SP")).json()["grant"] is None
     mine = client.get(f"{SA_BASE}/mine", headers=world.headers("SP")).json()
     assert mine[0]["status"] == "expired_unused"
-    assert mine[0]["outcome"] == "No one approved it within 60 minutes"
+    assert mine[0]["outcome"] == "Nobody at the organization approved it within 60 minutes"
     # The lapsed request no longer blocks a new one.
     assert _request(client, world).status_code == 200
 
@@ -114,7 +129,7 @@ def test_credentials_are_owner_only_active_only_and_audited(client, world, db):
 
     gid = _request(client, world).json()["id"]
     assert client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SP")).status_code == 404  # pending
-    _approve(client, world, gid)
+    _approve_and_start(client, world, gid)
     assert client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SA")).status_code == 404  # not owner
     ok = client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SP"))
     assert ok.status_code == 200 and len(ok.json()["password"]) == 16
@@ -152,7 +167,7 @@ def test_hard_maximum_30_minutes(client, world, db):
 
     assert _request(client, world, minutes=60).status_code == 400
     gid = _request(client, world, minutes=30).json()["id"]
-    _approve(client, world, gid)
+    _approve_and_start(client, world, gid)
     grant = db.query(SupportAccessGrant).get(gid)
     assert grant.expires_at - grant.activated_at == timedelta(minutes=30)
     grant.expires_at = grant.activated_at + timedelta(minutes=45)
@@ -175,7 +190,7 @@ def test_scope_can_be_narrowed_never_widened_and_codes_never_reach_the_operator(
 
 
 def test_platform_security_views_are_platform_security_only(client, world):
-    for path in (f"{SA_BASE}/live", f"{SA_BASE}/approvals", f"{SA_BASE}/pending-review"):
+    for path in (f"{SA_BASE}/live", f"{SA_BASE}/pending-review"):
         for who in ("SA", "SP", "TA"):
             assert client.get(path, headers=world.headers(who)).status_code == 403, (path, who)
         assert client.get(path, headers=world.headers("APP")).status_code == 200
@@ -183,7 +198,7 @@ def test_platform_security_views_are_platform_security_only(client, world):
 
 def test_platform_security_revoke_needs_a_reason_and_ends_the_login(client, world):
     gid = _request(client, world).json()["id"]
-    _approve(client, world, gid)
+    _approve_and_start(client, world, gid)
     creds = client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SP")).json()
     token = client.post("/api/auth/login", json={"email": creds["username"],
                                                  "password": creds["password"]}).json()["access_token"]
@@ -195,7 +210,7 @@ def test_platform_security_revoke_needs_a_reason_and_ends_the_login(client, worl
 
 def test_operator_logout_ends_the_live_grant(client, world):
     gid = _request(client, world).json()["id"]
-    _approve(client, world, gid)
+    _approve_and_start(client, world, gid)
     assert client.post("/api/auth/logout", headers=world.headers("SP")).status_code == 200
     assert client.get(f"{SA_BASE}/active", headers=world.headers("SP")).json()["grant"] is None
     assert client.get(f"{SA_BASE}/mine", headers=world.headers("SP")).json()[0]["status"] == "exited"
@@ -303,7 +318,7 @@ def test_sweep_ends_overdue_grants_and_deactivates_accounts(client, world, db):
     from app.modules.support_access.models import SupportAccessGrant
 
     gid = _request(client, world).json()["id"]
-    _approve(client, world, gid)
+    _approve_and_start(client, world, gid)
     grant = db.query(SupportAccessGrant).get(gid)
     past = datetime.utcnow() - timedelta(seconds=1)
     grant.expires_at, grant.activated_at = past, past - timedelta(minutes=15)
@@ -319,9 +334,10 @@ def test_tenant_audit_tab_shows_named_attribution_and_the_chain_verifies(client,
     from app.modules.support_access import service
 
     gid = _request(client, world).json()["id"]
-    _approve(client, world, gid)
+    _approve_and_start(client, world, gid)
     events = client.get(f"{ORG_BASE}/audit", headers=world.headers("TA")).json()
-    assert {e["eventType"] for e in events} >= {"REQUESTED", "TENANT_APPROVED", "GRANTED"}
+    assert {e["eventType"] for e in events} >= {"REQUESTED", "TENANT_APPROVED", "APPROVED_READY_TO_START",
+                                                "GRANTED"}
     assert all(e["requesterEmail"] == "sp@platform.example" for e in events if e["grantId"] == gid)
     assert client.get(f"{ORG_BASE}/audit", headers=world.headers("TB")).json() == []
     assert service.verify_audit_chain(db)
@@ -341,7 +357,7 @@ def test_support_audit_rows_are_append_only(db, world):
 
 def test_temporary_accounts_do_not_count_as_platform_users(client, world):
     gid = _request(client, world).json()["id"]
-    _approve(client, world, gid)
+    _approve_and_start(client, world, gid)
     stats = client.get("/api/super-admin/dashboard/stats", headers=world.headers("SA")).json()
     assert stats["total_users"] == 8  # the 8 fixture identities, not the temporary login
 
@@ -366,7 +382,7 @@ def test_support_intent_audit_fails_closed(client, world, monkeypatch):
     from app.modules.support_access import service
 
     gid = _request(client, world).json()["id"]
-    _approve(client, world, gid)
+    _approve_and_start(client, world, gid)
     creds = client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SP")).json()
     token = client.post("/api/auth/login", json={"email": creds["username"],
                                                  "password": creds["password"]}).json()["access_token"]
@@ -402,3 +418,93 @@ def test_form_ticket_number_is_issued_shown_and_used_once(client, world):
     again = _request(client, world, ticketReference=shown).json()   # stale tab re-sends it
     assert again["ticketReference"] != shown
     assert client.get(f"{SA_BASE}/ticket-number", headers=world.headers("TA")).status_code == 403
+
+
+def test_employee_scope_needs_only_the_organization_approval(client, world):
+    """One approval for every scope (2026-12-28): worker-level scope no longer
+    waits for a second, independent Zoiko approval."""
+    gid = _request(client, world, scopeType="employees", employeeCodes=["A-0001"]).json()["id"]
+    assert client.get(f"{SA_BASE}/approvals", headers=world.headers("APP")).status_code in (404, 405)
+    assert _approve(client, world, gid).json()["status"] == "approved"
+    tenant = client.get(f"{ORG_BASE}/", headers=world.headers("TA")).json()
+    assert [g["id"] for g in tenant["approved"]] == [gid] and "awaitingZoiko" not in tenant
+    started = _start(client, world, gid).json()
+    assert started["status"] == "active" and "zoikoRequired" not in started
+    creds = client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SP")).json()
+    token = client.post("/api/auth/login", json={"email": creds["username"],
+                                                 "password": creds["password"]}).json()["access_token"]
+    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).json()["support_session"]
+    assert me["recordsInScope"] == 1 and me["scopeType"] == "employees" and me["organizationCode"] == "PRIVA"
+
+
+def test_session_clock_starts_at_start_session_not_at_approval(client, world, db):
+    from app.modules.support_access.models import SupportAccessGrant
+
+    gid = _request(client, world, minutes=5).json()["id"]
+    _approve(client, world, gid)
+    grant = db.query(SupportAccessGrant).get(gid)
+    assert grant.activated_at is None and grant.support_user_id is None and grant.expires_at is None
+    assert _start(client, world, gid, who="SA").status_code == 404           # owner only
+    assert _start(client, world, gid).json()["status"] == "active"
+    db.refresh(grant)
+    assert grant.expires_at - grant.activated_at == timedelta(minutes=5)
+    mine = client.get(f"{SA_BASE}/mine", headers=world.headers("SP")).json()[0]
+    assert mine["signedIn"] is False
+
+
+def test_approved_but_not_started_lapses_and_can_be_cancelled_or_revoked(client, world, db):
+    from app.modules.support_access.models import SupportAccessGrant
+
+    gid = _request(client, world).json()["id"]
+    _approve(client, world, gid)
+    grant = db.query(SupportAccessGrant).get(gid)
+    grant.start_by_at = datetime.utcnow() - timedelta(seconds=1)
+    db.commit()
+    assert _start(client, world, gid).status_code == 400
+    mine = client.get(f"{SA_BASE}/mine", headers=world.headers("SP")).json()[0]
+    assert mine["status"] == "expired_unused" and mine["outcome"] == "Approved but not started within 60 minutes"
+    # Before it starts: the requester may cancel, the organization may revoke.
+    gid2 = _request(client, world).json()["id"]
+    _approve(client, world, gid2)
+    assert client.post(f"{SA_BASE}/{gid2}/cancel", headers=world.headers("SP")).json()["status"] == "cancelled"
+    gid3 = _request(client, world).json()["id"]
+    _approve(client, world, gid3)
+    revoked = client.post(f"{ORG_BASE}/{gid3}/revoke", headers=world.headers("TA"), json={"reason": "Not now"})
+    assert revoked.status_code == 200 and revoked.json()["status"] == "revoked"
+    assert _start(client, world, gid3).status_code == 400
+
+
+def test_picker_lists_active_jurisdictions_then_every_active_organization(client, world, db):
+    world.orgs["B"].is_active = False
+    db.commit()
+    juris = client.get(f"{SA_BASE}/jurisdictions", headers=world.headers("SP"))
+    assert juris.status_code == 200 and sum(j["organizationCount"] for j in juris.json()) >= 1
+    code = next(j["code"] for j in juris.json() if j["organizationCount"])
+    rows = client.get(f"{SA_BASE}/tenants", headers=world.headers("SP"),
+                      params={"jurisdiction": code if code else "none"}).json()
+    assert rows and all(r["isActive"] for r in rows)
+    everyone = client.get(f"{SA_BASE}/tenants", headers=world.headers("SP"), params={"limit": 500}).json()
+    assert "PRIVB" not in {r["code"] for r in everyone}                       # inactive orgs are not offered
+    assert client.get(f"{SA_BASE}/jurisdictions", headers=world.headers("TA")).status_code == 403
+    opts = client.get(f"{SA_BASE}/tenants/{world.orgs['A'].id}/scope-options", headers=world.headers("SP")).json()
+    assert set(opts) == {"legalEntities", "payGroups"}                       # names only, no worker counts
+
+
+def test_diagnostics_session_reads_organization_settings_but_no_worker_data(client, world):
+    """The support session screen's Organisation view (2026-12-28) uses only
+    these read-only settings routes; worker data stays closed."""
+    gid = _request(client, world).json()["id"]
+    _approve_and_start(client, world, gid)
+    creds = client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SP")).json()
+    token = client.post("/api/auth/login", json={"email": creds["username"],
+                                                 "password": creds["password"]}).json()["access_token"]
+    h = {"Authorization": f"Bearer {token}"}
+    me = client.get("/api/auth/me", headers=h).json()["support_session"]
+    assert me["scopeType"] == "diagnostics" and me["recordsInScope"] is None and me["organizationCode"] == "PRIVA"
+    for path in ("/api/payroll/policy/active", "/api/payroll/payslip-settings", "/api/payroll/mail/settings",
+                 "/api/payroll/runs",
+                 f"/api/payroll/compliance/jurisdiction-packs?country={(me['jurisdiction'] or {}).get('code') or 'IN'}"):
+        resp = client.get(path, headers=h)
+        assert resp.status_code == 200, (path, resp.status_code, resp.text[:200])
+    for path in ("/api/payroll/employees", "/api/payroll/payslips"):
+        assert client.get(path, headers=h).status_code == 403, path

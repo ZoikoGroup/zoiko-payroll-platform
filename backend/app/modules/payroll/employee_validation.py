@@ -863,8 +863,12 @@ class GYEmployeeValidation(EmployeeValidationStrategy):
 
 class JMEmployeeValidation(EmployeeValidationStrategy):
     country_code = "JM"
-    SENSITIVE_FIELDS = ('trn',)
+    SENSITIVE_FIELDS = ('trn', 'nis_number', 'nht_number')
     FIELD_SPECS = {
+        # NIS and NHT numbers (Caribbean reports 2 P1, 2026-12-28): shown on the SO1 / NIS / NHT reports only;
+        # blank means the reports use the TRN, as TAJ does.
+        "nis_number": {"pattern": re.compile(r"^[A-Za-z0-9-]{4,20}$"), "error": "NIS number looks incorrect."},
+        "nht_number": {"pattern": re.compile(r"^[A-Za-z0-9-]{4,20}$"), "error": "NHT number looks incorrect."},
         "trn": {
             "strip_chars": "-",
             "pattern": re.compile(r"^\d{9}$"),

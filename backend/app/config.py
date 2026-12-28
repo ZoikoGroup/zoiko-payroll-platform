@@ -434,6 +434,9 @@ class Settings(BaseSettings):
     SUPPORT_ACCESS_ALLOWED_MINUTES: str = "5,15,30"
     SUPPORT_ACCESS_MAX_MINUTES: int = 30
     SUPPORT_ACCESS_APPROVAL_WINDOW_MINUTES: int = 60
+    # After approval the requester has this long to press Start session; the
+    # 5/15/30-minute session clock only starts then.
+    SUPPORT_ACCESS_START_WINDOW_MINUTES: int = 60
     SUPPORT_ACCESS_BREAK_GLASS_MINUTES: int = 30
     SUPPORT_ACCESS_BREAK_GLASS_REVIEW_HOURS: int = 24
     SUPPORT_ACCESS_MAX_EMPLOYEES: int = 10

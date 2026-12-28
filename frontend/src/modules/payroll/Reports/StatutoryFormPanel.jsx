@@ -16,6 +16,13 @@ import {
   generateBsNibPaymentEvidence,
   generateBsNibArrears,
   generateBsNibAnnualStatement,
+  generateTtTd4,
+  generateJmS01,
+  generateJmS02,
+  generateJmNht,
+  generateJmHeart,
+  generateJmNisHistory,
+  generateJmC7,
   generateKyPensionSubmission,
   generateKyPensionEvents,
   generateKyPensionRecon,
@@ -73,10 +80,15 @@ import {
   generateChUvgKtgAnnual,
   generateCaEmployeeForm,
   generateGyForm2,
+  generateGyForm5,
+  generateGyNisSchedule,
+  generateGyNisF200f6,
+  generateGyNisF200f3,
   generateIndiaForm122,
   generateIndiaForm123,
   generateIndiaForm124,
   generateIndiaForm130,
+  generatePr499r1a,
   generatePr499r1b,
   generatePr499r3,
   generatePr940,
@@ -146,6 +158,7 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   ch_month / ch_year        Switzerland QST declaration per month / AHV-FAK and UVG-KTG reports per year
 //   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
+//   pr_month                  the Puerto Rico 499R-1A monthly deposit
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
 //   us_quarter / us_year      one employer-wide US return per calendar quarter (941, Schedule B) or year (940, 944 / 943 check)
 //   us_w2 / us_w2c / us_w4    US W-2, W-2c and W-4 record per employee and calendar year
@@ -315,6 +328,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
         au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
+        tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7,
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
@@ -447,6 +461,15 @@ const PERIOD_GENERATORS = {
   TT_NIBTT_DATA: ["month", generateTtNibttData],
   TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
   TT_PAYE_ANNUAL_RETURN: ["year", generateTtPayeAnnualReturn],
+  JM_S01: ["month", generateJmS01],
+  JM_NHT: ["month", generateJmNht],
+  JM_HEART: ["month", generateJmHeart],
+  JM_S02: ["year", generateJmS02],
+  JM_NIS_HISTORY: ["year", generateJmNisHistory],
+  GY_FORM_5: ["month", generateGyForm5],
+  GY_NIS_SCHEDULE: ["month", generateGyNisSchedule],
+  GY_NIS_F200F6: ["month", generateGyNisF200f6],
+  GY_NIS_F200F3: ["month", generateGyNisF200f3],
   CA_T4_SUMMARY: ["year", generateCaT4Summary],
   CA_RQ_RETURN: ["month", generateCaRqReturn],
   CA_RL1_SUMMARY: ["year", generateCaRl1Summary],
@@ -472,6 +495,7 @@ const PERIOD_GENERATORS = {
   CH_QST_DECLARATION: ["month", generateChQstDeclaration],
   CH_AHV_FAK_ANNUAL: ["year", generateChAhvFakAnnual],
   CH_UVG_KTG_ANNUAL: ["year", generateChUvgKtgAnnual],
+  PR_499R1A: ["month", generatePr499r1a],
   PR_499R1B: ["quarter", generatePr499r1b],
   PR_941: ["quarter", generatePr941],
   PR_DTRH_QUARTERLY: ["quarter", generatePrDtrhQuarterly],
@@ -702,7 +726,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
-    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year",
+    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year", "jm_employee_year",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -740,7 +764,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

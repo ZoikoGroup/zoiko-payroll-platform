@@ -501,3 +501,9 @@ _set("GET", "/api/super-admin/compliance/south-africa/summary", data_class="aggr
 # tables through shared helpers but the route returns org-level status only.
 _set("GET", f"{_MX}/readiness", data_class="platform",
      note="reviewed: organization-level Mexico readiness status; no per-employee rows")
+
+# ── Support Access counts (2026-12-28) ──────────────────────────────────────
+# /api/auth/me reaches payroll_employees only to COUNT the grant's rows; no worker row, name
+# or code is returned. Reviewed: keep its pre-existing class.
+_set("GET", "/api/auth/me", data_class="self",
+     note="support_session adds only recordsInScope (a count of the live grant's employees); no worker rows")

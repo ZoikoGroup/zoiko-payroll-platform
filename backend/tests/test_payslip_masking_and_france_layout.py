@@ -123,7 +123,8 @@ def _hugo(db, organization, monkeypatch):
 
 def test_fr_payslip_lists_every_contribution_line_on_screen_and_pdf_in_the_standard_layout(db, organization, monkeypatch):
     """Bug 19 (2026-12-16): the on-screen payslip listed only PAS (total deductions 1 476,25) and the PDF was a different design.
-    Now the screen, the PDF and templates list the same 10 contribution lines + PAS, and the PDF is the standard layout + a detail page."""
+    Now the screen, the PDF and templates list the same 10 contribution lines + PAS, and the PDF is the standard layout, one page
+    (the statutory detail page 2 was removed 2026-12-28)."""
     import pdfplumber
     import io
 
@@ -141,10 +142,9 @@ def test_fr_payslip_lists_every_contribution_line_on_screen_and_pdf_in_the_stand
 
     pdf = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
     with pdfplumber.open(io.BytesIO(pdf)) as doc:
-        assert len(doc.pages) == 2
+        assert len(doc.pages) == 1
         page1 = doc.pages[0]
         text1 = (page1.extract_text() or "").replace("\u202f", " ").replace("\xa0", " ")
-        text2 = (doc.pages[1].extract_text() or "").replace("\u202f", " ").replace("\xa0", " ")
         footer = [w for w in page1.extract_words() if w["text"] == "computer-generated"][0]
         lowest = max(w["bottom"] for w in page1.extract_words() if w["top"] < footer["top"] - 1)
     assert "Employee Details" in text1 and "BULLETIN DE PAIE" not in text1
@@ -157,8 +157,8 @@ def test_fr_payslip_lists_every_contribution_line_on_screen_and_pdf_in_the_stand
     js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "utils" / "jurisdictionLabels.js").read_text(encoding="utf-8")
     assert 'FR: "PAS (income tax at source)"' in js and "PAS (income tax at source)" in text1 and "Prélèvement à la Source" not in text1
     assert lowest < footer["top"] - 2 * 2.83                        # nothing runs into the footer
-    for needle in ("statutory details", "Net taxable", "net social", "Total employer contributions", "RGDU", "322,92"):
-        assert needle in text2, needle
+    for gone in ("statutory details", "Total employer contributions", "RGDU", "Rates shown"):
+        assert gone not in text1, gone
 
 
 def test_mask_iban_keeps_country_and_last_four_only():

@@ -12,7 +12,87 @@ import useNow from "../utils/useNow";
 // which records and which fields arrive (grant scope + field projection);
 // this page just renders what it is given and never offers an edit or export.
 function label(key) {
-  return key.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase());
+  return key.replace(/([A-Z])/g, " $1").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+
+function show(v) {
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  return String(v);
+}
+
+// Read-only organization settings a support login may see (all scopes):
+// the same routes the org's own Policy / Payslips / Compliance pages read.
+const SETTINGS = [
+  { key: "policy", title: "Payroll policy", path: "/api/payroll/policy/active" },
+  { key: "payslip", title: "Payslip settings", path: "/api/payroll/payslip-settings" },
+  { key: "mail", title: "Email settings", path: "/api/payroll/mail/settings" },
+  { key: "runs", title: "Payroll runs", path: "/api/payroll/runs" },
+  { key: "packs", title: "Jurisdiction packs", path: "/api/payroll/compliance/jurisdiction-packs", needsCountry: true },
+];
+const RUN_KEYS = ["businessCode", "name", "runName", "periodStart", "periodEnd", "payDate", "status", "employeeCount"];
+const PACK_KEYS = ["name", "packName", "country", "taxYear", "version", "status", "effectiveFrom", "effectiveTo"];
+
+function Scalars({ data }) {
+  const rows = Object.entries(data || {}).filter(([, v]) => v !== null && v !== "" && typeof v !== "object").slice(0, 40);
+  if (!rows.length) return <p className="text-foreground-secondary">Nothing set.</p>;
+  return (
+    <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+      {rows.map(([k, v]) => (
+        <div key={k}><dt className="text-xs text-foreground-secondary">{label(k)}</dt><dd className="break-words text-foreground">{show(v)}</dd></div>
+      ))}
+    </dl>
+  );
+}
+
+function Rows({ data, keys }) {
+  const list = Array.isArray(data) ? data : data?.items || data?.runs || data?.packs || [];
+  if (!list.length) return <p className="text-foreground-secondary">None.</p>;
+  const cols = keys.filter((k) => list.some((r) => r?.[k] !== undefined && r?.[k] !== null)).slice(0, 6);
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left text-sm">
+        <thead><tr>{cols.map((c) => <th key={c} className="py-1 pr-4 text-xs font-medium text-foreground-secondary">{label(c)}</th>)}</tr></thead>
+        <tbody className="divide-y divide-border-light">
+          {list.slice(0, 25).map((r, i) => (
+            <tr key={r.id ?? i}>{cols.map((c) => <td key={c} className="py-1 pr-4 text-foreground">{r[c] == null ? "—" : show(r[c])}</td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+      {list.length > 25 && <p className="mt-1 text-xs text-foreground-secondary">Showing 25 of {list.length}.</p>}
+    </div>
+  );
+}
+
+function OrganizationSettings({ country }) {
+  const [data, setData] = useState({});
+  useEffect(() => {
+    SETTINGS.forEach((s) => {
+      if (s.needsCountry && !country) {
+        setData((d) => ({ ...d, [s.key]: { error: "No jurisdiction is set for this organization." } }));
+        return;
+      }
+      api.get(s.path, s.needsCountry ? { params: { country } } : undefined)
+        .then((v) => setData((d) => ({ ...d, [s.key]: { value: v } })))
+        .catch((err) => setData((d) => ({ ...d, [s.key]: { error: err.status === 403 ? "Not available in this session." : err.message || "Could not load." } })));
+    });
+  }, [country]);
+  return (
+    <div className="space-y-3">
+      {SETTINGS.map((s) => {
+        const entry = data[s.key];
+        return (
+          <section key={s.key} className="rounded-xl border border-border-light bg-surface p-4 text-sm">
+            <h3 className="mb-2 font-semibold text-foreground">{s.title}</h3>
+            {!entry ? <p className="text-foreground-secondary">Loading…</p>
+              : entry.error ? <p className="text-foreground-secondary">{entry.error}</p>
+                : s.key === "runs" ? <Rows data={entry.value} keys={RUN_KEYS} />
+                  : s.key === "packs" ? <Rows data={entry.value} keys={PACK_KEYS} />
+                    : <Scalars data={entry.value} />}
+          </section>
+        );
+      })}
+    </div>
+  );
 }
 
 export default function SupportSessionPage() {
@@ -24,11 +104,18 @@ export default function SupportSessionPage() {
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState(null);
   const [ended, setEnded] = useState(false);
+  const [view, setView] = useState(null);
 
   useEffect(() => {
     apiFetch("/api/auth/me")
       .then((me) => setSession(me?.support_session || null))
       .catch(() => setSession(null));
+  }, []);
+
+  const diagnostics = session?.scopeType === "diagnostics";
+  useEffect(() => {
+    // A diagnostics session has no employee records: don't ask for them.
+    if (!session || diagnostics) return;
     api.get("/api/payroll/employees")
       .then(setRows)
       .catch((err) => {
@@ -38,7 +125,8 @@ export default function SupportSessionPage() {
           ? "This session covers organization settings only (diagnostics); it has no employee records."
           : err.message || "Could not load records.");
       });
-  }, []);
+  }, [session, diagnostics]);
+  const tab = view || (diagnostics ? "settings" : "records");
 
   const remaining = session?.expiresAt ? msUntil(session.expiresAt, now) : null;
   const expired = ended || (remaining != null && remaining <= 0);
@@ -90,7 +178,11 @@ export default function SupportSessionPage() {
               <div><dt className="text-foreground-muted">Ticket</dt><dd className="font-mono text-foreground">{session.ticketReference || "—"}</dd></div>
               <div><dt className="text-foreground-muted">Reason</dt><dd className="text-foreground">{session.reason || "—"}</dd></div>
               <div><dt className="text-foreground-muted">Scope</dt><dd className="text-foreground">{session.scope || "—"}</dd></div>
-              <div><dt className="text-foreground-muted">Fields you may see</dt><dd className="text-foreground">{fields.join(", ") || "—"}</dd></div>
+              <div><dt className="text-foreground-muted">Fields you may see</dt><dd className="text-foreground">{diagnostics ? "Settings only" : fields.join(", ") || "—"}</dd></div>
+              <div><dt className="text-foreground-muted">Organization</dt><dd className="text-foreground">{session.organizationCode ? `Code ${session.organizationCode}` : "—"}{session.jurisdiction ? ` · ${session.jurisdiction.name}` : ""}</dd></div>
+              {!diagnostics && session.recordsInScope != null && (
+                <div><dt className="text-foreground-muted">Records in scope</dt><dd className="text-foreground">{session.recordsInScope}</dd></div>
+              )}
             </dl>
           )}
         </div>
@@ -102,7 +194,19 @@ export default function SupportSessionPage() {
         )}
         {error && !expired && <p role="status" className="text-sm text-foreground-secondary">{error}</p>}
 
-        {!expired && (rows === null ? (
+        {!expired && session && (
+          <div className="flex gap-2 border-b border-border-light text-sm" role="tablist">
+            {[...(diagnostics ? [] : [["records", "Employee records"]]), ["settings", "Organization settings"]].map(([k, l]) => (
+              <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setView(k)}
+                className={`-mb-px border-b-2 px-3 py-2 ${tab === k ? "border-blue-600 font-semibold text-foreground" : "border-transparent text-foreground-secondary"}`}>
+                {l}
+              </button>
+            ))}
+          </div>
+        )}
+        {!expired && tab === "settings" && <OrganizationSettings country={session?.jurisdiction?.code} />}
+
+        {!expired && tab === "records" && (rows === null ? (
           <p className="text-sm text-foreground-secondary">Loading…</p>
         ) : (
           <div className="grid gap-4 md:grid-cols-[18rem_1fr]">

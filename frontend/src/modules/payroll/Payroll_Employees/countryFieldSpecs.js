@@ -497,6 +497,9 @@ export const COUNTRY_FIELD_SPECS = {
   ],
   JM: [
     { key: "trn", label: "TRN", type: "text", placeholder: "123456789", strip: "-", pattern: /^\d{9}$/, error: "TRN must be 9 digits (e.g. 123456789 or 123-456-789)." },
+    // Shown on the SO1 / NIS / NHT reports only (blank = the TRN is used).
+    { key: "nis_number", label: "NIS number (blank = TRN)", type: "text", pattern: /^[A-Za-z0-9-]{4,20}$/, error: "NIS number looks incorrect." },
+    { key: "nht_number", label: "NHT number (blank = TRN)", type: "text", pattern: /^[A-Za-z0-9-]{4,20}$/, error: "NHT number looks incorrect." },
     { key: "bank_branch_code", label: "Bank/branch code", type: "text", pattern: /^[A-Za-z0-9-]{3,20}$/, error: "Bank/branch code looks incorrect." },
   ],
   BS: [

@@ -2155,6 +2155,27 @@ def test_caribbean_statutory_records_are_monthly_checked_and_reversible(db, orga
     assert reversed_view["active"] == []
 
 
+def test_pr_tt_jm_gy_payment_records_are_monthly_and_the_irs_deposit_names_its_return(db, organization):
+    """Caribbean reports 2 P1 (2026-12-28): Hacienda / IRS / BIR / NIBTT / TAJ / GRA / NIS payments are kept per
+    calendar month; an IRS deposit says whether it pays Form 941 or Form 940."""
+    from app.modules.payroll import statutory_records as records
+
+    for record_type in ("PR_HACIENDA_DEPOSIT", "TT_BIR_PAYMENT", "TT_NIB_PAYMENT", "JM_SO1_PAYMENT", "GY_GRA_PAYMENT",
+                        "GY_NIS_PAYMENT"):
+        view = records.record(db, organization.id, record_type=record_type, period_key="2026-11",
+                              data={"amount": "100.50", "paidDate": "2026-12-10", "reference": "R1"})
+        assert view["active"][0]["data"] == {"amount": 100.5, "paidDate": "2026-12-10", "reference": "R1"}
+    with pytest.raises(BadRequestException, match="written like 2026-11"):
+        records.record(db, organization.id, record_type="JM_SO1_PAYMENT", period_key="2026-Q4",
+                       data={"amount": 1, "paidDate": "2026-12-10"})
+    with pytest.raises(BadRequestException, match="Form 941 or Form 940"):
+        records.record(db, organization.id, record_type="PR_IRS_DEPOSIT", period_key="2026-11",
+                       data={"amount": 1, "paidDate": "2026-12-10", "form": "W-2"})
+    irs = records.record(db, organization.id, record_type="PR_IRS_DEPOSIT", period_key="2026-11",
+                         data={"amount": 282.46, "paidDate": "2026-12-14", "form": "941"})
+    assert irs["active"][0]["data"]["form"] == "941" and "prIrsDepositForms" in irs["options"]
+
+
 def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(db, organization, monkeypatch):
     """Phase 4: P32 and P11D / P11D(b) per UK tax year, the T4 Summary per
     year and PD7A by pay date - finalized payroll only, Québec QPP / QPIP left

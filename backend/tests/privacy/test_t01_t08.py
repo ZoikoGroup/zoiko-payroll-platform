@@ -196,8 +196,10 @@ def _grant_for_a1(client, world, fields=("identifier", "contact")):
     ok = client.post(f"/api/organization-admin/support-access/{gid}/approve", headers=world.headers("TA"),
                      json={"fieldClasses": list(fields), "employeeIds": [world.employees["A1"].id]})
     assert ok.status_code == 200, ok.text
-    assert ok.json()["status"] == "pending_approval", "still waiting for the independent Zoiko approval"
-    z = client.post(f"/api/super-admin/support-access/{gid}/zoiko-approve", headers=world.headers("APP"))
+    assert ok.json()["status"] == "approved", "one approval (the organization's), then Start session"
+    # An approved grant still gives nothing until the requester starts it.
+    assert client.get(f"/api/super-admin/support-access/{gid}/credentials", headers=sp).status_code == 404
+    z = client.post(f"/api/super-admin/support-access/{gid}/start", headers=sp)
     assert z.status_code == 200, z.text
     assert z.json()["status"] == "active"
     creds = client.get(f"/api/super-admin/support-access/{gid}/credentials", headers=sp)
@@ -246,7 +248,7 @@ def test_t07_grant_for_a1_read_only_denies_a2_tenant_b_writes_and_exports(client
     events = {e.event_type for e in db.query(SupportAccessAuditEvent)
               .filter(SupportAccessAuditEvent.grant_id == gid).all()}
     assert {"ACCESS_DENIED_OUT_OF_SCOPE", "EXPORT_ATTEMPT_DENIED", "API_CALL", "CREDENTIALS_VIEWED",
-            "GRANTED", "TENANT_APPROVED", "ZOIKO_APPROVED", "REQUESTED"} <= events
+            "GRANTED", "TENANT_APPROVED", "APPROVED_READY_TO_START", "REQUESTED"} <= events
     for key, resp in denied.items():
         record(test_id=f"T07_{key}", role="support_temp", scope=f"grant:{gid}:employees[A1]:identifier+contact",
                tenant_ids=world.tenant_ids(), endpoint=f"{resp.request.method} {resp.request.url.path}",

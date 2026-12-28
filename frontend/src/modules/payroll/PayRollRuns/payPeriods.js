@@ -84,7 +84,29 @@ const isWholePeriod = (schedule, start, end, halves) =>
 
 // Why payroll can't be calculated for this period, or "" when it can.
 // `allowUnfinished` is Payroll Policy's "Allow payroll before the period ends".
-export function periodProblem({ schedule, periodStart, periodEnd }, today, { allowUnfinished = false, halves = false } = {}) {
+// Bug 17 (2026-12-28): a run's pay date must be on or after the period start and at most this many days after the period end
+// (service.py enforce_pay_date_in_period applies the same rule). A September run paid on 1 June was accepted before.
+export const PAY_DATE_MAX_DAYS_AFTER_PERIOD = 31;
+
+/** The earliest and latest pay date allowed for a period ({ min, max }; empty strings without a period). */
+export function payDateRange(periodStart, periodEnd) {
+  if (!parts(periodStart) || !parts(periodEnd)) return { min: "", max: "" };
+  return { min: periodStart, max: addDays(periodEnd, PAY_DATE_MAX_DAYS_AFTER_PERIOD) };
+}
+
+/** "" when the pay date fits the period, else the message to show. */
+export function payDateProblem({ periodStart, periodEnd, payDate }) {
+  if (!parts(periodStart) || !parts(periodEnd)) return "";
+  if (!parts(payDate)) return "Choose a pay date.";
+  const { min, max } = payDateRange(periodStart, periodEnd);
+  if (payDate < min) return `The pay date is before the pay period. Choose a pay date from ${min} to ${max}.`;
+  if (payDate > max) {
+    return `The pay date is more than ${PAY_DATE_MAX_DAYS_AFTER_PERIOD} days after the pay period ends. Choose a pay date from ${min} to ${max}.`;
+  }
+  return "";
+}
+
+export function periodProblem({ schedule, periodStart, periodEnd, payDate }, today, { allowUnfinished = false, halves = false } = {}) {
   if (!parts(periodStart) || !parts(periodEnd)) return "Choose a pay period.";
   if (periodEnd < periodStart) return "Pay period end date cannot be before the start date.";
   if (!isWholePeriod(schedule, periodStart, periodEnd, halves)) {
@@ -94,5 +116,6 @@ export function periodProblem({ schedule, periodStart, periodEnd }, today, { all
   if (periodEnd >= today && !allowUnfinished) {
     return `${PERIOD_NOT_ENDED}. Payroll can be calculated from ${addDays(periodEnd, 1)}.`;
   }
-  return "";
+  // The pay date is checked only when the caller passes one (the wizard always does).
+  return payDate === undefined ? "" : payDateProblem({ periodStart, periodEnd, payDate });
 }

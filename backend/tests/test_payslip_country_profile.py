@@ -543,6 +543,73 @@ def test_japanese_preview_rows_carry_the_named_deduction_lines():
     assert '"deductionLines": ([{"code": code, "label": label, "amount": amount}' in inspect.getsource(service)
 
 
+def test_preview_names_the_deductions_kept_outside_the_generic_fields():
+    """2026-12-28: Ireland / Switzerland / Italy / Mexico / Poland / Malaysia / Canada / Puerto Rico deductions showed as one
+    "Other deductions" column in the run review; the preview now sends each as a named line, with the payslip's labels, and the
+    lines add up to the country's employee total."""
+    from app.modules.payroll import service
+    import dataclasses
+
+    from app.modules.payroll.engine.base import PayrollResult
+
+    def calc(**fields):
+        """A PayrollResult with every field at its default (None where it has none), then `fields`."""
+        result = PayrollResult.__new__(PayrollResult)
+        for f in dataclasses.fields(PayrollResult):
+            if f.default is not dataclasses.MISSING:
+                setattr(result, f.name, f.default)
+            elif f.default_factory is not dataclasses.MISSING:
+                setattr(result, f.name, f.default_factory())
+            else:
+                setattr(result, f.name, None)
+        for k, v in fields.items():
+            setattr(result, k, v)
+        return result
+
+    def named(c, country):
+        return {label: amount for _code, label, amount in service._preview_named_deduction_lines(c, country)}
+
+    ie = named(calc(ie_usc=Decimal("34.17"), ie_employee_prsi=Decimal("283.33"), ie_mff_employee=Decimal("0"), ie_lpt=Decimal("0")), "IE")
+    assert ie == {"USC (Universal Social Charge)": 34.17, "PRSI (Employee)": 283.33}
+
+    ch_result = {"ch_ahv_employee": "300.40", "ch_iv_employee": "79.80", "ch_eo_employee": "28.70", "ch_alv_employee": "94.50",
+                 "ch_bvg_employee": "350.00", "ch_uvg_employee": "120.00", "ch_ktg_employee": "45.00", "ch_qst_total": "525.35",
+                 "ch_fak_employee": "0", "ch_employee_total": "1543.75"}
+    ch = named(calc(ch_result=ch_result), "CH")
+    assert "AHV (Old-age insurance)" in ch and "QST (Withholding tax)" in ch and "FAK (Family compensation, employee)" not in ch
+    assert round(sum(ch.values()), 2) == 1543.75
+
+    it = named(calc(it_employee_contributions=Decimal("459.90"), it_irpef=Decimal("1100.00"), it_irpef_refund=Decimal("100.00"),
+                    it_local_tax_withheld_amount=Decimal("40.10"), it_termination_surtax_withheld=Decimal("0"),
+                    it_wedge_recovery_now=Decimal("0")), "IT")
+    assert it == {"INPS (Employee)": 459.9, "IRPEF (Income tax)": 1000.0, "Regional / Municipal surtax": 40.1}
+
+    mx = named(calc(mx_result={"imss_employee": "254.05", "infonavit_credit": "0"}), "MX")
+    assert mx == {"IMSS (Employee)": 254.05}
+
+    pl = named(calc(pl_result={"pl_zus_employee": {"EMERYTALNE": "780.80", "RENTOWE": "120.00"}, "pl_health": "620.00",
+                               "pl_ppk_employee": {"BASIC": "160.00"}}), "PL")
+    assert pl["ZUS Pension (emerytalne)"] == 780.8 and pl["Health contribution (zdrowotna)"] == 620.0 and pl["PPK (Employee)"] == 160.0
+
+    my = named(calc(my_result={"my_epf": {"employee": "550.00"}, "my_socso": {"employee": "24.75"}, "my_eis": {"employee": "9.90"}}), "MY")
+    assert my == {"EPF (Employee)": 550.0, "SOCSO (Employee)": 24.75, "EIS (Employee)": 9.9}
+
+    assert named(calc(cpp2=Decimal("416.00")), "CA") == {"CPP2 (Second additional CPP)": 416.0}
+    assert named(calc(state_disability_insurance=Decimal("27.00")), "PR") == {"SINOT (Disability insurance)": 27.0}
+    assert named(calc(), "UK") == {}                      # nothing outside the generic fields: no extra lines
+    import inspect
+
+    assert "_preview_named_deduction_lines(calc, emp_country)" in inspect.getsource(service.preview_payroll_run)
+
+
+def test_effective_rate_badge():
+    from app.modules.payroll import service
+
+    assert service._effective_rate_badge(Decimal("13880"), Decimal("68333.33")) == "20%"
+    assert service._effective_rate_badge(Decimal("0"), Decimal("0")) == "—"
+    assert service._effective_rate_badge(None, Decimal("1000")) == "0%"
+
+
 def test_japanese_pdf_amounts_have_no_decimals():
     from app.modules.payroll import service
 

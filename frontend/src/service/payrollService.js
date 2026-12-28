@@ -1924,6 +1924,29 @@ export const generateIndiaForm123 = async (payload) => {
   });
 };
 
+// Caribbean reports 2 P4 (2026-12-28): Jamaica SO1, SO2, NHT, HEART, NIS history and C7.
+const jmMonth = (path) => async (payload) =>
+  await api.post(`/api/payroll/jamaica/reports/${path}`, {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+const jmYear = (path) => async (payload) =>
+  await api.post(`/api/payroll/jamaica/reports/${path}`, { report_template_id: payload.reportTemplateId, year: payload.year });
+export const generateJmS01 = jmMonth("s01");
+export const generateJmNht = jmMonth("nht");
+export const generateJmHeart = jmMonth("heart");
+export const generateJmS02 = jmYear("s02");
+export const generateJmNisHistory = jmYear("nis-history");
+export const generateJmC7 = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/jamaica/reports/c7", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
+// Caribbean reports 2 P5 (2026-12-28): Guyana Form 5 and the NIS F200F2 / F200F6 / F200F3, one month each.
+const gyMonth = (path) => async ({ reportTemplateId, year, month }) =>
+  await api.post(`/api/payroll/guyana/reports/${path}`, { report_template_id: reportTemplateId, year, month });
+export const generateGyForm5 = gyMonth("form5");
+export const generateGyNisSchedule = gyMonth("nis-schedule");
+export const generateGyNisF200f6 = gyMonth("nis-f200f6");
+export const generateGyNisF200f3 = gyMonth("nis-f200f3");
 export const generateGyForm2 = async (payload) => {
   return await api.post("/api/payroll/guyana/reports/form2", {
     report_template_id: payload.reportTemplateId,
@@ -1931,6 +1954,10 @@ export const generateGyForm2 = async (payload) => {
   });
 };
 
+export const generatePr499r1a = async (payload) =>
+  await api.post("/api/payroll/pr/reports/499r1a", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
 export const generatePr499r1b = async (payload) => {
   return await api.post("/api/payroll/pr/reports/499r1b", {
     report_template_id: payload.reportTemplateId,
@@ -2030,6 +2057,10 @@ export const generateBsNibArrears = async (payload) => {
   });
 };
 
+export const generateTtTd4 = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/tt/reports/td4", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
 export const generateBsNibAnnualStatement = async ({ reportTemplateId, employeeId, taxYear }) =>
   await api.post("/api/payroll/bahamas/reports/nib-annual-statement", {
     report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,

@@ -18,6 +18,7 @@ const input = "w-full rounded-lg border border-border-light bg-surface px-3 py-2
 
 const STATUS_BADGE = {
   active: "bg-emerald-100 text-emerald-800",
+  approved: "bg-blue-100 text-blue-800",
   denied: "bg-slate-200 text-slate-700",
   cancelled: "bg-slate-200 text-slate-700",
   revoked: "bg-red-100 text-red-800",
@@ -82,8 +83,8 @@ function ApproveDialog({ grant, choices, defaults, onClose, onDone }) {
       <div className="space-y-4 text-sm">
         <p className="rounded-lg bg-blue-50 p-3 text-blue-900 dark:bg-blue-900/30 dark:text-blue-100">
           Zoiko support gets a temporary, read-only login for {grant.requestedMinutes} minutes, limited to {scopeSummary}
-          {" "}and the fields you tick below. It stops automatically; you can revoke it at any time.
-          {grant.zoikoRequired && " A Zoiko Platform Security officer must also approve before it starts."}
+          {" "}and the fields you tick below. Your approval is the only one needed. Support then has 60 minutes to start
+          the session; it stops automatically, and you can revoke it at any time.
         </p>
         {grant.scopeType === "employees" && (
           <fieldset className="space-y-1">
@@ -266,9 +267,13 @@ export default function OrganizationSupportAccessPage() {
                 </div>
               </div>
             ))}
-            {(data.awaitingZoiko || []).map((g) => (
-              <div key={g.id} className={`${card} text-sm text-foreground`}>
-                #{g.id} approved by you — waiting for Zoiko Platform Security&apos;s independent approval.
+            {(data.approved || []).map((g) => (
+              <div key={g.id} className={`${card} flex flex-wrap items-center justify-between gap-2 text-sm text-foreground`}>
+                <span>
+                  #{g.id} · {g.ticketReference} approved by you — support has not started the session yet
+                  {g.startByAt ? ` (approval lapses in ${formatCountdown(msUntil(g.startByAt, now))})` : ""}.
+                </span>
+                <button type="button" className={subtle} onClick={() => setRevoking(g)}>Revoke approval</button>
               </div>
             ))}
           </section>
@@ -304,7 +309,7 @@ export default function OrganizationSupportAccessPage() {
                   <li key={g.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                     <span className="text-foreground">#{g.id} · {g.ticketReference} · {g.reason}</span>
                     <span className="flex items-center gap-2">
-                      <span className={`rounded-full px-2 py-0.5 text-xs ${STATUS_BADGE[g.status] || ""}`}>{g.status.replace("_", " ")}</span>
+                      <span className={`rounded-full px-2 py-0.5 text-xs ${STATUS_BADGE[g.status] || ""}`}>{g.status.replaceAll("_", " ")}</span>
                       <span className="text-foreground-secondary">{g.outcome}</span>
                     </span>
                   </li>

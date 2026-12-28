@@ -78,18 +78,35 @@ RECORD_TYPES = {
     "BS_NIB_ARREARS_ITEM": ("BS", True, "month the arrears belong to, e.g. 2026-10"),
     "KY_PENSION_REMITTANCE": ("KY", False, "contribution month, e.g. 2026-11"),
     "KY_HEALTH_PREMIUM_PAYMENT": ("KY", False, "premium month, e.g. 2026-11"),
+    # Caribbean reports 2 P1 (2026-12-28): Puerto Rico, Trinidad and Tobago, Jamaica and Guyana payments.
+    "PR_HACIENDA_DEPOSIT": ("PR", False, "month withheld, e.g. 2026-11"),
+    "PR_IRS_DEPOSIT": ("PR", False, "month the deposit is for, e.g. 2026-11"),
+    "TT_BIR_PAYMENT": ("TT", False, "month withheld, e.g. 2026-11"),
+    "TT_NIB_PAYMENT": ("TT", False, "contribution month, e.g. 2026-11"),
+    "JM_SO1_PAYMENT": ("JM", False, "month withheld, e.g. 2026-11"),
+    "GY_GRA_PAYMENT": ("GY", False, "month withheld, e.g. 2026-11"),
+    "GY_NIS_PAYMENT": ("GY", False, "contribution month, e.g. 2026-11"),
 }
 # Records typed per calendar month (period key 2026-11).
 MONTH_RECORD_TYPES = ("DO_DGII_PAYMENT", "DO_TSS_PAYMENT_RECORD", "DO_IR17_ITEM", "BB_PAYE_PAYMENT", "BB_NIS_PAYMENT",
-                      "BS_NIB_PAYMENT", "BS_NIB_ARREARS_ITEM", "KY_PENSION_REMITTANCE", "KY_HEALTH_PREMIUM_PAYMENT")
+                      "BS_NIB_PAYMENT", "BS_NIB_ARREARS_ITEM", "KY_PENSION_REMITTANCE", "KY_HEALTH_PREMIUM_PAYMENT",
+                      "PR_HACIENDA_DEPOSIT", "PR_IRS_DEPOSIT", "TT_BIR_PAYMENT", "TT_NIB_PAYMENT", "JM_SO1_PAYMENT",
+                      "GY_GRA_PAYMENT", "GY_NIS_PAYMENT")
 PAYMENT_RECORD_TYPES = ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT", "CA_RQ_REMITTANCE_PAYMENT", "AU_BAS_PAYMENT",
                         "US_FEDERAL_DEPOSIT", "US_STATE_WH_DEPOSIT", "US_LOCAL_TAX_PAYMENT",
                         "DO_DGII_PAYMENT", "DO_TSS_PAYMENT_RECORD", "BB_PAYE_PAYMENT", "BB_NIS_PAYMENT",
-                        "BS_NIB_PAYMENT", "KY_PENSION_REMITTANCE", "KY_HEALTH_PREMIUM_PAYMENT")
+                        "BS_NIB_PAYMENT", "KY_PENSION_REMITTANCE", "KY_HEALTH_PREMIUM_PAYMENT",
+                        "PR_HACIENDA_DEPOSIT", "PR_IRS_DEPOSIT", "TT_BIR_PAYMENT", "TT_NIB_PAYMENT", "JM_SO1_PAYMENT",
+                        "GY_GRA_PAYMENT", "GY_NIS_PAYMENT")
 # Who each Caribbean payment is made to (the form's label for "Amount paid to ...").
 CARIBBEAN_PAYEES = {"DO_DGII_PAYMENT": "DGII", "DO_TSS_PAYMENT_RECORD": "TSS", "BB_PAYE_PAYMENT": "the BRA",
                     "BB_NIS_PAYMENT": "the NIS", "BS_NIB_PAYMENT": "the NIB",
-                    "KY_PENSION_REMITTANCE": "the pension provider", "KY_HEALTH_PREMIUM_PAYMENT": "the health insurer"}
+                    "KY_PENSION_REMITTANCE": "the pension provider", "KY_HEALTH_PREMIUM_PAYMENT": "the health insurer",
+                    "PR_HACIENDA_DEPOSIT": "Hacienda", "PR_IRS_DEPOSIT": "the IRS", "TT_BIR_PAYMENT": "the BIR",
+                    "TT_NIB_PAYMENT": "the NIBTT", "JM_SO1_PAYMENT": "TAJ", "GY_GRA_PAYMENT": "the GRA",
+                    "GY_NIS_PAYMENT": "the NIS"}
+# Which federal return a Puerto Rico IRS deposit pays.
+PR_IRS_DEPOSIT_FORMS = {"941": "Form 941 (Social Security and Medicare)", "940": "Form 940 (FUTA)"}
 # US reports P1 (2026-12-24): which return a federal deposit pays, and which local tax a local payment covers.
 US_FEDERAL_DEPOSIT_FORMS = {"941": "Form 941 taxes (income tax, Social Security, Medicare)", "940": "Form 940 FUTA tax"}
 US_LOCAL_TAX_TYPES = {"EIT": "Earned income tax", "LST": "Local services tax", "BOTH": "Earned income tax and local services tax"}
@@ -350,6 +367,11 @@ def _clean_data(record_type: str, data: dict) -> dict:
                  "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40)}
         if record_type == "DO_TSS_PAYMENT_RECORD":
             clean["notificationNumber"] = _text(data, "notificationNumber", 40)
+        if record_type == "PR_IRS_DEPOSIT":
+            form = str(data.get("form") or "941").strip()
+            if form not in PR_IRS_DEPOSIT_FORMS:
+                raise BadRequestException("Choose the return this deposit pays: Form 941 or Form 940.")
+            clean["form"] = form
         return clean
     return {"amount": _amount(data, "amount", "Amount remitted", positive=True),
             "paidDate": _iso_date(data.get("paidDate"), "Date paid"),
@@ -401,6 +423,7 @@ def list_records(db: Session, organization_id: int, record_type: str, period_key
             "options": {"roeReasonCodes": ROE_REASON_CODES, "p11dSections": P11D_SECTIONS, "ukTaxMonths": UK_TAX_MONTHS,
                         "t4aBoxes": T4A_BOXES, "caProvinces": CA_PROVINCES, "superFundOutcomes": SUPER_FUND_OUTCOMES,
                         "usFederalDepositForms": US_FEDERAL_DEPOSIT_FORMS, "usLocalTaxTypes": US_LOCAL_TAX_TYPES,
+                        "prIrsDepositForms": PR_IRS_DEPOSIT_FORMS,
                         "usStates": US_STATES},
             "notes": ["Recorded from your own documents - Zoiko does not file these. A wrong entry is "
                       "corrected by reversing it; nothing is deleted. Payroll never depends on these records."]}

@@ -959,3 +959,858 @@ def ky_health_premium_sections(employees: list, payments: list, period_label: st
          "rows": payment_rows(payments), "note": f"Typed in under {KY_RECORDS_FIX} -> Health insurance premium payment."},
     ]
     return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+# ── Puerto Rico (Caribbean reports 2 P2, 2026-12-28) ───────────────────────────────────────────────────────────────
+# Rows passed in per employee: {employeeId, employeeName, ssn, wages, prTax, ssTax, ssTaxEmployer, medicare,
+# medicareEmployer, sinot, contributionPay, futa}. Hacienda withholding comes from the payslip; nothing is recalculated.
+PR_RECORDS_FIX = "Payroll -> Reports -> Puerto Rico -> Statutory records"
+PR_FUTA_NET_RATE = 0.006   # Form 940: 6.0% less the 5.4% credit for Puerto Rico unemployment paid on time.
+PR_FUTA_GROSS_RATE = 0.06
+
+
+def pr_missing_ein(ein) -> list:
+    if ein:
+        return []
+    return [warning("WARNING", "EIN_MISSING",
+                    f"Your employer identification number isn't set. Hacienda and the IRS need it on every return. "
+                    f"Add it under {EMPLOYER_FIX} -> Hacienda Employer Identification Number.")]
+
+
+def _pr_ssn_warning(rows: list) -> list:
+    no_ssn = [r for r in rows if not r.get("ssn")]
+    if not no_ssn:
+        return []
+    return [warning("WARNING", "SSN_MISSING",
+                    f"No Social Security number is recorded for {names(no_ssn)}. Hacienda and the SSA match wages by "
+                    f"SSN. Add it under {EMPLOYEE_FIX}.")]
+
+
+def pr_499r1a_sections(rows: list, payments: list, period_label: str) -> dict:
+    """499R-1A (specimen: monthly deposit): per employee the wages and Puerto Rico income tax withheld in the month,
+    with the deposit to Hacienda recorded for it."""
+    out_rows = [{"employeeId": r["employeeId"], "employee": r["employeeName"], "ssn": mask_id(r.get("ssn")),
+                 "wages": money(r["wages"]), "prTax": money(r["prTax"])} for r in rows]
+    totals = {"wages": money(sum(r["wages"] for r in out_rows)), "prTax": money(sum(r["prTax"] for r in out_rows))}
+    if out_rows:
+        out_rows.append({"employee": "Total", "ssn": "", **totals, "total": True})
+    warnings = _pr_ssn_warning(rows)
+    if not rows:
+        warnings.append(warning("INFO", "NO_PR_PAY", f"No finalized Puerto Rico pay in {period_label}: nothing to deposit."))
+    paid, balance, result, pay_warnings = payment_check("499R-1A", totals["prTax"], payments, "Hacienda",
+                                                        PR_RECORDS_FIX, period_label)
+    warnings += pay_warnings
+    summary = [
+        {"key": "employees", "label": "Employees paid", "value": len(rows)},
+        {"key": "wages", "label": "Wages paid", "value": totals["wages"], "type": "currency"},
+        {"key": "prTax", "label": "Puerto Rico income tax withheld", "value": totals["prTax"], "type": "currency"},
+        {"key": "paid", "label": "Deposited with Hacienda (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance (withheld - deposited)", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "summary", "title": "Monthly deposit of income tax withheld", "kind": "rows", "rows": summary,
+         "note": "From finalized Puerto Rico payslips paid in the month."},
+        {"key": "employees", "title": "Tax withheld by employee", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["ssn", "SSN", "text"], ["wages", "Wages", "currency"],
+                     ["prTax", "Income tax withheld", "currency"]], "rows": out_rows},
+        {"key": "payments", "title": "Hacienda deposits recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {PR_RECORDS_FIX} -> Hacienda deposit (499R-1A)."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+def pr_499r1b_sections(months: list, quarter_label: str) -> dict:
+    """499R-1B (specimen: quarterly return): the quarter month by month - wages, tax withheld, deposits recorded and
+    the 499R-1A generated for the month.
+
+    months: [{label, wages, prTax, deposited (None = nothing recorded), r1a (tax on the generated 499R-1A or None)}]."""
+    warnings, rows = [], []
+    for m in months:
+        deposited = m["deposited"]
+        if m["r1a"] is None:
+            r1a = "Not generated"
+        elif abs(money(m["r1a"]) - money(m["prTax"])) < 0.01:
+            r1a = "Matches"
+        else:
+            r1a = "Differs - generate 499R-1A again"
+            warnings.append(warning("WARNING", "R1A_DIFFERS",
+                                    f"The 499R-1A for {m['label']} shows {money(m['r1a']):,.2f} withheld, but finalized "
+                                    f"payroll now shows {money(m['prTax']):,.2f}. Generate the 499R-1A again."))
+        balance = money(m["prTax"] - (deposited or 0)) if deposited is not None else NOT_RECORDED
+        rows.append({"month": m["label"], "wages": money(m["wages"]), "prTax": money(m["prTax"]),
+                     "deposited": money(deposited) if deposited is not None else NOT_RECORDED, "balance": balance,
+                     "r1a": r1a})
+    totals = {"wages": money(sum(m["wages"] for m in months)), "prTax": money(sum(m["prTax"] for m in months)),
+              "deposited": money(sum(m["deposited"] or 0 for m in months))}
+    rows.append({"month": "Quarter total", **totals, "balance": money(totals["prTax"] - totals["deposited"]),
+                 "r1a": "", "total": True})
+    undeposited = [m["label"] for m in months if m["prTax"] and m["deposited"] is None]
+    if undeposited:
+        warnings.append(warning("WARNING", "DEPOSIT_NOT_RECORDED",
+                                f"No Hacienda deposit is recorded for {', '.join(undeposited)}. Record it under "
+                                f"{PR_RECORDS_FIX} -> Hacienda deposit once it is paid."))
+    elif abs(totals["prTax"] - totals["deposited"]) >= 0.01:
+        warnings.append(warning("WARNING", "DEPOSITS_DIFFER",
+                                f"Tax withheld in {quarter_label} is {totals['prTax']:,.2f}; deposits recorded total "
+                                f"{totals['deposited']:,.2f}."))
+    sections = [{
+        "key": "months", "title": f"499R-1B quarterly return - {quarter_label}", "kind": "table",
+        "columns": [["month", "Month", "text"], ["wages", "Wages", "currency"], ["prTax", "Tax withheld", "currency"],
+                    ["deposited", "Deposited with Hacienda", "currency"], ["balance", "Balance", "currency"],
+                    ["r1a", "499R-1A", "text"]],
+        "rows": rows, "note": "Wages and tax from finalized Puerto Rico payslips by pay date; deposits from Statutory records.",
+    }]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+def pr_941_sections(lines: dict, months: list, deposits: float, deposits_recorded: bool, quarter_label: str) -> dict:
+    """Form 941 (specimen: Social Security, Medicare and Additional Medicare; no federal income tax for Puerto Rico
+    wages). lines: employees, wages, ssWages, ssTax (both shares), medicareWages, medicareTax (both shares).
+    months: [{label, liability}] for line 16."""
+    total = money(lines["ssTax"] + lines["medicareTax"])
+    balance = money(total - deposits)
+    warnings = []
+    if not deposits_recorded and total:
+        warnings.append(warning("WARNING", "DEPOSIT_NOT_RECORDED",
+                                f"No IRS deposit for Form 941 is recorded in {quarter_label}. Record it under "
+                                f"{PR_RECORDS_FIX} -> IRS deposit (Form 941 / 940)."))
+    elif abs(balance) >= 0.01 and total:
+        warnings.append(warning("WARNING", "DEPOSITS_DIFFER",
+                                f"Form 941 taxes for {quarter_label} are {total:,.2f}; IRS deposits recorded total "
+                                f"{deposits:,.2f} ({'balance due' if balance > 0 else 'overpaid'} {abs(balance):,.2f})."))
+    rows = [
+        {"key": "line1", "label": "1  Employees paid", "value": lines["employees"]},
+        {"key": "line2", "label": "2  Wages, tips and other compensation", "value": money(lines["wages"]), "type": "currency"},
+        {"key": "line3", "label": "3  Federal income tax withheld", "value": 0.0, "type": "currency"},
+        {"key": "line5a", "label": "5a Taxable Social Security wages", "value": money(lines["ssWages"]), "type": "currency"},
+        {"key": "line5aTax", "label": "5a Social Security tax (12.4%)", "value": money(lines["ssTax"]), "type": "currency"},
+        {"key": "line5c", "label": "5c Taxable Medicare wages", "value": money(lines["medicareWages"]), "type": "currency"},
+        {"key": "line5cTax", "label": "5c-5d Medicare tax (2.9%, with any Additional Medicare)",
+         "value": money(lines["medicareTax"]), "type": "currency"},
+        {"key": "line6", "label": "6  Total taxes", "value": total, "type": "currency"},
+        {"key": "line13", "label": "13 Total deposits for the quarter (recorded)",
+         "value": money(deposits) if deposits_recorded else NOT_RECORDED, "type": "currency"},
+        {"key": "line14", "label": "14 Balance due" if balance >= 0 else "15 Overpayment",
+         "value": abs(balance), "type": "currency"},
+    ]
+    liability = [{"month": m["label"], "liability": money(m["liability"])} for m in months]
+    liability.append({"month": "Total (line 16)", "liability": money(sum(m["liability"] for m in months)), "total": True})
+    sections = [
+        {"key": "lines", "title": f"Form 941 - {quarter_label}", "kind": "rows", "rows": rows,
+         "note": "Puerto Rico wages carry no federal income tax withholding (line 3 is nil); Hacienda withholding is "
+                 "reported on the 499R-1B."},
+        {"key": "liability", "title": "16 Monthly tax liability", "kind": "table",
+         "columns": [["month", "Month", "text"], ["liability", "Tax liability", "currency"]], "rows": liability},
+    ]
+    return {"formSections": sections, "warnings": warnings, "total": total}
+
+
+def pr_940_sections(rows: list, wage_base: float, charged_futa: float, quarters: list, deposits: float,
+                    deposits_recorded: bool, year: int) -> dict:
+    """Form 940 (specimen: FUTA 0.6% of the first $7,000 a year per employee, after the 5.4% credit).
+    rows: per employee {employeeName, payments}. quarters: [{label, taxable}] FUTA wages paid in each quarter."""
+    out_rows = []
+    for r in rows:
+        payments = money(r["payments"])
+        taxable = money(min(payments, wage_base))
+        out_rows.append({"employee": r["employeeName"], "payments": payments, "excess": money(payments - taxable),
+                         "taxable": taxable})
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in ("payments", "excess", "taxable")}
+    if out_rows:
+        out_rows.append({"employee": "Total", **totals, "total": True})
+    tax = money(totals["taxable"] * PR_FUTA_NET_RATE)
+    balance = money(tax - deposits)
+    warnings = []
+    if abs(money(charged_futa) - tax) >= 0.01 and charged_futa:
+        warnings.append(warning("INFO", "FUTA_CHARGED_GROSS",
+                                f"Payroll charged {money(charged_futa):,.2f} FUTA as an employer cost (the gross rate). "
+                                f"Form 940 takes the 5.4% credit for Puerto Rico unemployment paid on time, so FUTA due "
+                                f"is {tax:,.2f}. Pay will not change."))
+    if tax > 500 and not deposits_recorded:
+        warnings.append(warning("WARNING", "DEPOSIT_NOT_RECORDED",
+                                f"FUTA for {year} is over $500 but no IRS deposit for Form 940 is recorded. Record it "
+                                f"under {PR_RECORDS_FIX} -> IRS deposit (Form 941 / 940)."))
+    lines = [
+        {"key": "line3", "label": "3  Total payments to employees", "value": totals["payments"], "type": "currency"},
+        {"key": "line5", "label": f"5  Payments over ${wage_base:,.0f} per employee", "value": totals["excess"],
+         "type": "currency"},
+        {"key": "line7", "label": "7  Taxable FUTA wages", "value": totals["taxable"], "type": "currency"},
+        {"key": "line8", "label": "8  FUTA tax before adjustments (0.6%)", "value": tax, "type": "currency"},
+        {"key": "line13", "label": "13 FUTA tax deposited for the year (recorded)",
+         "value": money(deposits) if deposits_recorded else NOT_RECORDED, "type": "currency"},
+        {"key": "line14", "label": "14 Balance due" if balance >= 0 else "15 Overpayment", "value": abs(balance),
+         "type": "currency"},
+    ]
+    liability = [{"quarter": q["label"], "liability": money(q["taxable"] * PR_FUTA_NET_RATE)} for q in quarters]
+    liability.append({"quarter": "Total (line 17)", "liability": money(sum(q["liability"] for q in liability)),
+                      "total": True})
+    sections = [
+        {"key": "lines", "title": f"Form 940 - {year}", "kind": "rows", "rows": lines},
+        {"key": "employees", "title": "FUTA wages by employee", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["payments", "Payments", "currency"],
+                     ["excess", f"Over ${wage_base:,.0f}", "currency"], ["taxable", "Taxable FUTA wages", "currency"]],
+         "rows": out_rows},
+        {"key": "liability", "title": "16 FUTA liability by quarter", "kind": "table",
+         "columns": [["quarter", "Quarter", "text"], ["liability", "FUTA liability", "currency"]], "rows": liability},
+    ]
+    return {"formSections": sections, "warnings": warnings, "tax": tax}
+
+
+def pr_w2pr_sections(employee_name: str, ssn, boxes: dict, year: int) -> dict:
+    """499R-2 / W-2PR (specimen: per employee, wages, Hacienda tax, Social Security and Medicare, SINOT)."""
+    rows = [
+        {"key": "employee", "label": "Employee", "value": employee_name},
+        {"key": "ssn", "label": "Social Security number", "value": mask_id(ssn)},
+        {"key": "wages", "label": "Wages paid", "value": money(boxes["box_wages"]), "type": "currency"},
+        {"key": "prTax", "label": "Puerto Rico income tax withheld", "value": money(boxes["box_pr_tax_withheld"]),
+         "type": "currency"},
+        {"key": "ssWages", "label": "Social Security wages", "value": money(boxes["box_ss_wages"]), "type": "currency"},
+        {"key": "ssTax", "label": "Social Security tax withheld", "value": money(boxes["box_ss_tax"]), "type": "currency"},
+        {"key": "medicareWages", "label": "Medicare wages", "value": money(boxes["box_medicare_wages"]),
+         "type": "currency"},
+        {"key": "medicareTax", "label": "Medicare tax withheld", "value": money(boxes["box_medicare_tax"]),
+         "type": "currency"},
+        {"key": "sinot", "label": "SINOT (disability insurance) withheld", "value": money(boxes["box_sinot"]),
+         "type": "currency"},
+    ]
+    warnings = [] if ssn else [warning("WARNING", "SSN_MISSING",
+                                       f"No Social Security number is recorded for {employee_name}. Hacienda and the "
+                                       f"SSA match the W-2PR by SSN. Add it under {EMPLOYEE_FIX}.")]
+    if not boxes["box_wages"]:
+        warnings.append(warning("INFO", "NO_PR_PAY", f"No finalized Puerto Rico pay for {employee_name} in {year}."))
+    sections = [{"key": "boxes", "title": f"499R-2 / W-2PR - {year}", "kind": "rows", "rows": rows,
+                 "note": "Year totals from finalized Puerto Rico payslips paid in the calendar year."}]
+    return {"formSections": sections, "warnings": warnings}
+
+
+def pr_499r3_sections(quarters: list, w2pr_total, deposits: float, deposits_recorded: bool, year: int) -> dict:
+    """499R-3 (specimen: annual reconciliation): Q1-Q4 tax withheld against the 499R-1B returns, the W-2PR total and
+    the deposits recorded. quarters: the existing generator's rows {quarter, wages, prTaxWithheld, r1bTaxWithheld, status}."""
+    status_text = {"MATCHED": "Matches", "MISMATCH": "Differs - generate 499R-1B again",
+                   "R1B_MISSING": "499R-1B not generated", "NO_PAYROLL": "No payroll"}
+    rows = [{"quarter": f"Q{q['quarter']}", "wages": money(q["wages"]), "prTax": money(q["prTaxWithheld"]),
+             "r1b": money(q["r1bTaxWithheld"]) if q["r1bTaxWithheld"] is not None else NOT_RECORDED,
+             "result": status_text.get(q["status"], q["status"])} for q in quarters]
+    withheld = money(sum(q["prTaxWithheld"] for q in quarters))
+    rows.append({"quarter": "Year", "wages": money(sum(q["wages"] for q in quarters)), "prTax": withheld, "r1b": "",
+                 "result": "", "total": True})
+    warnings = []
+    missing = [f"Q{q['quarter']}" for q in quarters if q["status"] == "R1B_MISSING"]
+    if missing:
+        warnings.append(warning("WARNING", "R1B_NOT_GENERATED",
+                                f"No 499R-1B is generated for {', '.join(missing)} {year}. Generate it under "
+                                "Payroll -> Reports -> Puerto Rico -> 499R-1B."))
+    differs = [f"Q{q['quarter']}" for q in quarters if q["status"] == "MISMATCH"]
+    if differs:
+        warnings.append(warning("WARNING", "R1B_DIFFERS",
+                                f"The 499R-1B for {', '.join(differs)} no longer matches finalized payroll. Generate it again."))
+    if w2pr_total is not None and abs(money(w2pr_total) - withheld) >= 0.01:
+        warnings.append(warning("WARNING", "W2PR_DIFFERS",
+                                f"W-2PR statements show {money(w2pr_total):,.2f} withheld; the quarters show "
+                                f"{withheld:,.2f}. Generate the W-2PR statements again."))
+    if not deposits_recorded and withheld:
+        warnings.append(warning("WARNING", "DEPOSIT_NOT_RECORDED",
+                                f"No Hacienda deposit is recorded for {year}. Record them under {PR_RECORDS_FIX} -> "
+                                "Hacienda deposit."))
+    elif abs(withheld - deposits) >= 0.01 and withheld:
+        warnings.append(warning("WARNING", "DEPOSITS_DIFFER",
+                                f"Tax withheld in {year} is {withheld:,.2f}; Hacienda deposits recorded total "
+                                f"{deposits:,.2f}."))
+    summary = [
+        {"key": "withheld", "label": "Tax withheld (Q1-Q4)", "value": withheld, "type": "currency"},
+        {"key": "w2pr", "label": "Tax on W-2PR statements", "value": money(w2pr_total) if w2pr_total is not None
+         else NOT_RECORDED, "type": "currency"},
+        {"key": "deposited", "label": "Deposited with Hacienda (recorded)",
+         "value": money(deposits) if deposits_recorded else NOT_RECORDED, "type": "currency"},
+        {"key": "balance", "label": "Balance (withheld - deposited)", "value": money(withheld - deposits),
+         "type": "currency"},
+    ]
+    sections = [
+        {"key": "quarters", "title": f"499R-3 annual reconciliation - {year}", "kind": "table",
+         "columns": [["quarter", "Quarter", "text"], ["wages", "Wages", "currency"], ["prTax", "Tax withheld", "currency"],
+                     ["r1b", "499R-1B", "currency"], ["result", "Result", "text"]], "rows": rows},
+        {"key": "summary", "title": "Withheld, reported and deposited", "kind": "rows", "rows": summary},
+    ]
+    return {"formSections": sections, "warnings": warnings}
+
+
+# ── Trinidad and Tobago (Caribbean reports 2 P3, 2026-12-28) ───────────────────────────────────────────────────────
+# Rows passed in per employee: {employeeId, employeeName, birFileNumber, nibttNumber, salaryWages, contributionPay,
+# payeTaxDeducted, healthSurcharge, nisEmployee, nisEmployer} (service._tt_employee_rows).
+TT_RECORDS_FIX = "Payroll -> Reports -> Trinidad and Tobago -> Statutory records"
+TT_NIS_RELIEF = 0.70   # 70% of the employee's NIS comes off chargeable income (specimen); payroll does not apply it.
+
+
+def tt_missing_employer_ids(bir, nibtt=None, need_nibtt=False) -> list:
+    out = []
+    if not bir:
+        out.append(warning("WARNING", "BIR_NUMBER_MISSING",
+                           f"Your BIR file number isn't set. The BIR needs it on every return. Add it under "
+                           f"{EMPLOYER_FIX} -> BIR File Number."))
+    if need_nibtt and not nibtt:
+        out.append(warning("WARNING", "NIBTT_EMPLOYER_MISSING",
+                           f"Your NIBTT employer number isn't set. Add it under {EMPLOYER_FIX} -> NIBTT Employer Number."))
+    return out
+
+
+def tt_relief(nis_employee) -> float:
+    return money(float(nis_employee or 0) * TT_NIS_RELIEF)
+
+
+def tt_relief_warning(rows: list) -> list:
+    if not any(r.get("nisEmployee") for r in rows):
+        return []
+    return [warning("INFO", "NIS_RELIEF_NOT_APPLIED",
+                    "PAYE is worked out by payroll without the 70% NIS relief: 70% of the employee's NIS comes off "
+                    "chargeable income. The relief column shows the amount; the employee can claim it from the BIR on "
+                    "assessment. Pay is not changed.")]
+
+
+def _tt_rows(rows: list, id_key: str, id_label: str) -> tuple:
+    out = []
+    for r in rows:
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "id": mask_id(r.get(id_key)),
+                    "emoluments": money(r["salaryWages"]), "paye": money(r["payeTaxDeducted"]),
+                    "hs": money(r["healthSurcharge"]), "nis": money(r["nisEmployee"]),
+                    "relief": tt_relief(r["nisEmployee"])})
+    totals = {k: money(sum(r[k] for r in out)) for k in ("emoluments", "paye", "hs", "nis", "relief")}
+    if out:
+        out.append({"employee": "Total", "id": "", **totals, "total": True})
+    columns = [["employee", "Employee", "text"], ["id", id_label, "text"], ["emoluments", "Emoluments", "currency"],
+               ["paye", "PAYE", "currency"], ["hs", "Health Surcharge", "currency"], ["nis", "NIS (employee)", "currency"],
+               ["relief", "70% NIS relief (not applied)", "currency"]]
+    return out, totals, columns
+
+
+def _tt_missing(rows: list, key: str, code: str, label: str, why: str) -> list:
+    missing = [r for r in rows if not r.get(key)]
+    if not missing:
+        return []
+    return [warning("WARNING", code, f"No {label} is recorded for {names(missing)}. {why} Add it under {EMPLOYEE_FIX}.")]
+
+
+def tt_monthly_return_sections(rows: list, payments: list, period_label: str) -> dict:
+    """Monthly PAYE and Health Surcharge return (specimen): per employee emoluments, PAYE, Health Surcharge and NIS,
+    with the payment to the BIR recorded for the month."""
+    out, totals, columns = _tt_rows(rows, "birFileNumber", "BIR file no.")
+    due = money(totals["paye"] + totals["hs"])
+    warnings = _tt_missing(rows, "birFileNumber", "BIR_FILE_MISSING", "BIR file number",
+                           "The BIR matches PAYE to the employee by it.") + tt_relief_warning(rows)
+    if not rows:
+        warnings.append(warning("INFO", "NO_TT_PAY", f"No finalized Trinidad and Tobago pay in {period_label}: the return is nil."))
+    paid, balance, result, pay_warnings = payment_check("Monthly return", due, payments, "the BIR", TT_RECORDS_FIX,
+                                                        period_label)
+    warnings += pay_warnings
+    summary = [
+        {"key": "employees", "label": "Employees paid", "value": len(rows)},
+        {"key": "paye", "label": "PAYE deducted", "value": totals["paye"], "type": "currency"},
+        {"key": "hs", "label": "Health Surcharge deducted", "value": totals["hs"], "type": "currency"},
+        {"key": "due", "label": "Due to the BIR (PAYE + Health Surcharge)", "value": due, "type": "currency"},
+        {"key": "paid", "label": "Paid to the BIR (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "Monthly PAYE and Health Surcharge return", "kind": "table", "columns": columns,
+         "rows": out, "note": "From finalized Trinidad and Tobago payslips paid in the month."},
+        {"key": "summary", "title": "Paid to the BIR", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "BIR payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {TT_RECORDS_FIX} -> BIR payment."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+def tt_td4_summary_sections(rows: list, remitted: float, remitted_recorded: bool, year: int, closed: bool) -> dict:
+    """TD4 Summary / PAYE annual return (specimen): each employee's TD4 figures for the year, the totals, and what was
+    remitted to the BIR (the year's BIR payments recorded)."""
+    out, totals, columns = _tt_rows(rows, "birFileNumber", "BIR file no.")
+    withheld = money(totals["paye"] + totals["hs"])
+    warnings = _tt_missing(rows, "birFileNumber", "BIR_FILE_MISSING", "BIR file number",
+                           "Every TD4 needs it.") + tt_relief_warning(rows)
+    if not closed:
+        warnings.append(warning("INFO", "YEAR_NOT_CLOSED",
+                                f"{year} isn't finished yet: the summary shows the year so far. Generate it again after "
+                                "December's payroll is finalized."))
+    if not remitted_recorded and withheld:
+        warnings.append(warning("WARNING", "PAYMENT_NOT_RECORDED",
+                                f"No BIR payment is recorded for {year}. Record each month's payment under "
+                                f"{TT_RECORDS_FIX} -> BIR payment."))
+    elif abs(withheld - remitted) >= 0.01 and withheld:
+        warnings.append(warning("WARNING", "REMITTED_DIFFERS",
+                                f"PAYE and Health Surcharge withheld in {year} total {withheld:,.2f}; BIR payments "
+                                f"recorded total {money(remitted):,.2f}."))
+    summary = [
+        {"key": "employees", "label": "TD4 certificates (employees)", "value": len(rows)},
+        {"key": "emoluments", "label": "Total emoluments", "value": totals["emoluments"], "type": "currency"},
+        {"key": "withheld", "label": "PAYE and Health Surcharge withheld", "value": withheld, "type": "currency"},
+        {"key": "remitted", "label": "Remitted to the BIR (recorded)",
+         "value": money(remitted) if remitted_recorded else NOT_RECORDED, "type": "currency"},
+        {"key": "difference", "label": "Difference (withheld - remitted)", "value": money(withheld - remitted),
+         "type": "currency"},
+    ]
+    sections = [
+        {"key": "employees", "title": f"TD4 Summary - {year}", "kind": "table", "columns": columns, "rows": out,
+         "note": "Each row is the employee's TD4 figures from finalized Trinidad and Tobago payslips paid in the year."},
+        {"key": "summary", "title": "Withheld and remitted", "kind": "rows", "rows": summary},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+def tt_td4_sections(employee: dict, totals: dict, year: int) -> dict:
+    """TD4 certificate (specimen): one employee's emoluments, PAYE, Health Surcharge and NIS for the year."""
+    rows = [
+        {"key": "employee", "label": "Employee", "value": employee["name"]},
+        {"key": "bir", "label": "BIR file number", "value": mask_id(employee.get("bir"))},
+        {"key": "nis", "label": "NIS number", "value": mask_id(employee.get("nis"))},
+        {"key": "emoluments", "label": "Emoluments", "value": money(totals["emoluments"]), "type": "currency"},
+        {"key": "paye", "label": "PAYE deducted", "value": money(totals["paye"]), "type": "currency"},
+        {"key": "hs", "label": "Health Surcharge deducted", "value": money(totals["hs"]), "type": "currency"},
+        {"key": "nisEmployee", "label": "NIS deducted (employee)", "value": money(totals["nis"]), "type": "currency"},
+        {"key": "relief", "label": "70% NIS relief (not applied by payroll)", "value": tt_relief(totals["nis"]),
+         "type": "currency"},
+    ]
+    warnings = []
+    if not employee.get("bir"):
+        warnings.append(warning("WARNING", "BIR_FILE_MISSING",
+                                f"No BIR file number is recorded for {employee['name']}. Add it under {EMPLOYEE_FIX}."))
+    if not totals["emoluments"]:
+        warnings.append(warning("INFO", "NO_TT_PAY", f"No finalized Trinidad and Tobago pay for {employee['name']} in {year}."))
+    warnings += tt_relief_warning([{"nisEmployee": totals["nis"]}])
+    sections = [{"key": "td4", "title": f"TD4 certificate - {year}", "kind": "rows", "rows": rows,
+                 "note": "Year totals from finalized Trinidad and Tobago payslips paid in the calendar year."}]
+    return {"formSections": sections, "warnings": warnings}
+
+
+def tt_nib_schedule_sections(rows: list, weeks: dict, payments: list, period_label: str) -> dict:
+    """NIB contribution schedule (specimen): per employee the NIS number, insurable earnings, weeks contributed and the
+    employee and employer NIS, with the payment to the NIBTT recorded. weeks: employeeId -> weeks paid in the month."""
+    out = []
+    for r in rows:
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "nis": mask_id(r.get("nibttNumber")),
+                    "earnings": money(r["contributionPay"]), "weeks": weeks.get(r["employeeId"], 0),
+                    "employeeShare": money(r["nisEmployee"]), "employerShare": money(r["nisEmployer"]),
+                    "totalNis": money(r["nisEmployee"] + r["nisEmployer"])})
+    totals = {k: money(sum(r[k] for r in out)) for k in ("earnings", "employeeShare", "employerShare", "totalNis")}
+    if out:
+        out.append({"employee": "Total", "nis": "", "weeks": "", **totals, "total": True})
+    warnings = _tt_missing(rows, "nibttNumber", "NIS_NUMBER_MISSING", "NIS number",
+                           "The NIBTT credits contributions by it.")
+    paid, balance, result, pay_warnings = payment_check("NIB schedule", totals["totalNis"], payments, "the NIBTT",
+                                                        TT_RECORDS_FIX, period_label)
+    warnings += pay_warnings
+    summary = [
+        {"key": "due", "label": "NIS due (employee + employer)", "value": totals["totalNis"], "type": "currency"},
+        {"key": "paid", "label": "Paid to the NIBTT (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "NIB contribution schedule", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["nis", "NIS no.", "text"], ["earnings", "Insurable earnings", "currency"],
+                     ["weeks", "Weeks", "number"], ["employeeShare", "Employee NIS", "currency"],
+                     ["employerShare", "Employer NIS", "currency"], ["totalNis", "Total NIS", "currency"]],
+         "rows": out, "note": "NIS as payroll worked it out from the NIBTT earnings classes; weeks are the Mondays in "
+                              "the month for weekly-paid staff, as NIBTT counts them."},
+        {"key": "summary", "title": "Paid to the NIBTT", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "NIBTT payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {TT_RECORDS_FIX} -> NIBTT payment."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+# ── Jamaica (Caribbean reports 2 P4, 2026-12-28) ───────────────────────────────────────────────────────────────────
+# Rows passed in per employee (service._jm_employee_rows plus nis / nht numbers): {employeeId, employeeName, trn,
+# nisNumber, nhtNumber, salaryWages, contributionPay, payeTaxDeducted, nisEmployee, nisEmployer, nhtEmployee,
+# nhtEmployer, educationTaxEmployee, educationTaxEmployer}.
+JM_RECORDS_FIX = "Payroll -> Reports -> Jamaica -> Statutory records"
+JM_NIS_ANNUAL_CEILING = 5_000_000.0   # specimen: NIS on the first J$5,000,000 a year; payroll does not cap it.
+JM_NIS_RATE = 0.03
+
+
+def jm_missing_trn(trn) -> list:
+    if trn:
+        return []
+    return [warning("WARNING", "TRN_MISSING",
+                    f"Your TRN isn't set. TAJ needs it on every return. Add it under {EMPLOYER_FIX} -> TRN.")]
+
+
+def _jm_trn_missing(rows: list) -> list:
+    missing = [r for r in rows if not r.get("trn")]
+    if not missing:
+        return []
+    return [warning("WARNING", "EMPLOYEE_TRN_MISSING",
+                    f"No TRN is recorded for {names(missing)}. TAJ matches every line by TRN. Add it under {EMPLOYEE_FIX}.")]
+
+
+def jm_so1_sections(rows: list, heart: float, payments: list, period_label: str) -> dict:
+    """SO1 monthly return (specimen: PAYE, NIS, NHT, Education Tax and HEART each separate)."""
+    out = []
+    for r in rows:
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "trn": mask_id(r.get("trn")),
+                    "gross": money(r["salaryWages"]), "paye": money(r["payeTaxDeducted"]),
+                    "nis": money(r["nisEmployee"]), "nht": money(r["nhtEmployee"]),
+                    "edTax": money(r["educationTaxEmployee"]), "nisEr": money(r["nisEmployer"]),
+                    "nhtEr": money(r["nhtEmployer"]), "edTaxEr": money(r["educationTaxEmployer"])})
+    keys = ("gross", "paye", "nis", "nht", "edTax", "nisEr", "nhtEr", "edTaxEr")
+    totals = {k: money(sum(r[k] for r in out)) for k in keys}
+    if out:
+        out.append({"employee": "Total", "trn": "", **totals, "total": True})
+    heart = money(heart)
+    due = money(sum(totals[k] for k in keys if k != "gross") + heart)
+    warnings = _jm_trn_missing(rows)
+    if not rows:
+        warnings.append(warning("INFO", "NO_JM_PAY", f"No finalized Jamaica pay in {period_label}: the SO1 is nil."))
+    paid, balance, result, pay_warnings = payment_check("SO1", due, payments, "TAJ", JM_RECORDS_FIX, period_label)
+    warnings += pay_warnings
+    by_tax = [
+        {"tax": "PAYE (income tax)", "employee": totals["paye"], "employer": 0.0, "amount": totals["paye"]},
+        {"tax": "NIS", "employee": totals["nis"], "employer": totals["nisEr"], "amount": money(totals["nis"] + totals["nisEr"])},
+        {"tax": "NHT", "employee": totals["nht"], "employer": totals["nhtEr"], "amount": money(totals["nht"] + totals["nhtEr"])},
+        {"tax": "Education Tax", "employee": totals["edTax"], "employer": totals["edTaxEr"],
+         "amount": money(totals["edTax"] + totals["edTaxEr"])},
+        {"tax": "HEART/NSTA Trust (employer)", "employee": 0.0, "employer": heart, "amount": heart},
+        {"tax": "Total due to TAJ", "employee": money(totals["paye"] + totals["nis"] + totals["nht"] + totals["edTax"]),
+         "employer": money(totals["nisEr"] + totals["nhtEr"] + totals["edTaxEr"] + heart), "amount": due, "total": True},
+    ]
+    summary = [
+        {"key": "due", "label": "Total due to TAJ", "value": due, "type": "currency"},
+        {"key": "paid", "label": "Paid to TAJ (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "SO1 employee detail", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["trn", "TRN", "text"], ["gross", "Gross pay", "currency"],
+                     ["paye", "PAYE", "currency"], ["nis", "NIS", "currency"], ["nht", "NHT", "currency"],
+                     ["edTax", "Education Tax", "currency"], ["nisEr", "NIS (employer)", "currency"],
+                     ["nhtEr", "NHT (employer)", "currency"], ["edTaxEr", "Ed. Tax (employer)", "currency"]],
+         "rows": out, "note": "From finalized Jamaica payslips paid in the month."},
+        {"key": "byTax", "title": "SO1 totals by tax", "kind": "table",
+         "columns": [["tax", "Tax / contribution", "text"], ["employee", "Employee", "currency"],
+                     ["employer", "Employer", "currency"], ["amount", "Total", "currency"]], "rows": by_tax,
+         "note": "HEART is the employer's whole-payroll liability; it is not split by employee."},
+        {"key": "summary", "title": "Paid to TAJ", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "SO1 payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {JM_RECORDS_FIX} -> SO1 payment to TAJ."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": {**totals, "heart": heart, "due": due},
+            "paid": paid}
+
+
+def jm_so2_sections(rows: list, heart: float, so1_months: list, year: int, closed: bool) -> dict:
+    """SO2 annual return (specimen): year totals per employee, checked against the twelve SO1 returns generated.
+    so1_months: [{label, due (finalized payroll), so1 (total on the generated SO1, None when not generated)}]."""
+    built = jm_so1_sections(rows, heart, [], f"{year}")
+    employees = dict(built["formSections"][0], title=f"SO2 annual employee detail - {year}",
+                     note="Year totals from finalized Jamaica payslips paid in the calendar year.")
+    by_tax = dict(built["formSections"][1], title="SO2 totals by tax")
+    warnings = _jm_trn_missing(rows)
+    checks, missing, differs = [], [], []
+    for m in so1_months:
+        if m["so1"] is None:
+            result = "No payroll" if not m["due"] else "SO1 not generated"
+            if m["due"]:
+                missing.append(m["label"])
+        elif abs(money(m["so1"]) - money(m["due"])) < 0.01:
+            result = "Matches"
+        else:
+            result = "Differs - generate the SO1 again"
+            differs.append(m["label"])
+        checks.append({"month": m["label"], "payroll": money(m["due"]),
+                       "so1": money(m["so1"]) if m["so1"] is not None else NOT_RECORDED, "result": result})
+    if missing:
+        warnings.append(warning("WARNING", "SO1_NOT_GENERATED",
+                                f"No SO1 is generated for {', '.join(missing)}. The SO2 must equal the twelve SO1s; "
+                                "generate them under Payroll -> Reports -> Jamaica -> SO1."))
+    if differs:
+        warnings.append(warning("WARNING", "SO1_DIFFERS",
+                                f"The SO1 for {', '.join(differs)} no longer matches finalized payroll. Generate it again."))
+    if not closed:
+        warnings.append(warning("INFO", "YEAR_NOT_CLOSED",
+                                f"{year} isn't finished yet: the SO2 shows the year so far."))
+    sections = [employees, by_tax, {
+        "key": "so1Check", "title": "SO2 equals the twelve SO1 returns", "kind": "table",
+        "columns": [["month", "Month", "text"], ["payroll", "Due per payroll", "currency"], ["so1", "SO1 generated", "currency"],
+                    ["result", "Result", "text"]], "rows": checks}]
+    return {"formSections": sections, "warnings": warnings, "totals": built["totals"]}
+
+
+def jm_c7_sections(employee: dict, totals: dict, year: int) -> dict:
+    """C7 certificate (specimen): one employee's pay, PAYE and contributions for the year."""
+    rows = [
+        {"key": "employee", "label": "Employee", "value": employee["name"]},
+        {"key": "trn", "label": "TRN", "value": mask_id(employee.get("trn"))},
+        {"key": "nisNumber", "label": "NIS number", "value": mask_id(employee.get("nis") or employee.get("trn"))},
+        {"key": "gross", "label": "Gross emoluments", "value": money(totals["gross"]), "type": "currency"},
+        {"key": "paye", "label": "PAYE deducted", "value": money(totals["paye"]), "type": "currency"},
+        {"key": "nis", "label": "NIS deducted", "value": money(totals["nis"]), "type": "currency"},
+        {"key": "nht", "label": "NHT deducted", "value": money(totals["nht"]), "type": "currency"},
+        {"key": "edTax", "label": "Education Tax deducted", "value": money(totals["edTax"]), "type": "currency"},
+    ]
+    warnings = [] if employee.get("trn") else [warning(
+        "WARNING", "EMPLOYEE_TRN_MISSING", f"No TRN is recorded for {employee['name']}. Add it under {EMPLOYEE_FIX}.")]
+    if not totals["gross"]:
+        warnings.append(warning("INFO", "NO_JM_PAY", f"No finalized Jamaica pay for {employee['name']} in {year}."))
+    return {"formSections": [{"key": "c7", "title": f"C7 certificate - {year}", "kind": "rows", "rows": rows,
+                              "note": "Year totals from finalized Jamaica payslips paid in the calendar year."}],
+            "warnings": warnings}
+
+
+def jm_nht_sections(rows: list, nht_employer_number, period_label: str) -> dict:
+    """NHT contribution report (specimen: employee 2%, employer 3% of gross)."""
+    out = [{"employeeId": r.get("employeeId"), "employee": r["employeeName"], "nht": mask_id(r.get("nhtNumber") or r.get("trn")),
+            "pay": money(r["contributionPay"]), "employeeShare": money(r["nhtEmployee"]),
+            "employerShare": money(r["nhtEmployer"]), "totalNht": money(r["nhtEmployee"] + r["nhtEmployer"])} for r in rows]
+    totals = {k: money(sum(r[k] for r in out)) for k in ("pay", "employeeShare", "employerShare", "totalNht")}
+    if out:
+        out.append({"employee": "Total", "nht": "", **totals, "total": True})
+    warnings = []
+    if not nht_employer_number:
+        warnings.append(warning("INFO", "NHT_EMPLOYER_MISSING",
+                                f"Your NHT employer number isn't set; the TRN is used. Add it under {EMPLOYER_FIX} -> "
+                                "NHT employer number."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_JM_PAY", f"No finalized Jamaica pay in {period_label}."))
+    return {"formSections": [{
+        "key": "employees", "title": f"NHT contributions - {period_label}", "kind": "table",
+        "columns": [["employee", "Employee", "text"], ["nht", "NHT no. (or TRN)", "text"], ["pay", "Gross pay", "currency"],
+                    ["employeeShare", "Employee 2%", "currency"], ["employerShare", "Employer 3%", "currency"],
+                    ["totalNht", "Total NHT", "currency"]],
+        "rows": out, "note": "NHT as payroll deducted it; paid with the SO1."}], "warnings": warnings, "totals": totals}
+
+
+def jm_nis_history_sections(rows: list, year: int) -> dict:
+    """NIS contribution history (specimen: 3% employee and 3% employer on insurable pay up to J$5,000,000 a year, weeks
+    credited). rows: per employee {employeeName, nisNumber, trn, pay, nisEmployee, nisEmployer, weeks}."""
+    out, over = [], []
+    for r in rows:
+        insurable = money(min(r["pay"], JM_NIS_ANNUAL_CEILING))
+        capped = money(insurable * JM_NIS_RATE)
+        excess = money(r["nisEmployee"] - capped)
+        out.append({"employeeId": r.get("employeeId"), "employee": r["employeeName"],
+                    "nis": mask_id(r.get("nisNumber") or r.get("trn")),
+                    "pay": money(r["pay"]), "insurable": insurable, "weeks": r["weeks"],
+                    "employeeShare": money(r["nisEmployee"]), "employerShare": money(r["nisEmployer"]),
+                    "excess": excess if excess > 0.005 else 0.0})
+        if excess > 0.005:
+            over.append(r)
+    totals = {k: money(sum(r[k] for r in out)) for k in ("pay", "insurable", "employeeShare", "employerShare", "excess")}
+    if out:
+        out.append({"employee": "Total", "nis": "", "weeks": "", **totals, "total": True})
+    warnings = []
+    if over:
+        warnings.append(warning("WARNING", "NIS_OVER_CEILING",
+                                f"Payroll deducted NIS on pay above the J${JM_NIS_ANNUAL_CEILING:,.0f} yearly ceiling "
+                                f"for {names(over)}; the excess column shows how much. Pay is not changed - refund or "
+                                "adjust it as you decide."))
+    return {"formSections": [{
+        "key": "employees", "title": f"NIS contribution history - {year}", "kind": "table",
+        "columns": [["employee", "Employee", "text"], ["nis", "NIS no. (or TRN)", "text"], ["pay", "Gross pay", "currency"],
+                    ["insurable", "Insurable (capped)", "currency"], ["weeks", "Weeks credited", "number"],
+                    ["employeeShare", "Employee NIS", "currency"], ["employerShare", "Employer NIS", "currency"],
+                    ["excess", "Deducted above the ceiling", "currency"]],
+        "rows": out, "note": f"Insurable pay is capped at J${JM_NIS_ANNUAL_CEILING:,.0f} a year; a week is credited "
+                             "for each Monday in a month the employee paid NIS."}],
+        "warnings": warnings, "totals": totals}
+
+
+def jm_heart_sections(total_pay: float, heart: float, employees: int, period_label: str) -> dict:
+    """HEART/NSTA Trust (specimen: employer 3% of the payroll)."""
+    rows = [
+        {"key": "employees", "label": "Employees paid", "value": employees},
+        {"key": "pay", "label": "Total payroll (gross)", "value": money(total_pay), "type": "currency"},
+        {"key": "heart", "label": "HEART contribution (employer 3%)", "value": money(heart), "type": "currency"},
+    ]
+    warnings = [] if employees else [warning("INFO", "NO_JM_PAY", f"No finalized Jamaica pay in {period_label}.")]
+    return {"formSections": [{"key": "heart", "title": f"HEART/NSTA Trust - {period_label}", "kind": "rows",
+                              "rows": rows, "note": "As payroll worked it out for the whole payroll; paid with the SO1."}],
+            "warnings": warnings}
+
+
+# ── Guyana (Caribbean reports 2 P5, 2026-12-28) ────────────────────────────────────────────────────────────────────
+# Rows passed in per employee (service._gy_employee_rows): {employeeId, employeeName, graTin, nisNumber, salaryWages,
+# contributionPay, payeTaxDeducted, nisEmployee, nisEmployer}.
+GY_RECORDS_FIX = "Payroll -> Reports -> Guyana -> Statutory records"
+
+
+def gy_missing_employer_ids(tin, nis=None, need_tin=True, need_nis=False) -> list:
+    out = []
+    if need_tin and not tin:
+        out.append(warning("WARNING", "GRA_TIN_MISSING",
+                           f"Your GRA TIN isn't set. The GRA needs it on every return. Add it under {EMPLOYER_FIX} -> GRA TIN."))
+    if need_nis and not nis:
+        out.append(warning("WARNING", "NIS_EMPLOYER_MISSING",
+                           f"Your NIS employer number isn't set. Add it under {EMPLOYER_FIX} -> NIS Number."))
+    return out
+
+
+def _gy_missing(rows: list, key: str, code: str, label: str, why: str) -> list:
+    missing = [r for r in rows if not r.get(key)]
+    if not missing:
+        return []
+    return [warning("WARNING", code, f"No {label} is recorded for {names(missing)}. {why} Add it under {EMPLOYEE_FIX}.")]
+
+
+def _gy_paye_rows(rows: list, allowance: float, months: int = 1) -> tuple:
+    """Per employee gross, the personal allowance (the higher of the fixed allowance or one-third of pay), NIS,
+    chargeable income and PAYE as payroll withheld it."""
+    out = []
+    for r in rows:
+        gross = money(r["salaryWages"])
+        personal = money(max(allowance * months, gross / 3))
+        chargeable = money(max(gross - personal - r["nisEmployee"], 0))
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "tin": mask_id(r.get("graTin")),
+                    "gross": gross, "allowance": personal, "nis": money(r["nisEmployee"]), "chargeable": chargeable,
+                    "paye": money(r["payeTaxDeducted"])})
+    totals = {k: money(sum(r[k] for r in out)) for k in ("gross", "allowance", "nis", "chargeable", "paye")}
+    if out:
+        out.append({"employee": "Total", "tin": "", **totals, "total": True})
+    columns = [["employee", "Employee", "text"], ["tin", "GRA TIN", "text"], ["gross", "Gross pay", "currency"],
+               ["allowance", "Personal allowance", "currency"], ["nis", "NIS (employee)", "currency"],
+               ["chargeable", "Chargeable income", "currency"], ["paye", "PAYE", "currency"]]
+    return out, totals, columns
+
+
+def gy_form5_sections(rows: list, allowance: float, payments: list, period_label: str) -> dict:
+    """GRA Form 5 (specimen: monthly PAYE return): per employee gross, allowance, NIS, chargeable income and PAYE, with
+    the payment to the GRA recorded."""
+    out, totals, columns = _gy_paye_rows(rows, allowance)
+    warnings = _gy_missing(rows, "graTin", "EMPLOYEE_TIN_MISSING", "GRA TIN", "The GRA matches PAYE by it.")
+    if not rows:
+        warnings.append(warning("INFO", "NO_GY_PAY", f"No finalized Guyana pay in {period_label}: Form 5 is nil."))
+    paid, balance, result, pay_warnings = payment_check("Form 5", totals["paye"], payments, "the GRA", GY_RECORDS_FIX,
+                                                        period_label)
+    warnings += pay_warnings
+    summary = [
+        {"key": "employees", "label": "Employees paid", "value": len(rows)},
+        {"key": "paye", "label": "PAYE deducted", "value": totals["paye"], "type": "currency"},
+        {"key": "paid", "label": "Paid to the GRA (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "employees", "title": "Form 5 monthly PAYE return", "kind": "table", "columns": columns, "rows": out,
+         "note": f"From finalized Guyana payslips paid in the month. Personal allowance: the higher of "
+                 f"G${allowance:,.0f} a month or one-third of pay; chargeable income = gross - allowance - NIS."},
+        {"key": "summary", "title": "Paid to the GRA", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "GRA payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {GY_RECORDS_FIX} -> GRA payment (Form 5)."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+def gy_form2_sections(rows: list, allowance: float, months: list, year: int, closed: bool) -> dict:
+    """GRA Form 2 (specimen: annual return): each employee's year, checked against the twelve Form 5 returns.
+    months: the existing reconciliation rows {month, payslipPaye, form5Paye, status}."""
+    out, totals, columns = _gy_paye_rows(rows, allowance, months=12)
+    status_text = {"MATCHED": "Matches", "MISMATCH": "Differs - generate Form 5 again", "FORM_5_MISSING": "Form 5 not generated",
+                   "NO_PAYROLL": "No payroll"}
+    checks = [{"month": date(year, m["month"], 1).strftime("%B %Y"), "payroll": money(m["payslipPaye"]),
+               "form5": money(m["form5Paye"]) if m["form5Paye"] is not None else NOT_RECORDED,
+               "result": status_text.get(m["status"], m["status"])} for m in months]
+    warnings = _gy_missing(rows, "graTin", "EMPLOYEE_TIN_MISSING", "GRA TIN", "Form 2 lists every employee by it.")
+    missing = [c["month"] for c, m in zip(checks, months) if m["status"] == "FORM_5_MISSING"]
+    differs = [c["month"] for c, m in zip(checks, months) if m["status"] == "MISMATCH"]
+    if missing:
+        warnings.append(warning("WARNING", "FORM_5_NOT_GENERATED",
+                                f"No Form 5 is generated for {', '.join(missing)}. Form 2 must equal the twelve Form 5s."))
+    if differs:
+        warnings.append(warning("WARNING", "FORM_5_DIFFERS",
+                                f"Form 5 for {', '.join(differs)} no longer matches finalized payroll. Generate it again."))
+    if not closed:
+        warnings.append(warning("INFO", "YEAR_NOT_CLOSED", f"{year} isn't finished yet: Form 2 shows the year so far."))
+    sections = [
+        {"key": "employees", "title": f"Form 2 annual return - {year}", "kind": "table", "columns": columns, "rows": out,
+         "note": "Year totals from finalized Guyana payslips paid in the calendar year (allowance on a yearly basis)."},
+        {"key": "form5Check", "title": "Form 2 equals the twelve Form 5 returns", "kind": "table",
+         "columns": [["month", "Month", "text"], ["payroll", "PAYE per payroll", "currency"],
+                     ["form5", "Form 5 generated", "currency"], ["result", "Result", "text"]], "rows": checks},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+GY_NIS_COLUMNS = [["employee", "Employee", "text"], ["nis", "NIS no.", "text"], ["earnings", "Earnings", "currency"],
+                  ["insurable", "Insurable (capped)", "currency"], ["employeeShare", "Employee 5.6%", "currency"],
+                  ["employerShare", "Employer 8.4%", "currency"], ["totalNis", "Total NIS", "currency"]]
+
+
+def _gy_nis_table(entries: list) -> tuple:
+    out = [{**e, "nis": mask_id(e.get("nisNumber")), "earnings": money(e["earnings"]), "insurable": money(e["insurable"]),
+            "employeeShare": money(e["employeeShare"]), "employerShare": money(e["employerShare"]),
+            "totalNis": money(e["employeeShare"] + e["employerShare"])} for e in entries]
+    for r in out:
+        r.pop("nisNumber", None)
+    totals = {k: money(sum(r[k] for r in out)) for k in ("earnings", "insurable", "employeeShare", "employerShare", "totalNis")}
+    if out:
+        out.append({"employee": "Total", "nis": "", **totals, "total": True})
+    return out, totals
+
+
+def gy_f200f2_sections(entries: list, ceiling: float, period_label: str) -> dict:
+    """NIS F200F2 (specimen: monthly schedule for monthly-paid employees, 5.6% / 8.4% on pay up to the monthly ceiling).
+    entries: {employee, nisNumber, earnings, insurable, employeeShare, employerShare}."""
+    out, totals = _gy_nis_table(entries)
+    warnings = _gy_missing([{"employeeName": e["employee"], **e} for e in entries], "nisNumber", "NIS_NUMBER_MISSING",
+                           "NIS number", "The NIS credits contributions by it.")
+    if not entries:
+        warnings.append(warning("INFO", "NO_MONTHLY_PAID", f"No monthly-paid Guyana employees in {period_label}."))
+    return {"formSections": [{"key": "employees", "title": f"F200F2 monthly contribution schedule - {period_label}",
+                              "kind": "table", "columns": GY_NIS_COLUMNS, "rows": out,
+                              "note": f"Monthly-paid employees. Insurable pay is capped at G${ceiling:,.0f} a month; NIS "
+                                      "as payroll deducted it."}],
+            "warnings": warnings, "totals": totals}
+
+
+def gy_f200f6_sections(entries: list, ceiling: float, period_label: str) -> dict:
+    """NIS F200F6 (specimen: weekly schedule for weekly-paid employees). entries add {week} (the pay date)."""
+    out, totals = _gy_nis_table(entries)
+    if not entries:
+        return {"formSections": [{"key": "notRequired", "title": f"F200F6 weekly contribution schedule - {period_label}",
+                                  "kind": "text", "text": "Not required this month: no weekly-paid Guyana employees "
+                                                          "were paid."}],
+                "warnings": [], "totals": totals}
+    warnings = _gy_missing([{"employeeName": e["employee"], **e} for e in entries], "nisNumber", "NIS_NUMBER_MISSING",
+                           "NIS number", "The NIS credits contributions by it.")
+    return {"formSections": [{"key": "weeks", "title": f"F200F6 weekly contribution schedule - {period_label}",
+                              "kind": "table", "columns": [["week", "Week paid", "date"]] + GY_NIS_COLUMNS, "rows": out,
+                              "note": f"Weekly-paid employees, one line a week. Insurable pay is capped at "
+                                      f"G${ceiling:,.0f} a week."}],
+            "warnings": warnings, "totals": totals}
+
+
+def gy_f200f3_sections(monthly: dict, weekly: dict, counts: tuple, payments: list, period_label: str) -> dict:
+    """NIS F200F3 (specimen: summary of F200F2 and F200F6), with the NIS payment recorded."""
+    due = money(monthly["totalNis"] + weekly["totalNis"])
+    rows = [
+        {"schedule": "F200F2 monthly-paid", "employees": counts[0], "insurable": monthly["insurable"],
+         "employeeShare": monthly["employeeShare"], "employerShare": monthly["employerShare"], "totalNis": monthly["totalNis"]},
+        {"schedule": "F200F6 weekly-paid", "employees": counts[1], "insurable": weekly["insurable"],
+         "employeeShare": weekly["employeeShare"], "employerShare": weekly["employerShare"], "totalNis": weekly["totalNis"]},
+    ]
+    rows.append({"schedule": "Total", "employees": counts[0] + counts[1],
+                 **{k: money(rows[0][k] + rows[1][k]) for k in ("insurable", "employeeShare", "employerShare", "totalNis")},
+                 "total": True})
+    paid, balance, result, warnings = payment_check("F200F3", due, payments, "the NIS", GY_RECORDS_FIX, period_label)
+    summary = [
+        {"key": "due", "label": "NIS due (employee + employer)", "value": due, "type": "currency"},
+        {"key": "paid", "label": "Paid to the NIS (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "summary", "title": f"F200F3 contribution summary - {period_label}", "kind": "table",
+         "columns": [["schedule", "Schedule", "text"], ["employees", "Employees", "number"],
+                     ["insurable", "Insurable pay", "currency"], ["employeeShare", "Employee NIS", "currency"],
+                     ["employerShare", "Employer NIS", "currency"], ["totalNis", "Total NIS", "currency"]], "rows": rows},
+        {"key": "payment", "title": "Paid to the NIS", "kind": "rows", "rows": summary},
+        {"key": "payments", "title": "NIS payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {GY_RECORDS_FIX} -> NIS payment."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "paid": paid, "due": due}

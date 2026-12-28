@@ -4,17 +4,19 @@ modules/support_access/models.py
 JIT Support Access (ZP-PRIV Part D, controls C01-C08).
 
 A Zoiko operator never holds standing access to tenant worker data. To help
-with a ticket they request a grant; the tenant's org admin approves (and, for
-worker-level scope, an independent Zoiko Platform Security officer approves
-too); on activation a temporary, read-only tenant login is created that works
-for at most 30 minutes and only inside the approved scope.
+with a ticket they request a grant; the tenant's org admin approves (one
+approval, every scope); the requester then has 60 minutes to start the
+session, and only then is a temporary, read-only tenant login created that
+works for at most 30 minutes and only inside the approved scope. (The former
+independent Zoiko approval is retired: zoiko_required stays False and its
+columns are kept only so older rows still read.)
 
 Database-level guarantees (also enforced in the service layer):
   * nobody approves their own request (tenant or Zoiko approval);
   * a break-glass review is never done by the person who opened it;
   * requested_minutes is 1..30, and expires_at - activated_at <= 30 minutes
     (CHECK on PostgreSQL via the migration; trigger on SQLite below);
-  * one live (pending or active) grant per operator (partial unique index).
+  * one live (pending, approved or active) grant per operator (partial unique index).
 
 The audit trail (support_access_audit_events) is append-only (F-6) and
 hash-chained: each row stores the previous row's hash and its own.
@@ -43,6 +45,7 @@ from app.database import Base
 
 # ── Statuses ─────────────────────────────────────────────────────────────────
 PENDING = "pending_approval"
+APPROVED = "approved"   # tenant approved; waiting for the requester to start the session
 ACTIVE = "active"
 DENIED = "denied"
 CANCELLED = "cancelled"
@@ -51,7 +54,7 @@ EXITED = "exited"
 EXPIRED = "expired"
 EXPIRED_UNUSED = "expired_unused"
 
-LIVE_STATUSES = (PENDING, ACTIVE)
+LIVE_STATUSES = (PENDING, APPROVED, ACTIVE)
 ENDED_STATUSES = (DENIED, CANCELLED, REVOKED, EXITED, EXPIRED, EXPIRED_UNUSED)
 ALL_STATUSES = LIVE_STATUSES + ENDED_STATUSES
 
@@ -79,11 +82,11 @@ class SupportAccessGrant(Base):
                         name="ck_support_grant_no_self_review"),
         CheckConstraint("requested_minutes >= 1 AND requested_minutes <= 30",
                         name="ck_support_grant_minutes_max_30"),
-        CheckConstraint("status IN ('pending_approval','active','denied','cancelled','revoked','exited',"
-                        "'expired','expired_unused')", name="ck_support_grant_status"),
+        CheckConstraint("status IN ('pending_approval','approved','active','denied','cancelled','revoked',"
+                        "'exited','expired','expired_unused')", name="ck_support_grant_status"),
         Index("uq_support_grant_one_live_per_operator", "requested_by_user_id", unique=True,
-              sqlite_where=text("status IN ('pending_approval','active')"),
-              postgresql_where=text("status IN ('pending_approval','active')")),
+              sqlite_where=text("status IN ('pending_approval','approved','active')"),
+              postgresql_where=text("status IN ('pending_approval','approved','active')")),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -106,6 +109,8 @@ class SupportAccessGrant(Base):
     requested_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     approval_expires_at = Column(DateTime, nullable=True)
     approved_at = Column(DateTime, nullable=True)
+    # Approved: the requester must press Start session before this time.
+    start_by_at = Column(DateTime, nullable=True)
     activated_at = Column(DateTime, nullable=True)
     expires_at = Column(DateTime, nullable=True)
     exited_at = Column(DateTime, nullable=True)
@@ -119,7 +124,8 @@ class SupportAccessGrant(Base):
     decline_reason = Column(Text, nullable=True)
     scope_narrowed = Column(Boolean, default=False, nullable=False)
 
-    # Independent Zoiko approval (worker-level scope only, decision 4).
+    # Retired independent Zoiko approval (one approval since 2026-12-28): kept
+    # for older rows; new grants always have zoiko_required False.
     zoiko_required = Column(Boolean, default=False, nullable=False)
     zoiko_approved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     zoiko_approved_at = Column(DateTime, nullable=True)
