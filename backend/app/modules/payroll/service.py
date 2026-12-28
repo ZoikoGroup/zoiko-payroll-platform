@@ -43667,6 +43667,7 @@ def _build_bank_export_rows(db: Session, run: PayrollRun, items: List[PayslipIte
             company_name=company_name,
             routing_label=bank_routing.btf_routing_label(row_country),
             routing_value=bank_routing.btf_routing_value(item, row_country),
+            routing_columns=bank_routing.btf_routing_columns(item, row_country),
         ))
     return rows
 

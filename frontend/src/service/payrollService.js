@@ -560,10 +560,16 @@ export const downloadBankTransferFile = async (runId, format, country) => {
   const blob = await res.blob();
   const disposition = res.headers.get("Content-Disposition") || "";
   const match = disposition.match(/filename="?([^"]+)"?/);
-  // Content-Disposition isn't a CORS-exposed header, so the browser usually
-  // can't read the server's name; build the same one (per-country files must
-  // not all download under one name).
-  const filename = match ? match[1] : `bank-transfer_${runId}${country ? `_${country}` : ""}${format ? `.${format}` : ""}`;
+  // The server's name arrives in Content-Disposition (CORS-exposed since the
+  // bank-file fix); if a proxy strips it, build the same name (per-country
+  // files must not all download under one name).
+  // The extension follows what the server actually sent (the Banking Policy
+  // format when none was chosen), never a name without one.
+  const type = (res.headers.get("Content-Type") || "").toLowerCase();
+  const typeExt = type.includes("spreadsheetml") ? "xlsx" : type.includes("csv") ? "csv"
+    : type.includes("pdf") ? "pdf" : type.includes("text/plain") ? "txt" : "";
+  const ext = typeExt || format || "";
+  const filename = match ? match[1] : `bank-transfer_${runId}${country ? `_${country}` : ""}${ext ? `.${ext}` : ""}`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

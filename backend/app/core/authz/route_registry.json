@@ -22670,6 +22670,7 @@
     "payroll_mx_terminations",
     "payroll_mx_vacation_records",
     "payroll_personal_data_access_events",
+    "payslip_access_links",
     "payslip_allowance_items",
     "payslip_items",
     "sgp_ir21_cases"
