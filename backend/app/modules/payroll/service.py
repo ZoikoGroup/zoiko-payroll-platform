@@ -29234,7 +29234,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                                    [{"code": code, "label": label, "amount": amount, "covers": ["monthlyPf", "monthlyEsi"]}
                                     for code, label, amount in _de_social_insurance_lines(_de_split_from_snapshot(
                                         getattr(calc, "germany_calculation_snapshot", None), calc.employee_pf, calc.employee_esi))]
-                                   if emp_country == "DE" else []),
+                                   if emp_country == "DE" else
+                                   # every other country: the deductions kept outside the generic fields (Ireland USC / PRSI,
+                                   # Swiss AHV ... QST, Italy INPS / IRPEF, Mexico IMSS, Poland ZUS, ...) - 2026-12-28
+                                   [{"code": code, "label": label, "amount": amount}
+                                    for code, label, amount in _preview_named_deduction_lines(calc, emp_country)]),
                 "monthlyNet": float(calc.net_pay),
                 "employerPf": float(calc.employer_pf),
                 "employerEps": float(calc.employer_eps),
@@ -29264,6 +29268,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "employerQcLabourStandards": float(calc.employer_qc_labour_standards),
                 "taxSlabRate": (
                     _au_payg_basis_label(calc) if emp_country == "AU"
+                    # Sweden: preliminary tax comes from the Skatteverket tables, not a rate band, and is never `tds` - the badge is
+                    # the effective rate of the tax shown in the column (it read "0%" beside 13 880 kr, 2026-12-28).
+                    else _effective_rate_badge(income_tax, calc.gross) if emp_country == "SE"
                     else _rate_badge(_get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country,
                                                      annual_tax=calc.annual_tax, taxable_income=calc.taxable_income_annual),
                                      calc.tds, calc.gross)
@@ -29409,13 +29416,8 @@ def au_deduction_breakdown(trace, tds, mls, stsl, statutory) -> list:
     return lines
 
 
-def _rate_badge(label, tax, gross) -> str:
-    """The run grid's small rate badge. A pack whose first table row is a rule, not a tax band (Malaysia: "PCB_NORMAL: Basic
-    salary - ..."), used to print that sentence beside the tax amount (QA bug 9); such a label is replaced by the effective
-    rate this month (tax / gross, whole percent). A real rate label ("12%", "Nil (87A rebate)", "—") is kept as it is."""
-    text = str(label or "—")
-    if text == "—" or "%" in text or text.lower().startswith("nil"):
-        return text
+def _effective_rate_badge(tax, gross) -> str:
+    """This month's tax / gross as a whole percent ("24%"), or "—" without a gross."""
     try:
         gross_value = Decimal(str(gross or 0))
         if gross_value <= 0:
@@ -29423,6 +29425,16 @@ def _rate_badge(label, tax, gross) -> str:
         return f"{(Decimal(str(tax or 0)) * 100 / gross_value).quantize(Decimal('1'), rounding=ROUND_HALF_UP)}%"
     except (ArithmeticError, ValueError, TypeError):
         return "—"
+
+
+def _rate_badge(label, tax, gross) -> str:
+    """The run grid's small rate badge. A pack whose first table row is a rule, not a tax band (Malaysia: "PCB_NORMAL: Basic
+    salary - ..."), used to print that sentence beside the tax amount (QA bug 9); such a label is replaced by the effective
+    rate this month (tax / gross, whole percent). A real rate label ("12%", "Nil (87A rebate)", "—") is kept as it is."""
+    text = str(label or "—")
+    if text == "—" or "%" in text or text.lower().startswith("nil"):
+        return text
+    return _effective_rate_badge(tax, gross)
 
 
 def _get_slab_label(annual_income: Decimal, slabs: List[TaxSlab], country: str,
@@ -45855,6 +45867,84 @@ def _payslip_snapshot_deduction_lines(data: dict, country: str) -> list:
     if country == "DE":                 # Bug 21: the four branches in place of pf / esi (the screen then hides those two rows)
         lines.extend(_de_social_insurance_lines(data.get("deSocialInsurance")))
     return [{"code": code, "label": label, "amount": value} for code, label, value in lines]
+
+
+_CH_PREVIEW_DEDUCTIONS = (("ch_ahv_employee", "AHV (Old-age insurance)"), ("ch_iv_employee", "IV (Disability insurance)"),
+                          ("ch_eo_employee", "EO (Income compensation)"), ("ch_alv_employee", "ALV (Unemployment insurance)"),
+                          ("ch_bvg_employee", "BVG (Occupational pension)"), ("ch_uvg_employee", "UVG NBU (Non-occupational accident)"),
+                          ("ch_ktg_employee", "KTG (Daily sickness allowance)"), ("ch_qst_total", "QST (Withholding tax)"),
+                          ("ch_fak_employee", "FAK (Family compensation, employee)"))
+
+
+def _preview_named_deduction_lines(calc, country: str) -> list:
+    """[(code, label, amount)] of the employee deductions a calculation keeps OUTSIDE the generic preview fields (monthlyPf, monthlyEsi,
+    monthlySocialSecurity, ...), so the run review names each one instead of lumping them into "Other deductions" (2026-12-28).
+    Read from the engine result as calculated, never recomputed; zero lines omitted. Whatever is left unnamed still shows as
+    "Other deductions" on the screen, so a row always adds up. JP / FR / DE have their own builders in the preview."""
+    def dec(value) -> Decimal:
+        try:
+            return Decimal(str(value or 0))
+        except (ArithmeticError, ValueError, TypeError):
+            return Decimal("0")
+
+    def res(name: str) -> dict:
+        return getattr(calc, name, None) or {}
+
+    lines = []
+    add = lambda code, label, value: lines.append((code, label, dec(value)))
+    if country == "IE":                 # PAYE is the income tax; the rest has the payslip's own labels
+        add("snapshot_ie_usc", "USC (Universal Social Charge)", calc.ie_usc)
+        add("snapshot_ie_prsi_employee", "PRSI (Employee)", calc.ie_employee_prsi)
+        add("snapshot_ie_mff_employee", "MyFutureFund (Employee)", calc.ie_mff_employee)
+        add("snapshot_ie_lpt", "Local Property Tax", calc.ie_lpt)
+    elif country == "CH":
+        for key, label in _CH_PREVIEW_DEDUCTIONS:
+            add(f"preview_{key}", label, res("ch_result").get(key))
+    elif country == "IT":               # it_employee_total = INPS + IRPEF (net of refund) + local surtaxes withheld + wedge recovery
+        add("preview_it_inps_employee", "INPS (Employee)", calc.it_employee_contributions)
+        add("preview_it_irpef", "IRPEF (Income tax)", dec(calc.it_irpef) - dec(calc.it_irpef_refund))
+        add("preview_it_local_surtax", "Regional / Municipal surtax",
+            dec(calc.it_local_tax_withheld_amount) + dec(calc.it_termination_surtax_withheld))
+        add("preview_it_wedge_recovery", "Tax-wedge recovery", calc.it_wedge_recovery_now)
+    elif country == "MX":               # ISR is the income tax
+        add("preview_mx_imss_employee", "IMSS (Employee)", res("mx_result").get("imss_employee"))
+        add("preview_mx_infonavit_credit", "INFONAVIT credit", res("mx_result").get("infonavit_credit"))
+    elif country == "PL":
+        snap = res("pl_result")
+        for key, value in sorted((snap.get("pl_zus_employee") or {}).items()):
+            add(f"snapshot_pl_zus_{str(key).lower()}", _PL_ZUS_EMPLOYEE_LABELS.get(str(key).upper(), f"ZUS ({key})"), value)
+        add("snapshot_pl_health", "Health contribution (zdrowotna)", snap.get("pl_health"))
+        add("snapshot_pl_ppk_employee", "PPK (Employee)", sum(dec(v) for v in (snap.get("pl_ppk_employee") or {}).values()))
+    elif country == "MY":
+        snap = res("my_result")
+        for label, key in (("EPF (Employee)", "my_epf"), ("SOCSO (Employee)", "my_socso"), ("EIS (Employee)", "my_eis")):
+            add(f"snapshot_{key}", label, (snap.get(key) or {}).get("employee"))
+    elif country == "NL":               # wage tax is the income tax, pension the employee-pension column
+        totals = res("nl_result").get("totals") or {}
+        add("preview_nl_zvw_employee", "Zvw (Employee)", totals.get("zvwEmployee"))
+        add("preview_nl_whk_employee", "Whk recovery (Employee)", totals.get("whkEmployee"))
+    elif country == "NZ":               # PAYE incl. the ACC earner levy is the income tax
+        obligations = res("nz_result").get("obligations") or {}
+        add("preview_nz_student_loan", "Student Loan", obligations.get("studentLoan"))
+        add("preview_nz_kiwisaver_employee", "KiwiSaver (Employee)", obligations.get("ksEmployee"))
+        add("preview_nz_child_support", "Child Support", obligations.get("childSupport"))
+    elif country == "SA":
+        add("preview_sa_other_deductions", "Labour Law deductions (loan / advance / court order)",
+            res("sa_result").get("sa_other_deductions_total"))
+    elif country == "ZA":
+        add("preview_za_other_deductions", "Authorised deductions (court order / consent)", res("za_result").get("za_other_deductions"))
+    elif country == "BR":
+        add("preview_br_vale_transporte", "Vale-Transporte", calc.br_vale_transporte_deduction)
+        add("preview_br_alimony", "Alimony (pensão alimentícia)", calc.br_alimony_deduction)
+    # Fields any country's engine may fill (0 elsewhere).
+    add("preview_cpp2", "CPP2 (Second additional CPP)", calc.cpp2)
+    add("preview_state_disability_insurance", "SINOT (Disability insurance)" if country == "PR" else "State Disability Insurance (SDI)",
+        calc.state_disability_insurance)
+    add("preview_state_program_deductions", "State Payroll Programs (Paid Leave / TDI)", calc.state_program_deductions)
+    add("preview_church_tax", "Church Tax", calc.church_tax)
+    if country == "IN":                 # India's explicit column list has PF / ESI / PT only
+        add("preview_employee_lwf", "Labour Welfare Fund (Employee)", calc.employee_lwf)
+    return [(code, label, float(amount)) for code, label, amount in lines if amount != 0]
 
 
 def _jp_deduction_lines(data: dict) -> list:
