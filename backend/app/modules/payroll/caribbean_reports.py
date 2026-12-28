@@ -959,3 +959,278 @@ def ky_health_premium_sections(employees: list, payments: list, period_label: st
          "rows": payment_rows(payments), "note": f"Typed in under {KY_RECORDS_FIX} -> Health insurance premium payment."},
     ]
     return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+# ── Puerto Rico (Caribbean reports 2 P2, 2026-12-28) ───────────────────────────────────────────────────────────────
+# Rows passed in per employee: {employeeId, employeeName, ssn, wages, prTax, ssTax, ssTaxEmployer, medicare,
+# medicareEmployer, sinot, contributionPay, futa}. Hacienda withholding comes from the payslip; nothing is recalculated.
+PR_RECORDS_FIX = "Payroll -> Reports -> Puerto Rico -> Statutory records"
+PR_FUTA_NET_RATE = 0.006   # Form 940: 6.0% less the 5.4% credit for Puerto Rico unemployment paid on time.
+PR_FUTA_GROSS_RATE = 0.06
+
+
+def pr_missing_ein(ein) -> list:
+    if ein:
+        return []
+    return [warning("WARNING", "EIN_MISSING",
+                    f"Your employer identification number isn't set. Hacienda and the IRS need it on every return. "
+                    f"Add it under {EMPLOYER_FIX} -> Hacienda Employer Identification Number.")]
+
+
+def _pr_ssn_warning(rows: list) -> list:
+    no_ssn = [r for r in rows if not r.get("ssn")]
+    if not no_ssn:
+        return []
+    return [warning("WARNING", "SSN_MISSING",
+                    f"No Social Security number is recorded for {names(no_ssn)}. Hacienda and the SSA match wages by "
+                    f"SSN. Add it under {EMPLOYEE_FIX}.")]
+
+
+def pr_499r1a_sections(rows: list, payments: list, period_label: str) -> dict:
+    """499R-1A (specimen: monthly deposit): per employee the wages and Puerto Rico income tax withheld in the month,
+    with the deposit to Hacienda recorded for it."""
+    out_rows = [{"employeeId": r["employeeId"], "employee": r["employeeName"], "ssn": mask_id(r.get("ssn")),
+                 "wages": money(r["wages"]), "prTax": money(r["prTax"])} for r in rows]
+    totals = {"wages": money(sum(r["wages"] for r in out_rows)), "prTax": money(sum(r["prTax"] for r in out_rows))}
+    if out_rows:
+        out_rows.append({"employee": "Total", "ssn": "", **totals, "total": True})
+    warnings = _pr_ssn_warning(rows)
+    if not rows:
+        warnings.append(warning("INFO", "NO_PR_PAY", f"No finalized Puerto Rico pay in {period_label}: nothing to deposit."))
+    paid, balance, result, pay_warnings = payment_check("499R-1A", totals["prTax"], payments, "Hacienda",
+                                                        PR_RECORDS_FIX, period_label)
+    warnings += pay_warnings
+    summary = [
+        {"key": "employees", "label": "Employees paid", "value": len(rows)},
+        {"key": "wages", "label": "Wages paid", "value": totals["wages"], "type": "currency"},
+        {"key": "prTax", "label": "Puerto Rico income tax withheld", "value": totals["prTax"], "type": "currency"},
+        {"key": "paid", "label": "Deposited with Hacienda (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance (withheld - deposited)", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    sections = [
+        {"key": "summary", "title": "Monthly deposit of income tax withheld", "kind": "rows", "rows": summary,
+         "note": "From finalized Puerto Rico payslips paid in the month."},
+        {"key": "employees", "title": "Tax withheld by employee", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["ssn", "SSN", "text"], ["wages", "Wages", "currency"],
+                     ["prTax", "Income tax withheld", "currency"]], "rows": out_rows},
+        {"key": "payments", "title": "Hacienda deposits recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments), "note": f"Typed in under {PR_RECORDS_FIX} -> Hacienda deposit (499R-1A)."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
+
+
+def pr_499r1b_sections(months: list, quarter_label: str) -> dict:
+    """499R-1B (specimen: quarterly return): the quarter month by month - wages, tax withheld, deposits recorded and
+    the 499R-1A generated for the month.
+
+    months: [{label, wages, prTax, deposited (None = nothing recorded), r1a (tax on the generated 499R-1A or None)}]."""
+    warnings, rows = [], []
+    for m in months:
+        deposited = m["deposited"]
+        if m["r1a"] is None:
+            r1a = "Not generated"
+        elif abs(money(m["r1a"]) - money(m["prTax"])) < 0.01:
+            r1a = "Matches"
+        else:
+            r1a = "Differs - generate 499R-1A again"
+            warnings.append(warning("WARNING", "R1A_DIFFERS",
+                                    f"The 499R-1A for {m['label']} shows {money(m['r1a']):,.2f} withheld, but finalized "
+                                    f"payroll now shows {money(m['prTax']):,.2f}. Generate the 499R-1A again."))
+        balance = money(m["prTax"] - (deposited or 0)) if deposited is not None else NOT_RECORDED
+        rows.append({"month": m["label"], "wages": money(m["wages"]), "prTax": money(m["prTax"]),
+                     "deposited": money(deposited) if deposited is not None else NOT_RECORDED, "balance": balance,
+                     "r1a": r1a})
+    totals = {"wages": money(sum(m["wages"] for m in months)), "prTax": money(sum(m["prTax"] for m in months)),
+              "deposited": money(sum(m["deposited"] or 0 for m in months))}
+    rows.append({"month": "Quarter total", **totals, "balance": money(totals["prTax"] - totals["deposited"]),
+                 "r1a": "", "total": True})
+    undeposited = [m["label"] for m in months if m["prTax"] and m["deposited"] is None]
+    if undeposited:
+        warnings.append(warning("WARNING", "DEPOSIT_NOT_RECORDED",
+                                f"No Hacienda deposit is recorded for {', '.join(undeposited)}. Record it under "
+                                f"{PR_RECORDS_FIX} -> Hacienda deposit once it is paid."))
+    elif abs(totals["prTax"] - totals["deposited"]) >= 0.01:
+        warnings.append(warning("WARNING", "DEPOSITS_DIFFER",
+                                f"Tax withheld in {quarter_label} is {totals['prTax']:,.2f}; deposits recorded total "
+                                f"{totals['deposited']:,.2f}."))
+    sections = [{
+        "key": "months", "title": f"499R-1B quarterly return - {quarter_label}", "kind": "table",
+        "columns": [["month", "Month", "text"], ["wages", "Wages", "currency"], ["prTax", "Tax withheld", "currency"],
+                    ["deposited", "Deposited with Hacienda", "currency"], ["balance", "Balance", "currency"],
+                    ["r1a", "499R-1A", "text"]],
+        "rows": rows, "note": "Wages and tax from finalized Puerto Rico payslips by pay date; deposits from Statutory records.",
+    }]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+def pr_941_sections(lines: dict, months: list, deposits: float, deposits_recorded: bool, quarter_label: str) -> dict:
+    """Form 941 (specimen: Social Security, Medicare and Additional Medicare; no federal income tax for Puerto Rico
+    wages). lines: employees, wages, ssWages, ssTax (both shares), medicareWages, medicareTax (both shares).
+    months: [{label, liability}] for line 16."""
+    total = money(lines["ssTax"] + lines["medicareTax"])
+    balance = money(total - deposits)
+    warnings = []
+    if not deposits_recorded and total:
+        warnings.append(warning("WARNING", "DEPOSIT_NOT_RECORDED",
+                                f"No IRS deposit for Form 941 is recorded in {quarter_label}. Record it under "
+                                f"{PR_RECORDS_FIX} -> IRS deposit (Form 941 / 940)."))
+    elif abs(balance) >= 0.01 and total:
+        warnings.append(warning("WARNING", "DEPOSITS_DIFFER",
+                                f"Form 941 taxes for {quarter_label} are {total:,.2f}; IRS deposits recorded total "
+                                f"{deposits:,.2f} ({'balance due' if balance > 0 else 'overpaid'} {abs(balance):,.2f})."))
+    rows = [
+        {"key": "line1", "label": "1  Employees paid", "value": lines["employees"]},
+        {"key": "line2", "label": "2  Wages, tips and other compensation", "value": money(lines["wages"]), "type": "currency"},
+        {"key": "line3", "label": "3  Federal income tax withheld", "value": 0.0, "type": "currency"},
+        {"key": "line5a", "label": "5a Taxable Social Security wages", "value": money(lines["ssWages"]), "type": "currency"},
+        {"key": "line5aTax", "label": "5a Social Security tax (12.4%)", "value": money(lines["ssTax"]), "type": "currency"},
+        {"key": "line5c", "label": "5c Taxable Medicare wages", "value": money(lines["medicareWages"]), "type": "currency"},
+        {"key": "line5cTax", "label": "5c-5d Medicare tax (2.9%, with any Additional Medicare)",
+         "value": money(lines["medicareTax"]), "type": "currency"},
+        {"key": "line6", "label": "6  Total taxes", "value": total, "type": "currency"},
+        {"key": "line13", "label": "13 Total deposits for the quarter (recorded)",
+         "value": money(deposits) if deposits_recorded else NOT_RECORDED, "type": "currency"},
+        {"key": "line14", "label": "14 Balance due" if balance >= 0 else "15 Overpayment",
+         "value": abs(balance), "type": "currency"},
+    ]
+    liability = [{"month": m["label"], "liability": money(m["liability"])} for m in months]
+    liability.append({"month": "Total (line 16)", "liability": money(sum(m["liability"] for m in months)), "total": True})
+    sections = [
+        {"key": "lines", "title": f"Form 941 - {quarter_label}", "kind": "rows", "rows": rows,
+         "note": "Puerto Rico wages carry no federal income tax withholding (line 3 is nil); Hacienda withholding is "
+                 "reported on the 499R-1B."},
+        {"key": "liability", "title": "16 Monthly tax liability", "kind": "table",
+         "columns": [["month", "Month", "text"], ["liability", "Tax liability", "currency"]], "rows": liability},
+    ]
+    return {"formSections": sections, "warnings": warnings, "total": total}
+
+
+def pr_940_sections(rows: list, wage_base: float, charged_futa: float, quarters: list, deposits: float,
+                    deposits_recorded: bool, year: int) -> dict:
+    """Form 940 (specimen: FUTA 0.6% of the first $7,000 a year per employee, after the 5.4% credit).
+    rows: per employee {employeeName, payments}. quarters: [{label, taxable}] FUTA wages paid in each quarter."""
+    out_rows = []
+    for r in rows:
+        payments = money(r["payments"])
+        taxable = money(min(payments, wage_base))
+        out_rows.append({"employee": r["employeeName"], "payments": payments, "excess": money(payments - taxable),
+                         "taxable": taxable})
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in ("payments", "excess", "taxable")}
+    if out_rows:
+        out_rows.append({"employee": "Total", **totals, "total": True})
+    tax = money(totals["taxable"] * PR_FUTA_NET_RATE)
+    balance = money(tax - deposits)
+    warnings = []
+    if abs(money(charged_futa) - tax) >= 0.01 and charged_futa:
+        warnings.append(warning("INFO", "FUTA_CHARGED_GROSS",
+                                f"Payroll charged {money(charged_futa):,.2f} FUTA as an employer cost (the gross rate). "
+                                f"Form 940 takes the 5.4% credit for Puerto Rico unemployment paid on time, so FUTA due "
+                                f"is {tax:,.2f}. Pay will not change."))
+    if tax > 500 and not deposits_recorded:
+        warnings.append(warning("WARNING", "DEPOSIT_NOT_RECORDED",
+                                f"FUTA for {year} is over $500 but no IRS deposit for Form 940 is recorded. Record it "
+                                f"under {PR_RECORDS_FIX} -> IRS deposit (Form 941 / 940)."))
+    lines = [
+        {"key": "line3", "label": "3  Total payments to employees", "value": totals["payments"], "type": "currency"},
+        {"key": "line5", "label": f"5  Payments over ${wage_base:,.0f} per employee", "value": totals["excess"],
+         "type": "currency"},
+        {"key": "line7", "label": "7  Taxable FUTA wages", "value": totals["taxable"], "type": "currency"},
+        {"key": "line8", "label": "8  FUTA tax before adjustments (0.6%)", "value": tax, "type": "currency"},
+        {"key": "line13", "label": "13 FUTA tax deposited for the year (recorded)",
+         "value": money(deposits) if deposits_recorded else NOT_RECORDED, "type": "currency"},
+        {"key": "line14", "label": "14 Balance due" if balance >= 0 else "15 Overpayment", "value": abs(balance),
+         "type": "currency"},
+    ]
+    liability = [{"quarter": q["label"], "liability": money(q["taxable"] * PR_FUTA_NET_RATE)} for q in quarters]
+    liability.append({"quarter": "Total (line 17)", "liability": money(sum(q["liability"] for q in liability)),
+                      "total": True})
+    sections = [
+        {"key": "lines", "title": f"Form 940 - {year}", "kind": "rows", "rows": lines},
+        {"key": "employees", "title": "FUTA wages by employee", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["payments", "Payments", "currency"],
+                     ["excess", f"Over ${wage_base:,.0f}", "currency"], ["taxable", "Taxable FUTA wages", "currency"]],
+         "rows": out_rows},
+        {"key": "liability", "title": "16 FUTA liability by quarter", "kind": "table",
+         "columns": [["quarter", "Quarter", "text"], ["liability", "FUTA liability", "currency"]], "rows": liability},
+    ]
+    return {"formSections": sections, "warnings": warnings, "tax": tax}
+
+
+def pr_w2pr_sections(employee_name: str, ssn, boxes: dict, year: int) -> dict:
+    """499R-2 / W-2PR (specimen: per employee, wages, Hacienda tax, Social Security and Medicare, SINOT)."""
+    rows = [
+        {"key": "employee", "label": "Employee", "value": employee_name},
+        {"key": "ssn", "label": "Social Security number", "value": mask_id(ssn)},
+        {"key": "wages", "label": "Wages paid", "value": money(boxes["box_wages"]), "type": "currency"},
+        {"key": "prTax", "label": "Puerto Rico income tax withheld", "value": money(boxes["box_pr_tax_withheld"]),
+         "type": "currency"},
+        {"key": "ssWages", "label": "Social Security wages", "value": money(boxes["box_ss_wages"]), "type": "currency"},
+        {"key": "ssTax", "label": "Social Security tax withheld", "value": money(boxes["box_ss_tax"]), "type": "currency"},
+        {"key": "medicareWages", "label": "Medicare wages", "value": money(boxes["box_medicare_wages"]),
+         "type": "currency"},
+        {"key": "medicareTax", "label": "Medicare tax withheld", "value": money(boxes["box_medicare_tax"]),
+         "type": "currency"},
+        {"key": "sinot", "label": "SINOT (disability insurance) withheld", "value": money(boxes["box_sinot"]),
+         "type": "currency"},
+    ]
+    warnings = [] if ssn else [warning("WARNING", "SSN_MISSING",
+                                       f"No Social Security number is recorded for {employee_name}. Hacienda and the "
+                                       f"SSA match the W-2PR by SSN. Add it under {EMPLOYEE_FIX}.")]
+    if not boxes["box_wages"]:
+        warnings.append(warning("INFO", "NO_PR_PAY", f"No finalized Puerto Rico pay for {employee_name} in {year}."))
+    sections = [{"key": "boxes", "title": f"499R-2 / W-2PR - {year}", "kind": "rows", "rows": rows,
+                 "note": "Year totals from finalized Puerto Rico payslips paid in the calendar year."}]
+    return {"formSections": sections, "warnings": warnings}
+
+
+def pr_499r3_sections(quarters: list, w2pr_total, deposits: float, deposits_recorded: bool, year: int) -> dict:
+    """499R-3 (specimen: annual reconciliation): Q1-Q4 tax withheld against the 499R-1B returns, the W-2PR total and
+    the deposits recorded. quarters: the existing generator's rows {quarter, wages, prTaxWithheld, r1bTaxWithheld, status}."""
+    status_text = {"MATCHED": "Matches", "MISMATCH": "Differs - generate 499R-1B again",
+                   "R1B_MISSING": "499R-1B not generated", "NO_PAYROLL": "No payroll"}
+    rows = [{"quarter": f"Q{q['quarter']}", "wages": money(q["wages"]), "prTax": money(q["prTaxWithheld"]),
+             "r1b": money(q["r1bTaxWithheld"]) if q["r1bTaxWithheld"] is not None else NOT_RECORDED,
+             "result": status_text.get(q["status"], q["status"])} for q in quarters]
+    withheld = money(sum(q["prTaxWithheld"] for q in quarters))
+    rows.append({"quarter": "Year", "wages": money(sum(q["wages"] for q in quarters)), "prTax": withheld, "r1b": "",
+                 "result": "", "total": True})
+    warnings = []
+    missing = [f"Q{q['quarter']}" for q in quarters if q["status"] == "R1B_MISSING"]
+    if missing:
+        warnings.append(warning("WARNING", "R1B_NOT_GENERATED",
+                                f"No 499R-1B is generated for {', '.join(missing)} {year}. Generate it under "
+                                "Payroll -> Reports -> Puerto Rico -> 499R-1B."))
+    differs = [f"Q{q['quarter']}" for q in quarters if q["status"] == "MISMATCH"]
+    if differs:
+        warnings.append(warning("WARNING", "R1B_DIFFERS",
+                                f"The 499R-1B for {', '.join(differs)} no longer matches finalized payroll. Generate it again."))
+    if w2pr_total is not None and abs(money(w2pr_total) - withheld) >= 0.01:
+        warnings.append(warning("WARNING", "W2PR_DIFFERS",
+                                f"W-2PR statements show {money(w2pr_total):,.2f} withheld; the quarters show "
+                                f"{withheld:,.2f}. Generate the W-2PR statements again."))
+    if not deposits_recorded and withheld:
+        warnings.append(warning("WARNING", "DEPOSIT_NOT_RECORDED",
+                                f"No Hacienda deposit is recorded for {year}. Record them under {PR_RECORDS_FIX} -> "
+                                "Hacienda deposit."))
+    elif abs(withheld - deposits) >= 0.01 and withheld:
+        warnings.append(warning("WARNING", "DEPOSITS_DIFFER",
+                                f"Tax withheld in {year} is {withheld:,.2f}; Hacienda deposits recorded total "
+                                f"{deposits:,.2f}."))
+    summary = [
+        {"key": "withheld", "label": "Tax withheld (Q1-Q4)", "value": withheld, "type": "currency"},
+        {"key": "w2pr", "label": "Tax on W-2PR statements", "value": money(w2pr_total) if w2pr_total is not None
+         else NOT_RECORDED, "type": "currency"},
+        {"key": "deposited", "label": "Deposited with Hacienda (recorded)",
+         "value": money(deposits) if deposits_recorded else NOT_RECORDED, "type": "currency"},
+        {"key": "balance", "label": "Balance (withheld - deposited)", "value": money(withheld - deposits),
+         "type": "currency"},
+    ]
+    sections = [
+        {"key": "quarters", "title": f"499R-3 annual reconciliation - {year}", "kind": "table",
+         "columns": [["quarter", "Quarter", "text"], ["wages", "Wages", "currency"], ["prTax", "Tax withheld", "currency"],
+                     ["r1b", "499R-1B", "currency"], ["result", "Result", "text"]], "rows": rows},
+        {"key": "summary", "title": "Withheld, reported and deposited", "kind": "rows", "rows": summary},
+    ]
+    return {"formSections": sections, "warnings": warnings}

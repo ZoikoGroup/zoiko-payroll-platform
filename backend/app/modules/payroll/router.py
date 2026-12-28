@@ -5169,6 +5169,22 @@ def generate_hong_kong_termination_statement(
 # service.generate_us_941/generate_us_940.
 
 @payroll_router.post(
+    "/pr/reports/499r1a", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Puerto Rico 499R-1A (monthly deposit of income tax withheld) for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_pr_499r1a(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_pr_499r1a(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/pr/reports/499r1b", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a Puerto Rico Form 499 R-1B (quarterly Hacienda withholding return) for one calendar quarter",
     dependencies=[Depends(get_current_payroll_operator)],

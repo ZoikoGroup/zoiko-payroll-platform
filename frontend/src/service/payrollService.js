@@ -1931,6 +1931,10 @@ export const generateGyForm2 = async (payload) => {
   });
 };
 
+export const generatePr499r1a = async (payload) =>
+  await api.post("/api/payroll/pr/reports/499r1a", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
 export const generatePr499r1b = async (payload) => {
   return await api.post("/api/payroll/pr/reports/499r1b", {
     report_template_id: payload.reportTemplateId,

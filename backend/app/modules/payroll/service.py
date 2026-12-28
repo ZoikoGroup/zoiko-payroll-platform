@@ -11936,6 +11936,8 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"),
         ("withholding", "Wages & Withholding"),
     ],
+    # Caribbean reports 2 P2 (2026-12-28): 499R-1A monthly deposit, one employer-wide document a month.
+    "PR_499R1A": [("employer_info", "Employer Information"), ("withholding", "Wages, Withholding & Deposit")],
     # Federal Form 941 for a Puerto Rico employer — same box structure as
     # "941" above (FICA is the same federal law), but its own report_type
     # so it is never confused with a mainland US 941 template, and
@@ -13993,6 +13995,7 @@ _CATALOG_GENERATORS = {
     ("GY", "GY_FORM_2"): "gy_form_2",
     ("BS", "BS_C10"): "bs_month",
     **{("PR", t): "pr_quarter" for t in ("PR_499R1B", "PR_941", "PR_DTRH_QUARTERLY")},
+    ("PR", "PR_499R1A"): "pr_month",
     **{("PR", t): "pr_year" for t in ("PR_940", "PR_499R3", "PR_W3PR")},
     **{("PR", t): "pr_employee_year" for t in PR_W2PR_REPORT_TYPES},
     **{("PR", t): "pr_certificate" for t in PR_WITHHOLDING_CERTIFICATE_REPORT_TYPES},
@@ -18133,6 +18136,207 @@ def generate_us_local_eit_annual(
 _PR_499R1B_QUARTER_DUE_DATES = {1: (4, 30), 2: (7, 31), 3: (10, 31), 4: (1, 31)}  # Q4 due date is in the FOLLOWING year
 
 
+# Caribbean reports 2 P2 (2026-12-28): the Puerto Rico forms' sections, checks and due dates (caribbean_reports.py).
+def _pr_items_between(db: Session, organization_id: int, start: date, end: date) -> list:
+    """Finalized Puerto Rico payslips paid between two dates (inclusive)."""
+    return (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(
+            PayslipItem.organization_id == organization_id, PayslipItem.country_code == "PR",
+            PayrollRun.pay_date >= start, PayrollRun.pay_date <= end,
+            PayrollRun.status.in_(_US_REPORT_FINALIZED_STATUSES),
+        )
+        .all()
+    )
+
+
+def _pr_employee_rows(db: Session, organization_id: int, items: list) -> list:
+    """Per employee: wages, Hacienda tax, Social Security / Medicare (both shares), SINOT and FUTA, summed from
+    finalized payslips. The SSN is read for checks only; the stored rows leave it out."""
+    z = Decimal("0")
+    by_employee: dict = {}
+    for i in items:
+        by_employee.setdefault(i.employee_id, []).append(i)
+    employees = _report_employees(db, organization_id, by_employee.keys())
+    rows = []
+    for employee_id, its in by_employee.items():
+        employee = employees.get(employee_id)
+        fields = (employee.compliance_fields if employee else None) or {}
+
+        def total(attr, its=its):
+            return float(sum((getattr(i, attr) or z for i in its), z))
+
+        rows.append({
+            "employeeId": employee_id, "employeeName": employee.name if employee else its[0].employee_name,
+            "ssn": fields.get("ssn"), "wages": float(sum((_income_tax_pay(i) for i in its), z)), "prTax": total("tds"),
+            "ssTax": total("social_security"), "ssTaxEmployer": total("employer_social_security"),
+            "medicare": total("medicare"), "medicareEmployer": total("employer_medicare"),
+            "sinot": total("state_disability_insurance"),
+            "contributionPay": float(sum((_contribution_pay(i) for i in its), z)), "futa": total("employer_futa"),
+        })
+    rows.sort(key=lambda r: r["employeeName"] or "")
+    return rows
+
+
+def _pr_stored_rows(rows: list) -> list:
+    return [{k: v for k, v in r.items() if k != "ssn"} for r in rows]
+
+
+def _pr_pay_date(item):
+    run = getattr(item, "payroll_run", None)
+    return run.pay_date if run is not None else None
+
+
+def _pr_records(db: Session, organization_id: int, record_type: str, period_keys, form: Optional[str] = None) -> list:
+    """Active Puerto Rico payment records for the months given (an IRS deposit only for the return named)."""
+    from app.modules.payroll import statutory_records
+
+    out = []
+    for key in period_keys:
+        for record in statutory_records.active_records(db, organization_id, record_type, key):
+            if form is None or str((record.data or {}).get("form") or "941") == form:
+                out.append(record)
+    return out
+
+
+def _pr_records_total(records: list) -> float:
+    return round(sum(float((r.data or {}).get("amount") or 0) for r in records), 2)
+
+
+def _pr_company(db: Session, organization_id: int):
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    return company, (company.name if company else None), (company.tax_no if company else None)
+
+
+def _pr_details(name, ein, period_label: str, due: date) -> list:
+    from app.modules.payroll import caribbean_reports as cr
+
+    return cr.employee_details(name, [("ein", "Employer identification number", ein)]) + [
+        {"key": "period", "label": "Period", "value": period_label},
+        {"key": "dueDate", "label": "Due date", "value": due.isoformat()},
+    ]
+
+
+def pr_499r1a_due_date(year: int, month: int) -> date:
+    """499R-1A for month M: the 15th of month M+1 (a weekend moves to the Monday)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, 15))
+
+
+def pr_quarter_due_date(year: int, quarter: int) -> date:
+    """499R-1B and Form 941: the last day of the month after the quarter (a weekend moves to the Monday)."""
+    due_month, due_day = _PR_499R1B_QUARTER_DUE_DATES[quarter]
+    return do_next_business_day(date(year + (quarter == 4), due_month, due_day))
+
+
+def _pr_month_keys(year: int, quarter: int) -> list:
+    return [f"{year}-{m:02d}" for m in range(3 * quarter - 2, 3 * quarter + 1)]
+
+
+def generate_pr_499r1a(
+    db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Puerto Rico 499R-1A monthly deposit (Caribbean reports 2 P2, 2026-12-28): the month's Puerto Rico income tax
+    withheld from finalized payslips, per employee, matched to the Hacienda deposit recorded under Statutory records.
+    Never blocks payroll."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template = _do_month_template(db, report_template_id, "PR_499R1A", "generate_pr_499r1a")
+    start, end = _gy_month_date_range(year, month)
+    _company, name, ein = _pr_company(db, organization_id)
+    rows = _pr_employee_rows(db, organization_id, _pr_items_between(db, organization_id, start, end))
+    label = _do_month_label(year, month)
+    payments = _pr_records(db, organization_id, "PR_HACIENDA_DEPOSIT", [f"{year}-{month:02d}"])
+    built = cr.pr_499r1a_sections(rows, payments, label)
+    box_values = {"employer_name": name, "employer_hacienda_ein": ein, "employee_count": len(rows),
+                  "total_wages": built["totals"]["wages"], "total_pr_withholding": built["totals"]["prTax"],
+                  "paid_to_hacienda": built["paid"]}
+    due = pr_499r1a_due_date(year, month)
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "employeeRows": _pr_stored_rows(rows), "dueDate": due.isoformat(),
+        "formDetails": _pr_details(name, ein, label, due),
+        "formSections": built["formSections"],
+        "validation": cr.pr_missing_ein(ein) + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def _pr_499r1b_form(db: Session, organization_id: int, year: int, quarter: int, items: list, name, ein) -> dict:
+    from app.modules.payroll import caribbean_reports as cr
+
+    z = Decimal("0")
+    months = []
+    for key in _pr_month_keys(year, quarter):
+        month = int(key[5:])
+        m_items = [i for i in items if (_pr_pay_date(i) or date.min).month == month]
+        deposits = _pr_records(db, organization_id, "PR_HACIENDA_DEPOSIT", [key])
+        r1a = _latest_period_report(db, organization_id, "PR_499R1A", key)
+        months.append({
+            "label": _do_month_label(year, month),
+            "wages": float(sum((_income_tax_pay(i) for i in m_items), z)),
+            "prTax": float(sum((i.tds or z for i in m_items), z)),
+            "deposited": _pr_records_total(deposits) if deposits else None,
+            "r1a": ((r1a.rendered_data or {}).get("employerTotals") or {}).get("total_pr_withholding") if r1a else None,
+        })
+    built = cr.pr_499r1b_sections(months, f"Q{quarter} {year}")
+    rows = _pr_employee_rows(db, organization_id, items)
+    return {"formDetails": _pr_details(name, ein, f"Q{quarter} {year}", pr_quarter_due_date(year, quarter)),
+            "formSections": built["formSections"],
+            "validation": cr.pr_missing_ein(ein) + cr._pr_ssn_warning(rows) + built["warnings"]}
+
+
+def _pr_941_form(db: Session, organization_id: int, year: int, quarter: int, items: list, name, ein, lines: dict) -> dict:
+    from app.modules.payroll import caribbean_reports as cr
+
+    z = Decimal("0")
+    months = []
+    for key in _pr_month_keys(year, quarter):
+        month = int(key[5:])
+        m_items = [i for i in items if (_pr_pay_date(i) or date.min).month == month]
+        months.append({"label": _do_month_label(year, month), "liability": float(sum(
+            ((i.social_security or z) + (i.employer_social_security or z) + (i.medicare or z) + (i.employer_medicare or z)
+             for i in m_items), z))})
+    deposits = _pr_records(db, organization_id, "PR_IRS_DEPOSIT", _pr_month_keys(year, quarter), form="941")
+    built = cr.pr_941_sections(lines, months, _pr_records_total(deposits), bool(deposits), f"Q{quarter} {year}")
+    due = pr_quarter_due_date(year, quarter)
+    return {"dueDate": due.isoformat(), "formDetails": _pr_details(name, ein, f"Q{quarter} {year}", due),
+            "formSections": built["formSections"] + [
+                {"key": "payments", "title": "IRS deposits recorded (Form 941)", "kind": "table",
+                 "columns": cr.PAYMENT_COLUMNS, "rows": cr.payment_rows(deposits)}],
+            "validation": cr.pr_missing_ein(ein) + built["warnings"]}
+
+
+def _pr_940_form(db: Session, organization_id: int, year: int, items: list, name, ein, wage_base, charged) -> dict:
+    from app.modules.payroll import caribbean_reports as cr
+
+    z = Decimal("0")
+    base = Decimal(str(wage_base))
+    running: dict = {}
+    quarters = {q: z for q in (1, 2, 3, 4)}
+    for item in sorted(items, key=lambda i: (_pr_pay_date(i) or date.min, i.id)):
+        paid_before = running.get(item.employee_id, z)
+        pay = _contribution_pay(item)
+        taxable = max(min(pay, base - paid_before), z)
+        running[item.employee_id] = paid_before + pay
+        pay_date = _pr_pay_date(item)
+        if pay_date:
+            quarters[(pay_date.month - 1) // 3 + 1] += taxable
+    rows = [{"employeeName": r["employeeName"], "payments": r["contributionPay"]}
+            for r in _pr_employee_rows(db, organization_id, items)]
+    deposits = _pr_records(db, organization_id, "PR_IRS_DEPOSIT", [f"{year}-{m:02d}" for m in range(1, 13)], form="940")
+    built = cr.pr_940_sections(rows, float(base), float(charged),
+                               [{"label": f"Q{q}", "taxable": float(v)} for q, v in quarters.items()],
+                               _pr_records_total(deposits), bool(deposits), year)
+    due = do_next_business_day(date(year + 1, 1, 31))
+    return {"dueDate": due.isoformat(), "formDetails": _pr_details(name, ein, f"Calendar year {year}", due),
+            "formSections": built["formSections"] + [
+                {"key": "payments", "title": "IRS deposits recorded (Form 940)", "kind": "table",
+                 "columns": cr.PAYMENT_COLUMNS, "rows": cr.payment_rows(deposits)}],
+            "validation": cr.pr_missing_ein(ein) + built["warnings"], "futaNetTax": built["tax"]}
+
+
 def generate_pr_499r1b(
     db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
     actor_id: Optional[int] = None,
@@ -18182,12 +18386,8 @@ def generate_pr_499r1b(
         "period": {"year": year, "quarter": quarter, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "dueDate": date(due_year, due_month, due_day).isoformat(),
         "employeeCount": employee_count,
-        "knownGaps": [
-            "Deposit-category classification (monthly/semiweekly/quarterly-exception/$100k-next-business-day — "
-            "PR-011) is NOT computed here — no deposits-made ledger exists anywhere in this platform.",
-            "Prior-period corrections (append-only deltas by original statutory period, PR-039) are not yet "
-            "reflected — this reads only currently-committed payslips as of generation time.",
-        ],
+        **_pr_499r1b_form(db, organization_id, year, quarter, period_items,
+                          company.name if company else None, company.tax_no if company else None),
     }
 
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
@@ -18289,14 +18489,11 @@ def generate_pr_941(
         "employer": values,
         "period": {"year": year, "quarter": quarter, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeCount": employee_count,
-        "knownGaps": [
-            "Line 3 (federal income tax withheld) is always $0 — Puerto Rico federal FIT applicability is a "
-            "separate, employee-level determination not yet modeled anywhere in this engine (PR-006's MSRRA/FIT "
-            "applicability routing is disclosed as deferred).",
-            "Lines 5c/5d (regular Medicare vs. Additional Medicare) are combined — same disclosed gap as "
-            "generate_us_941.",
-            "Line 13 (total deposits)/balance due are NOT computed — no deposits-made ledger exists.",
-        ],
+        **_pr_941_form(db, organization_id, year, quarter, period_items, company.name if company else None,
+                       company.tax_no if company else None,
+                       {"employees": employee_count, "wages": float(total_wages), "ssWages": float(ss_wages),
+                        "ssTax": float(total_ss_tax), "medicareWages": float(medicare_wages),
+                        "medicareTax": float(total_medicare_tax)}),
     }
 
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
@@ -18386,11 +18583,8 @@ def generate_pr_940(
         "employer": values,
         "period": {"year": year},
         "employeeCount": employee_count,
-        "knownGaps": [
-            "\"Payments exempt from FUTA tax\" is not modeled — same disclosed gap as generate_us_940.",
-            "Credit-reduction states are not flagged or auto-detected — whatever effective FUTA-equivalent rate "
-            "was actually configured (or the 6.0% gross default) is what futa_tax_due already reflects.",
-        ],
+        **_pr_940_form(db, organization_id, year, year_items, company.name if company else None,
+                       company.tax_no if company else None, futa_wage_base, total_futa_tax),
     }
 
     scope_key = f"PERIOD:{year_start.isoformat()}:{year_end.isoformat()}"
@@ -18526,13 +18720,7 @@ def generate_pr_w2pr(
         },
         "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": values}],
         "taxYear": tax_year,
-        "knownGaps": [
-            "No Act 60/other PR tax-exempt-income boxes are populated — no such classification exists on a "
-            "PR PayslipItem today.",
-            "Dependents/deduction-allowance detail from the employee's own PRWithholdingCertificate is not "
-            "broken out on this statement — only the resulting withheld tax total (box_pr_tax_withheld) is shown.",
-            "Additional Medicare is combined into box_medicare_tax, same disclosed gap as generate_us_w2's Box 6.",
-        ],
+        **_pr_w2pr_form(company, employee, box_values, year_int),
     }
 
     scope_key = f"EMPLOYEE:{employee.id}:{tax_year}"
@@ -18684,14 +18872,42 @@ def generate_pr_499r3(
         "period": {"year": year},
         "totals": box_values,
         "r1bReconciliation": reconciliation,
-        "knownGaps": [
-            "Deposits actually made are not recorded in Zoiko, so the reconciliation is withholding per payslips "
-            "against the generated 499 R-1B returns, not against payments to Hacienda.",
-            "Prior-period corrections (PR-039) are not reflected separately — only currently-committed payslips.",
-        ],
+        **_pr_499r3_form(db, organization_id, year, quarters, company),
     }
     return _pr_save_year_report(db, organization_id, template, year, rendered_data, reconciliation, actor_id)
 
+
+
+def _pr_w2pr_form(company, employee, box_values: dict, year: int) -> dict:
+    from app.modules.payroll import caribbean_reports as cr
+
+    name, ein = (company.name if company else None), (company.tax_no if company else None)
+    ssn = (employee.compliance_fields or {}).get("ssn")
+    built = cr.pr_w2pr_sections(employee.name, ssn, box_values, year)
+    due = do_next_business_day(date(year + 1, 1, 31))
+    return {"dueDate": due.isoformat(), "formDetails": _pr_details(name, ein, f"Calendar year {year}", due),
+            "formSections": built["formSections"], "validation": cr.pr_missing_ein(ein) + built["warnings"]}
+
+
+def _pr_499r3_form(db: Session, organization_id: int, year: int, quarters: list, company) -> dict:
+    from app.modules.payroll import caribbean_reports as cr
+
+    name, ein = (company.name if company else None), (company.tax_no if company else None)
+    w2prs = (db.query(GeneratedReport)
+             .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "PR_W2PR",
+                     GeneratedReport.reporting_year == str(year), GeneratedReport.status == "Generated").all())
+    w2pr_total = None
+    if w2prs:
+        w2pr_total = round(sum(float((((r.rendered_data or {}).get("employees") or [{}])[0].get("values") or {})
+                                     .get("box_pr_tax_withheld") or 0) for r in w2prs), 2)
+    deposits = _pr_records(db, organization_id, "PR_HACIENDA_DEPOSIT", [f"{year}-{m:02d}" for m in range(1, 13)])
+    built = cr.pr_499r3_sections(quarters, w2pr_total, _pr_records_total(deposits), bool(deposits), year)
+    due = do_next_business_day(date(year + 1, 2, 28))
+    return {"dueDate": due.isoformat(), "formDetails": _pr_details(name, ein, f"Calendar year {year}", due),
+            "formSections": built["formSections"] + [
+                {"key": "payments", "title": "Hacienda deposits recorded", "kind": "table",
+                 "columns": cr.PAYMENT_COLUMNS, "rows": cr.payment_rows(deposits)}],
+            "validation": cr.pr_missing_ein(ein) + built["warnings"]}
 
 def generate_pr_w3pr(
     db: Session, organization_id: int, report_template_id: int, year: int,

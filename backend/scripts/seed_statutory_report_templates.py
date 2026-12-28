@@ -320,6 +320,25 @@ def _pr_templates():
         ]),
     ]
     return [
+        # Caribbean reports 2 P2 (2026-12-28): 499R-1A monthly deposit (generate_pr_499r1a).
+        dict(template_key="PR-499R1A", name="Form 499R-1A - Monthly Deposit of Income Tax Withheld",
+             report_type="PR_499R1A", document_scope="AGGREGATE", regulatory_authority="Hacienda",
+             description="Monthly: Puerto Rico income tax withheld from salaries in the month, by employee, matched "
+                         "to the deposit made with Hacienda. Due the 15th of the next month.",
+             components=[
+                 ("employer_info", "Employer Information", [
+                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                     ("employer_hacienda_ein", "Hacienda Employer Identification Number", "text", "EMPLOYER_PROFILE",
+                      "tax_no", None),
+                 ]),
+                 ("withholding", "Wages, Withholding & Deposit", [
+                     ("employee_count", "Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                     ("total_pr_withholding", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds",
+                      "SUM_RUN"),
+                     ("paid_to_hacienda", "Deposited with Hacienda", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+             ]),
         dict(template_key="PR-499R4", name="Form 499 R-4 - Employee Withholding Exemption Certificate",
              report_type="PR_499R4", document_scope="PER_EMPLOYEE", regulatory_authority="Hacienda",
              description="Onboarding / when changed: statement of the employee's Approved withholding exemption "

@@ -635,7 +635,7 @@ def test_pr_seeded_templates_pass_the_component_and_field_allow_lists(db, organi
     creator = _make_user(db, "creator_prseed@test.example.com")
     approver = _make_user(db, "approver_prseed@test.example.com")
     types = [t["report_type"] for t in _pr_templates()]
-    assert types == ["PR_499R4", "PR_499R4_1", "PR_499R3", "PR_W3PR", "PR_W2PR_SSA"]
+    assert types == ["PR_499R1A", "PR_499R4", "PR_499R4_1", "PR_499R3", "PR_W3PR", "PR_W2PR_SSA"]
     for report_type in types:
         assert _seed_pr_template(db, report_type, creator, approver).status == "Active"
 
@@ -758,3 +758,78 @@ def test_pr_filing_calendar_2026_moves_weekend_due_dates_to_the_next_business_da
     for report_type in ("PR_940", "PR_W2PR", "PR_W2PR_SSA", "PR_W3PR"):
         assert rows[(report_type, "ANNUAL")] == date(2027, 2, 1)
     assert rows[("PR_499R3", "ANNUAL")] == date(2027, 3, 1)                                  # 28 Feb 2027 is a Sunday
+
+
+def _seed_pr_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _pr_templates, _seed_template
+
+    (definition,) = [t for t in _pr_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="PR", reporting_year="2026", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_pr_specimen_forms_show_sections_deposits_and_checks(db, organization):
+    """Caribbean reports 2 P2 (2026-12-28). Specimen employee Carmen, US$1,846.15 bi-weekly: Social Security 114.46,
+    Medicare 26.77 each pay. 499R-1A per month matched to the Hacienda deposit; 499R-1B by month with the 499R-1A
+    check; Form 941 lines, monthly liability and IRS deposits; Form 940 at the 0.6% net rate (payroll's gross 6%
+    flagged, pay unchanged); W-2PR boxes with the SSN masked; 499R-3 against the W-2PR and the deposits."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_prp2@test.example.com")
+    approver = _make_user(db, "approver_prp2@test.example.com")
+    _make_company(db, organization.id, country="PR")
+    _make_pr_ss_canonical_rate(db)
+    carmen = PayrollEmployee(organization_id=organization.id, employee_code="PRP2A", name="Carmen Rivera",
+                             country_code="PR", compliance_fields={"ssn": "123-45-6789"})
+    db.add(carmen)
+    db.commit()
+    pay = dict(gross_pay=Decimal("1846.15"), tds=Decimal("160.77"), social_security=Decimal("114.46"),
+               employer_social_security=Decimal("114.46"), medicare=Decimal("26.77"),
+               employer_medicare=Decimal("26.77"), state_disability_insurance=Decimal("5.54"),
+               employer_futa=Decimal("110.77"), total_deductions=Decimal("307.54"), net_pay=Decimal("1538.61"))
+    for day in (date(2026, 1, 16), date(2026, 1, 30)):
+        _make_pr_run_with_payslip(db, organization.id, carmen.id, day, employee_name="Carmen Rivera", **pay)
+    records.record(db, organization.id, record_type="PR_HACIENDA_DEPOSIT", period_key="2026-01",
+                   data={"amount": 321.54, "paidDate": "2026-02-13"})
+    records.record(db, organization.id, record_type="PR_IRS_DEPOSIT", period_key="2026-01",
+                   data={"amount": 564.92, "paidDate": "2026-02-13", "form": "941"})
+
+    r1a = service.generate_pr_499r1a(db, organization.id, _seed_pr_template(db, "PR_499R1A", creator, approver).id,
+                                     2026, 1).rendered_data
+    assert r1a["dueDate"] == "2026-02-16"   # the 15th is a Sunday
+    summary = {r["key"]: r["value"] for r in r1a["formSections"][0]["rows"]}
+    assert summary["prTax"] == 321.54 and summary["paid"] == 321.54 and summary["result"] == "Paid in full"
+    assert r1a["formSections"][1]["rows"][0]["ssn"] == "XXX-XX-6789"
+    assert "ssn" not in r1a["employeeRows"][0]
+
+    r1b = service.generate_pr_499r1b(db, organization.id, _build_pr_499r1b_template(db, creator, approver).id,
+                                     2026, 1).rendered_data
+    january = r1b["formSections"][0]["rows"][0]
+    assert january["prTax"] == 321.54 and january["deposited"] == 321.54 and january["r1a"] == "Matches"
+    assert not [w for w in r1b["validation"] if w["level"] == "WARNING"]
+
+    f941 = service.generate_pr_941(db, organization.id, _build_pr_941_template(db, creator, approver).id, 2026, 1)
+    lines = {r["key"]: r["value"] for r in f941.rendered_data["formSections"][0]["rows"]}
+    assert lines["line5aTax"] == 457.84 and lines["line5cTax"] == 107.08 and lines["line6"] == 564.92
+    assert lines["line13"] == 564.92 and lines["line14"] == 0 and lines["line3"] == 0
+    assert f941.rendered_data["formSections"][1]["rows"][0]["liability"] == 564.92
+    assert not [w for w in f941.rendered_data["validation"] if w["level"] == "WARNING"]
+
+    f940 = service.generate_pr_940(db, organization.id, _build_pr_940_template(db, creator, approver).id, 2026)
+    lines = {r["key"]: r["value"] for r in f940.rendered_data["formSections"][0]["rows"]}
+    assert lines["line7"] == 3692.30 and lines["line8"] == 22.15
+    assert "FUTA_CHARGED_GROSS" in {w["code"] for w in f940.rendered_data["validation"]}
+    assert f940.rendered_data["employer"]["futa_tax_due"] == 221.54   # what payroll charged, unchanged
+
+    w2pr_template = _seed_pr_template(db, "PR_W2PR_SSA", creator, approver)
+    w2pr = service.generate_pr_w2pr(db, organization.id, w2pr_template.id, carmen.id, "2026").rendered_data
+    boxes = {r["key"]: r["value"] for r in w2pr["formSections"][0]["rows"]}
+    assert boxes["ssn"] == "XXX-XX-6789" and boxes["prTax"] == 321.54 and boxes["sinot"] == 11.08
+
+    r3 = service.generate_pr_499r3(db, organization.id, _seed_pr_template(db, "PR_499R3", creator, approver).id,
+                                   2026).rendered_data
+    assert r3["formSections"][0]["rows"][0]["result"] == "Matches"
+    assert not [w for w in r3["validation"] if w["level"] == "WARNING"]

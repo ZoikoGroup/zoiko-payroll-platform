@@ -77,6 +77,7 @@ import {
   generateIndiaForm123,
   generateIndiaForm124,
   generateIndiaForm130,
+  generatePr499r1a,
   generatePr499r1b,
   generatePr499r3,
   generatePr940,
@@ -146,6 +147,7 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   ch_month / ch_year        Switzerland QST declaration per month / AHV-FAK and UVG-KTG reports per year
 //   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
+//   pr_month                  the Puerto Rico 499R-1A monthly deposit
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
 //   us_quarter / us_year      one employer-wide US return per calendar quarter (941, Schedule B) or year (940, 944 / 943 check)
 //   us_w2 / us_w2c / us_w4    US W-2, W-2c and W-4 record per employee and calendar year
@@ -472,6 +474,7 @@ const PERIOD_GENERATORS = {
   CH_QST_DECLARATION: ["month", generateChQstDeclaration],
   CH_AHV_FAK_ANNUAL: ["year", generateChAhvFakAnnual],
   CH_UVG_KTG_ANNUAL: ["year", generateChUvgKtgAnnual],
+  PR_499R1A: ["month", generatePr499r1a],
   PR_499R1B: ["quarter", generatePr499r1b],
   PR_941: ["quarter", generatePr941],
   PR_DTRH_QUARTERLY: ["quarter", generatePrDtrhQuarterly],
@@ -740,7 +743,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
