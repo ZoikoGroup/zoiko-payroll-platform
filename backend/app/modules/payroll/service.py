@@ -43434,7 +43434,12 @@ def delete_payroll_run(db: Session, run_id: int, organization_id: int = None):
         from app.modules.payroll import mexico_run_service as _mx_run
 
         _mx_run.refuse_if_committed(run)
-    if run.status not in (PayrollStatus.DRAFT, PayrollStatus.REVIEW, "Draft", "Review"):
+    # A run with no payslips at all (e.g. the empty Cayman runs saved before the 2026-12-11 guard, then approved / authorized)
+    # pays nobody and holds nothing to keep for audit: it may be deleted at any status before Paid / Closed. Any run with
+    # payslips keeps the Draft / Review rule.
+    _has_payslips = db.query(PayslipItem.id).filter(PayslipItem.payroll_run_id == run.id).first() is not None
+    _empty_and_unpaid = not _has_payslips and run.status not in (PayrollStatus.PAID, PayrollStatus.CLOSED, "Paid", "Closed")
+    if run.status not in (PayrollStatus.DRAFT, PayrollStatus.REVIEW, "Draft", "Review") and not _empty_and_unpaid:
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail="Only Draft or Review runs can be deleted.")
     if getattr(run, "mx_run_type", None) == "CORRECTION":
         from app.modules.payroll import mexico_correction_service as _mx_corr

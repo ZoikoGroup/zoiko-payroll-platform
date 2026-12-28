@@ -13,7 +13,7 @@ import {
   previewPayrollRun,
   CALCULATION_MODE_LABELS,
 } from "../../../service/payrollService";
-import { getCurrencyForJurisdiction, formatCurrency, getCountryNameFromCode, PREFIXED_DOLLAR_CURRENCIES } from "../../../utils/currency";
+import { getCurrencyForJurisdiction, formatCurrency, getCountryNameFromCode, createCurrencyFormatterForCode } from "../../../utils/currency";
 import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
 import { ATTENDANCE_OVERRIDE_MIN_REASON } from "./AttendanceReadinessPanel";
@@ -38,22 +38,11 @@ const WIZARD_STEPS = [
   { id: 4, label: "Process", icon: Play },
 ];
 
-function createCurrencyFormatter(currencyInfo) {
-  if (!currencyInfo) {
-    // Unrecognized jurisdiction — fall back to the shared currency util's
-    // own default rather than hardcoding a specific country's currency.
-    return (n) => (n == null ? "—" : formatCurrency(n));
-  }
-  return (n) => {
-    if (n == null) return "—";
-    // Singapore (Bug 14A): "S$", the same as the payslip, never en-SG's bare "$".
-    if (PREFIXED_DOLLAR_CURRENCIES.has(currencyInfo.code)) return formatCurrency(n, currencyInfo.code);
-    return new Intl.NumberFormat(currencyInfo.locale || "en-US", {
-      style: "currency",
-      currency: currencyInfo.code,
-      maximumFractionDigits: currencyInfo.decimalDigits ?? 2,
-    }).format(n);
-  };
+// The org's money format: the shared one-format-per-country helper (same as the payslip and PDF). The browser's own Intl format
+// printed a bare "$" for KYD (en-KY) and S$ only by a special case; an unrecognized jurisdiction falls back to the shared default.
+function createCurrencyFormatter(currencyInfo, country) {
+  if (!currencyInfo) return (n) => (n == null ? "—" : formatCurrency(n));
+  return createCurrencyFormatterForCode(currencyInfo.code, country);
 }
 
 export default function PayrollRunsPage() {
@@ -186,7 +175,7 @@ export default function PayrollRunsPage() {
   const calculationMode = calculationModeOverride ?? contextCalculationMode;
 
   const currencyInfo = useMemo(() => getCurrencyForJurisdiction(jurisdictionCountry), [jurisdictionCountry]);
-  const fmtCurrency = useMemo(() => createCurrencyFormatter(currencyInfo), [currencyInfo]);
+  const fmtCurrency = useMemo(() => createCurrencyFormatter(currencyInfo, jurisdictionCountry), [currencyInfo, jurisdictionCountry]);
 
   const loadRuns = useCallback(async () => {
     const data = await fetchRuns();

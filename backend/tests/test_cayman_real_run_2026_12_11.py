@@ -125,3 +125,43 @@ def test_a_run_with_payslips_still_advances(db, ky_org):
     run = service.create_payroll_run(db, None, _create([e.id for e in emps]), ky_org.id)
     run = service.advance_payroll_run_status(db, run.id, None, ky_org.id)
     assert str(getattr(run.status, "value", run.status)) != "Draft"
+
+
+def test_an_empty_approved_or_authorized_run_can_be_deleted_but_not_a_paid_one(db, ky_org):
+    """2026-12-28: four empty Cayman runs (0 employees, $0.00) saved before the guard and then approved / authorized could never be
+    removed ("Only Draft or Review runs can be deleted"). A run with no payslips may now be deleted before Paid / Closed."""
+    from fastapi import HTTPException
+
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollRun
+
+    runs = {}
+    for month, status in ((9, "Approved"), (10, "Authorized"), (11, "Paid")):
+        r = PayrollRun(organization_id=ky_org.id, period_label=f"2026-{month}", period_start=date(2026, month, 1),
+                       period_end=date(2026, month, 28), pay_date=date(2026, month, 28), status=status)
+        db.add(r)
+        runs[status] = r
+    db.commit()
+    ids = {k: r.id for k, r in runs.items()}
+    service.delete_payroll_run(db, ids["Approved"], ky_org.id)
+    service.delete_payroll_run(db, ids["Authorized"], ky_org.id)
+    with pytest.raises(HTTPException) as exc:
+        service.delete_payroll_run(db, ids["Paid"], ky_org.id)
+    assert exc.value.status_code == 409
+    remaining = {r.id for r in db.query(PayrollRun).filter(PayrollRun.organization_id == ky_org.id)}
+    assert remaining == {ids["Paid"]}
+
+
+def test_a_run_with_payslips_keeps_the_draft_or_review_delete_rule(db, ky_org):
+    from fastapi import HTTPException
+
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollRun
+
+    emps = _employees(db, ky_org.id)
+    run = service.create_payroll_run(db, None, _create([e.id for e in emps]), ky_org.id)
+    db.query(PayrollRun).filter(PayrollRun.id == run.id).update({"status": "Approved"})
+    db.commit()
+    with pytest.raises(HTTPException) as exc:
+        service.delete_payroll_run(db, run.id, ky_org.id)
+    assert exc.value.status_code == 409 and "Only Draft or Review" in str(exc.value.detail)
