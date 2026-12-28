@@ -1981,6 +1981,42 @@ export const generateBsC10 = async (payload) => {
   });
 };
 
+// Caribbean reports P5 (2026-12-27): Cayman Islands pension and health reports, one per month.
+export const generateKyPensionSubmission = async (payload) =>
+  await api.post("/api/payroll/ky/reports/pension-submission", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateKyPensionEvents = async (payload) =>
+  await api.post("/api/payroll/ky/reports/pension-events", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateKyPensionRecon = async (payload) =>
+  await api.post("/api/payroll/ky/reports/pension-recon", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateKyHealthRegister = async (payload) =>
+  await api.post("/api/payroll/ky/reports/health-register", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateKyHealthPremium = async (payload) =>
+  await api.post("/api/payroll/ky/reports/health-premium", {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+
+// Caribbean reports P4 (2026-12-27): NIB payment and arrears per month; annual NIB statement per employee and year.
+export const generateBsNibArrears = async (payload) => {
+  return await api.post("/api/payroll/bahamas/reports/nib-arrears", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBsNibAnnualStatement = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/bahamas/reports/nib-annual-statement", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
+
 export const generateBsNibPaymentEvidence = async (payload) => {
   return await api.post("/api/payroll/bahamas/reports/nib-payment-evidence", {
     report_template_id: payload.reportTemplateId,
@@ -2027,6 +2063,22 @@ export const generateDoTssNovelties = async (payload) => {
     report_template_id: payload.reportTemplateId,
     year: payload.year,
     month: payload.month,
+  });
+};
+
+// Caribbean reports P2 (2026-12-27): IR-17 per month, IR-13 annual declaration per calendar year.
+export const generateDoIr17 = async (payload) => {
+  return await api.post("/api/payroll/do/reports/ir17", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoIr13Annual = async (payload) => {
+  return await api.post("/api/payroll/do/reports/ir13-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
   });
 };
 
@@ -2203,6 +2255,14 @@ export const generateBbAnnualPayeReturn = async (payload) => {
   return await api.post("/api/payroll/barbados/reports/annual-paye-return", {
     report_template_id: payload.reportTemplateId,
     year: payload.year,
+  });
+};
+
+// Caribbean reports P3 (2026-12-27): A47:001 Employee Declaration per employee.
+export const generateBbA47001 = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/a47-001", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
   });
 };
 
@@ -4105,10 +4165,17 @@ export const publishPayslipTemplate = (id) => api.post(`${PST}/${id}/publish`, {
 export const archivePayslipTemplate = (id) => api.delete(`${PST}/${id}`);
 export const previewPayslipTemplate = (payload) => api.post(`${PST}/preview`, payload);
 export const importPayslipTemplate = (formData) => api.post(`${PST}/import`, formData);
-export const assignPayslipTemplate = (templateId, country) =>
-  api.post(`${PST}/assignments`, { templateId, country: country || "ALL" });
-export const unassignPayslipTemplate = (country) =>
-  api.delete(`${PST}/assignments/${encodeURIComponent(country || "ALL")}`);
+// Lists the file's own placeholders ({{ x }}, [[x]], <<x>>) with a suggested field; nothing is stored.
+export const analyzePayslipTemplateImport = (formData) => api.post(`${PST}/import/analyze`, formData);
+// scope (optional): { scopeType: "ORG_DEFAULT" | "COUNTRY" | "CATEGORY" | "EMPLOYEE", employeeId?, category? }.
+export const assignPayslipTemplate = (templateId, country, scope = {}) =>
+  api.post(`${PST}/assignments`, { templateId, country: country || "ALL", ...scope });
+// key: a scope key from the assignments list (EMPLOYEE:42, CATEGORY:intern, COUNTRY:IN, ORG_DEFAULT) or a country / ALL.
+export const unassignPayslipTemplate = (key) =>
+  api.delete(`${PST}/assignments/${encodeURIComponent(key || "ALL")}`);
+export const getPayslipTemplateVersions = (id) => api.get(`${PST}/${id}/versions`);
+export const duplicatePayslipTemplate = (id) => api.post(`${PST}/${id}/duplicate`, {});
+export const deactivatePayslipTemplate = (id) => api.post(`${PST}/${id}/deactivate`, {});
 // 404 (no template assigned) / 409 (payslip not representable) -> show the standard payslip.
 export const getPayslipRenderedHtml = (payslipId) => api.get(`/api/payroll/payslips/${payslipId}/rendered`);
 // Sample PDF of a template (sample data): what a downloaded payslip will look like.

@@ -137,7 +137,10 @@ def test_sensitive_field_set_only_gains_mexican_keys():
     assert SENSITIVE_COMPLIANCE_FIELDS - before == {
         "rfc", "curp", "nss", "clabe", "cpf", "pis_nis", "pix_key", "codice_fiscale"}
     for cls in _STRATEGIES.values():                                     # no other country uses these keys
-        assert not {"rfc", "curp", "nss", "clabe"} & set(cls.FIELD_SPECS), cls.country_code
+        # The Dominican Republic's TSS social security number (Caribbean reports P1, 2026-12-27) is also "nss":
+        # the same kind of number, so it shares the key and is masked like Mexico's.
+        own = {"nss"} if cls.country_code == "DO" else set()
+        assert not ({"rfc", "curp", "nss", "clabe"} - own) & set(cls.FIELD_SPECS), cls.country_code
 
 
 def test_bank_routing_other_countries_unchanged():

@@ -70,7 +70,12 @@ export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "FPS", "EPS"
   "AU_SG_EXCEPTIONS", "AU_INCOME_STATEMENT", "AU_TFN_DECLARATION",
   // United States specimen pack, Category A (2026-12-24).
   "941", "US_941_SCHEDULE_B", "US_944_943_CHECK", "940", "US_STATE_WH_RETURN", "US_STATE_WH_ANNUAL", "US_LOCAL_EIT_RETURN",
-  "US_LOCAL_EIT_ANNUAL", "W2", "W3", "W2C", "W3C", "W4"];
+  "US_LOCAL_EIT_ANNUAL", "W2", "W3", "W2C", "W3C", "W4",
+  // Caribbean specimen packs, Categories A and B (2026-12-27).
+  "DO_IR4", "DO_IR3", "IR13", "DO_IR17", "DO_TSS_SUIR", "DO_TSS_PAYMENT",
+  "BB_A47_001", "BB_TAMIS_MONTHLY_PAYE", "BB_ANNUAL_PAYE_RETURN", "BB_NIS_EARNINGS_SCHEDULE",
+  "BS_C10", "BS_NIB_ANNUAL_STATEMENT", "BS_NIB_ARREARS",
+  "KY_PENSION_SUBMISSION", "KY_PENSION_EVENTS", "KY_PENSION_RECON", "KY_HEALTH_REGISTER", "KY_HEALTH_PREMIUM"];
 
 export function formPdfRegion(generatedReport) {
   const type = generatedReport?.reportType;

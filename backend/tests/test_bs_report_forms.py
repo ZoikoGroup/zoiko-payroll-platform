@@ -230,8 +230,9 @@ def test_bs_filing_calendar_2026_c10_due_15th_of_next_month():
     from scripts.seed_statutory_report_templates import bs_filing_calendar_2026
 
     rows = {(r[0], r[1]): r[3] for r in bs_filing_calendar_2026()}
-    assert len(rows) == 12
-    assert {r[0] for r in rows} == {"BS_C10"}
+    assert len(rows) == 24
+    assert {r[0] for r in rows} == {"BS_C10", "BS_NIB_ARREARS"}
+    assert rows[("BS_NIB_ARREARS", "2026-05")] == rows[("BS_C10", "2026-05")]
     assert rows[("BS_C10", "2026-01")] == date(2026, 2, 15)
     assert rows[("BS_C10", "2026-12")] == date(2027, 1, 15)
     assert service.bs_nib_payment_due_date(2026, 6) == date(2026, 7, 15)
@@ -254,7 +255,8 @@ def test_bs_seeded_record_templates_pass_the_component_and_field_allow_lists(db,
     creator = _make_user(db, "creator_bsseed@test.example.com")
     approver = _make_user(db, "approver_bsseed@test.example.com")
     types = [t["report_type"] for t in _bs_templates()]
-    assert types == ["BS_PAYSLIP", "BS_WAGE_REGISTER", "BS_BANK_PAYMENT", "BS_PAYROLL_JOURNAL", "BS_NIB_PAYMENT_EVIDENCE"]
+    assert types == ["BS_PAYSLIP", "BS_WAGE_REGISTER", "BS_BANK_PAYMENT", "BS_PAYROLL_JOURNAL", "BS_NIB_PAYMENT_EVIDENCE",
+                     "BS_NIB_ARREARS", "BS_NIB_ANNUAL_STATEMENT"]
     for report_type in types:
         template = _seed_bs_template(db, report_type, creator, approver)
         assert template.status == "Active" and template.jurisdiction_country == "BS"
@@ -279,3 +281,62 @@ def test_bs_bank_payment_statement_masks_the_account_number(db, organization):
     assert row["values"]["net_pay"] == 95350.0
     assert generated.rendered_data["employer"]["total_net_pay"] == 95350.0
     assert "0012345678" not in str(generated.rendered_data)
+
+
+# ── Caribbean reports P4 (2026-12-27): C10 schedule, annual NIB statement, payment and arrears ────────────────────
+
+def test_bs_specimen_c10_arrears_and_annual_statement(db, organization):
+    """Specimen employee Marcus: B$3,800 a month, insurable wages capped at the monthly ceiling, NIB employee 167.25.
+    C10 matches the NIB payment; the arrears reconciliation adds an arrears item (employer borne) to the amount due;
+    the annual statement totals the year by quarter with the weeks credited."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_bsp4@test.example.com")
+    approver = _make_user(db, "approver_bsp4@test.example.com")
+    _make_company(db, organization.id, country="BS")
+    marcus = _make_bs_employee(db, organization.id, code="BSP4A", name="Marcus Rolle", country_code="BS")
+    for month in (4, 5, 7):
+        _make_bs_run_with_payslip(db, organization.id, marcus.id, date(2026, month, 28), employee_name="Marcus Rolle",
+                                  gross_pay=3800, social_security=167.25, employer_social_security=239.20)
+
+    c10_template = _build_bs_c10_template(db, creator, approver)
+    records.record(db, organization.id, record_type="BS_NIB_PAYMENT", period_key="2026-05",
+                   data={"amount": 406.45, "paidDate": "2026-06-12", "reference": "NIB-5"})
+    c10 = service.generate_bs_c10(db, organization.id, c10_template.id, 2026, 5, actor_id=creator.id).rendered_data
+    rows = {r["employee"]: r for r in c10["formSections"][0]["rows"]}
+    assert (rows["Marcus Rolle"]["insurable"], rows["Marcus Rolle"]["nibEmployee"]) == (3597.0, 167.25)
+    assert rows["Marcus Rolle"]["totalNib"] == 406.45 and rows["Marcus Rolle"]["nib"] == "XXB-001"
+    assert {r["key"]: r["value"] for r in c10["formSections"][1]["rows"]}["result"] == "Paid in full"
+    assert c10["dueDate"] == "2026-06-15" and "NIB_EMPLOYER_MISSING" in [w["code"] for w in c10["validation"]]
+
+    records.record(db, organization.id, record_type="BS_NIB_ARREARS_ITEM", period_key="2026-05", employee_id=marcus.id,
+                   data={"amount": 50, "paidWithMonth": "2026-06", "treatment": "Borne by the employer"})
+    arrears = service.generate_bs_nib_arrears(
+        db, organization.id, _seed_bs_template(db, "BS_NIB_ARREARS", creator, approver).id, 2026, 5,
+        actor_id=creator.id).rendered_data
+    arow = {r["employee"]: r for r in arrears["formSections"][0]["rows"]}["Marcus Rolle"]
+    assert (arow["arrears"], arow["totalDue"]) == (50.0, 456.45)
+    codes = [w["code"] for w in arrears["validation"]]
+    assert "PAYMENT_SHORT" in codes and "ARREARS_EMPLOYER_BORNE" in codes
+
+    statement = service.generate_bs_nib_annual_statement(
+        db, organization.id, _seed_bs_template(db, "BS_NIB_ANNUAL_STATEMENT", creator, approver).id, marcus.id, "2026",
+        actor_id=creator.id)
+    quarters = {r["quarter"]: r for r in statement.rendered_data["formSections"][1]["rows"]}
+    assert quarters["Q2 2026"]["weeks"] == 4 + 4                 # Mondays in April and May 2026
+    assert quarters["Q3 2026"]["nibEmployee"] == 167.25 and quarters["Q1 2026"]["weeks"] == 0
+    assert quarters["Total"]["nibEmployee"] == 501.75 and statement.reporting_year == "2026"
+    assert service._catalog_generator("BS", "BS_NIB_ANNUAL_STATEMENT") == "bs_employee_year"
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def _assert_form_pdfs_print(db, organization_id):
+    """Caribbean reports P6: every form generated in the test prints as a form-style PDF."""
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    reports = [r for r in db.query(GeneratedReport).filter(GeneratedReport.organization_id == organization_id).all()
+               if r.report_type in uk_ca_form_pdf.FORMS]
+    assert reports
+    for r in reports:
+        assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization_id, r)[:4] == b"%PDF", r.report_type

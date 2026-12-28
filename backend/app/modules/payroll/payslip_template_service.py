@@ -91,7 +91,7 @@ _CLASSIC_NAVY_HTML = """<div class="payslip">
                                {"label": "Account", "value": employee.bank_account}] if config.showEmployeeBank else []) %}
   <table class="ps-details" width="100%">
     {% for row in details | batch(3, {"label": "", "value": ""}) %}<tr>
-      {% for f in row %}<td width="33%"><span class="ps-label">{{ f.label }}</span><br><strong>{{ f.value or ("-" if f.label else "") }}</strong></td>{% endfor %}
+      {% for f in row %}<td width="33%"><span class="ps-label">{{ f.label }}</span><br><strong>{{ f.value or (empty_text if f.label else "") }}</strong></td>{% endfor %}
     </tr>{% endfor %}
   </table>
 
@@ -174,7 +174,7 @@ _MODERN_EMERALD_HTML = """<div class="payslip">
                               if config.showEmployeeBank else []) %}
   <table class="ps-employee" width="100%">
     {% for row in details | batch(4, {"label": "", "value": ""}) %}<tr>
-      {% for f in row %}<td width="25%"><span class="ps-label">{{ f.label | upper }}</span><br><strong>{{ f.value or ("-" if f.label else "") }}</strong></td>{% endfor %}
+      {% for f in row %}<td width="25%"><span class="ps-label">{{ f.label | upper }}</span><br><strong>{{ f.value or (empty_text if f.label else "") }}</strong></td>{% endfor %}
     </tr>{% endfor %}
   </table>
 
@@ -240,6 +240,553 @@ DEFAULT_CONFIG = {
     "disclaimerText": "This is a computer-generated payslip and does not require a signature.",
 }
 
+# ── Section designer (Payslip templates phase 2) ─────────────────────────────
+# configuration_json["layout"]: which sections a "Zoiko Sections" template
+# shows, in which order, with which headings, plus columns / font / spacing /
+# borders / logo position / page. Presentation only: the sections print the
+# payslip's own values. Mandatory sections can never be hidden.
+SECTION_KEYS = ("header", "employee", "earnings", "deductions", "employer", "gross", "total_deductions", "net",
+                "payment", "notes", "statutory", "footer")
+MANDATORY_SECTIONS = frozenset({"header", "employee", "earnings", "deductions", "gross", "total_deductions", "net",
+                                "statutory"})
+SECTION_DEFAULT_LABELS = {
+    "header": "Payslip", "employee": "Employee details", "earnings": "Earnings", "deductions": "Deductions",
+    "employer": "Employer contributions", "gross": "Gross pay", "total_deductions": "Total deductions",
+    "net": "Net pay", "payment": "Payment", "notes": "Notes", "statutory": "Statutory information", "footer": "",
+}
+SECTION_HINTS = {
+    "header": "Logo, company name, address and tax ID, pay period and pay date",
+    "employee": "Name, employee ID, designation, department, joining date, payslip number, days",
+    "earnings": "Every earnings line of the payslip",
+    "deductions": "Every employee deduction line of the payslip",
+    "employer": "Employer-paid amounts the payslip holds (never taken off net pay); hidden when there are none",
+    "gross": "Gross pay", "total_deductions": "Total employee deductions", "net": "Net pay (and in words)",
+    "payment": "Payment method, pay date, payment status and (if shown) bank details",
+    "notes": "Your organisation's note, the payroll period's note, the employee's note and a payment note; "
+             "hidden when all are empty",
+    "statutory": "The country's identifiers and declaration printed on the standard payslip (mandatory); "
+                 "hidden only when there are none",
+    "footer": "Footer text and the date the payslip was generated",
+}
+_LAYOUT_CHOICES = {
+    "fontFamily": ("sans", "serif"), "align": ("left", "center"), "logoPosition": ("left", "center", "right"),
+    "borders": ("lines", "boxed", "none"), "spacing": ("compact", "normal", "relaxed"),
+    "employerWhenEmpty": ("hide", "nil"),
+}
+_PAGE_CHOICES = {"size": ("A4", "Letter"), "orientation": ("portrait", "landscape")}
+DEFAULT_LAYOUT = {
+    "sections": [{"key": k, "visible": True, "label": SECTION_DEFAULT_LABELS[k]} for k in SECTION_KEYS],
+    "columns": 2, "fontFamily": "sans", "fontSize": 10, "align": "left", "logoPosition": "left",
+    "borders": "lines", "spacing": "normal", "amountWidth": 30,
+    "page": {"size": "A4", "orientation": "portrait", "marginMm": 10},
+    "notesText": "",
+    "paymentNote": "",
+    "employerWhenEmpty": "hide",
+}
+
+
+def layout_sections() -> List[dict]:
+    """The designer's section list (for the editor)."""
+    return [{"key": k, "label": SECTION_DEFAULT_LABELS[k], "mandatory": k in MANDATORY_SECTIONS,
+             "hint": SECTION_HINTS[k]} for k in SECTION_KEYS]
+
+
+def _int_in(value, lo: int, hi: int, name: str) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise _bad_request(f"layout.{name} must be a whole number from {lo} to {hi}.")
+    if not lo <= n <= hi:
+        raise _bad_request(f"layout.{name} must be a whole number from {lo} to {hi}.")
+    return n
+
+
+def normalize_layout(layout) -> dict:
+    """Validated layout: known sections only, each once, missing ones appended
+    (visible); mandatory sections always visible; every choice checked."""
+    if not isinstance(layout, dict):
+        raise _bad_request("layout must be an object.")
+    out = {**DEFAULT_LAYOUT, "page": {**DEFAULT_LAYOUT["page"]}}
+    seen, sections = set(), []
+    for item in layout.get("sections") or []:
+        key = (item or {}).get("key") if isinstance(item, dict) else None
+        if key not in SECTION_KEYS or key in seen:
+            continue
+        seen.add(key)
+        label = clean_label(item.get("label") if item.get("label") is not None else SECTION_DEFAULT_LABELS[key], 60)
+        sections.append({"key": key, "visible": True if key in MANDATORY_SECTIONS else bool(item.get("visible", True)),
+                         "label": label})
+    for key in SECTION_KEYS:
+        if key not in seen:
+            sections.append({"key": key, "visible": True, "label": SECTION_DEFAULT_LABELS[key]})
+    out["sections"] = sections
+    for name, choices in _LAYOUT_CHOICES.items():
+        if name in layout:
+            if layout[name] not in choices:
+                raise _bad_request(f"layout.{name} must be one of: {', '.join(choices)}.")
+            out[name] = layout[name]
+    if "columns" in layout:
+        out["columns"] = _int_in(layout["columns"], 1, 2, "columns")
+    if "fontSize" in layout:
+        out["fontSize"] = _int_in(layout["fontSize"], 8, 14, "fontSize")
+    if "amountWidth" in layout:
+        out["amountWidth"] = _int_in(layout["amountWidth"], 15, 50, "amountWidth")
+    page = layout.get("page") or {}
+    if not isinstance(page, dict):
+        raise _bad_request("layout.page must be an object.")
+    for name, choices in _PAGE_CHOICES.items():
+        if name in page:
+            if page[name] not in choices:
+                raise _bad_request(f"layout.page.{name} must be one of: {', '.join(choices)}.")
+            out["page"][name] = page[name]
+    if "marginMm" in page:
+        out["page"]["marginMm"] = _int_in(page["marginMm"], 5, 25, "page.marginMm")
+    out["notesText"] = str(layout.get("notesText") or "")[:1000]
+    out["paymentNote"] = str(layout.get("paymentNote") or "")[:300]
+    return out
+
+
+# ── Read-only data sections (Phase 3) ────────────────────────────────────────
+# Employer-paid amounts: the same payslip fields, in the same order, as the run
+# detail panel's "Employer contributions" (RunDetailPanel.jsx), with the same
+# per-country labels (utils/jurisdictionLabels.js). Shown only; never part of
+# gross, deductions, net pay or the tie-out. A country whose employer amounts
+# live only in its calculation snapshot (FR, NL, SE, CH, IE, MX, ...) shows none.
+_NEUTRAL_LABEL_COUNTRIES = frozenset({"FR", "AE", "NZ", "JP"})
+_EMPLOYER_CONTRIBUTIONS = (
+    ("employerPf", "employer_pf", "Employer PF", {"DE": "Employer Pension Insurance"},
+     "Employer statutory contributions"),
+    ("employerEsi", "employer_esi", "Employer ESI",
+     {"DE": "Employer Social Insurance", "CA": "Employer EI Contribution", "ZA": "UIF (Employer)",
+      "PL": "ZUS (Employer: pension, disability, accident)", "MY": "SOCSO + EIS (Employer)",
+      "BE": "ONSS/RSZ (Employer)"}, "Employer social insurance"),
+    ("employerSs", "employer_social_security", "Employer Social Security",
+     {"CA": "Employer CPP Contribution", "BR": "CPP (Employer INSS)", "SA": "GOSI SANED / Unemployment (Employer)"},
+     None),
+    ("employerMedicare", "employer_medicare", "Employer Medicare", {}, None),
+    ("employerPension", "employer_pension", "Employer Pension",
+     {"AU": "Superannuation (Employer)", "HK": "MPF Mandatory Contribution (Employer)",
+      "SA": "GOSI Pension (Employer)", "PL": "PPK (Employer)", "MY": "EPF (Employer)",
+      "KY": "Mandatory Pension (Employer)"}, None),
+    ("employerOccupationalHazard", "employer_occupational_hazard", "Occupational Hazards (Employer)",
+     {"SA": "GOSI Occupational Hazards (Employer)"}, None),
+    ("employerNi", "employer_ni", "Employer National Insurance", {}, None),
+    ("employerPayrollTax", "employer_payroll_tax", "Employer Payroll Tax",
+     {"AU": "State Payroll Tax (Employer)", "ZA": "SDL (Employer)", "PL": "FP/FS, FGŚP, FEP (Employer)",
+      "MY": "HRD Levy (Employer)"}, "Employer levies"),
+    ("employerApprenticeshipLevy", "employer_apprenticeship_levy", "Apprenticeship Levy", {}, None),
+    ("employerFuta", "employer_futa", "FUTA (Employer)", {}, None),
+    ("employerSui", "employer_sui", "SUI (Employer)", {}, None),
+    ("employerStateProgramContributions", "employer_state_programs", "State Payroll Programs (Employer)", {}, None),
+)
+_EMPLOYER_BY_KEY = {row[0]: row for row in _EMPLOYER_CONTRIBUTIONS}
+# The preview's illustrative employer line per country (none where real payslips have none).
+_SAMPLE_EMPLOYER = {"IN": "employerPf", "DE": "employerPf", "UK": "employerNi", "US": "employerSs",
+                    "CA": "employerSs", "AU": "employerPension", "HK": "employerPension", "SA": "employerPension",
+                    "MY": "employerPension", "KY": "employerPension", "PL": "employerEsi", "ZA": "employerEsi"}
+# Extra wording the standard payslip prints for a country (its footer guidance line).
+_STATUTORY_DECLARATIONS = {
+    "UK": "Keep this payslip — you may need it as proof of income. Questions about your tax code: HMRC, "
+          "gov.uk/tax-codes.",
+}
+
+
+def _employer_label(key: str, country: str) -> str:
+    _k, _code, default, by_country, neutral = _EMPLOYER_BY_KEY[key]
+    if country in by_country:
+        return by_country[country]
+    if neutral and country in _NEUTRAL_LABEL_COUNTRIES:
+        return neutral
+    return default
+
+
+def _employer_view(symbol: str, country: str, values: dict) -> dict:
+    """{contributions: [{code, label, amount, amount_formatted}], total, total_formatted} from stored values."""
+    lines = []
+    for key, code, *_rest in _EMPLOYER_CONTRIBUTIONS:
+        amount = Decimal(str(values.get(key) or 0))
+        if amount > 0:
+            lines.append({"code": code, "label": _employer_label(key, country), "amount": float(amount),
+                          "amount_formatted": _money(symbol, amount)})
+    total = sum((Decimal(str(line["amount"])) for line in lines), Decimal("0"))
+    return {"contributions": lines, "total": float(total), "total_formatted": _money(symbol, total) if lines else ""}
+
+
+# System notes (correction markers, block reasons such as "[PARTIALLY_CALCULATED] ...") are never printed.
+_SYSTEM_NOTE = re.compile(r"^\s*(\[|Correction delta of payslip)")
+
+
+def _human_note(text) -> str:
+    text = str(text or "").strip()
+    return "" if not text or _SYSTEM_NOTE.match(text) else text[:1000]
+
+
+def _notes_view(cfg: dict, run_note=None, employee_note=None) -> dict:
+    layout = cfg.get("layout") or {}
+    notes = {"organization": str(layout.get("notesText") or "").strip(), "period": _human_note(run_note),
+             "employee": _human_note(employee_note), "payment": str(layout.get("paymentNote") or "").strip()}
+    notes["any"] = any(notes.values())
+    return notes
+
+
+# What a template prints where the payslip has no value (a component the
+# employee doesn't have, a missing ID): Nil for new templates; a template
+# saved before this setting existed keeps its dash.
+EMPTY_VALUE_CHOICES = ("nil", "dash", "zero", "blank")
+NEW_TEMPLATE_EMPTY_VALUE = "nil"
+
+
+def empty_text(cfg: dict, symbol) -> str:
+    choice = (cfg or {}).get("emptyValue") or "dash"
+    if choice == "nil":
+        return "Nil"
+    if choice == "zero":
+        return _money(symbol, 0)
+    return "" if choice == "blank" else "-"
+
+
+def mandatory_values(context: dict) -> List[Tuple[str, str]]:
+    """(description, text) the rendered payslip must contain: the universal
+    items plus each statutory identifier this payslip has a value for."""
+    totals, payroll, employee = context["totals"], context["payroll"], context["employee"]
+    items = [("the company name", context["company"]["name"]), ("the employee's name", employee["name"]),
+             ("the employee ID", employee["id"]), ("the pay period", payroll["period"]),
+             ("the pay date", payroll["pay_date"]), ("gross pay", totals["gross_pay_formatted"]),
+             ("total deductions", totals["total_deductions_formatted"]), ("net pay", totals["net_pay_formatted"])]
+    for ident in employee.get("identifiers") or []:
+        if ident.get("label") not in _NON_STATUTORY_IDENTIFIERS:
+            items.append((ident.get("label") or "an identifier", ident.get("value")))
+    return [(label, str(value)) for label, value in items if value not in (None, "", "-")]
+
+
+def missing_mandatory_output(rendered: str, context: dict) -> List[str]:
+    """Mandatory items whose value does not appear in the rendered payslip
+    (hidden by a field setting or a condition, or never placed)."""
+    from markupsafe import escape
+    return [label for label, value in mandatory_values(context) if str(escape(value)) not in rendered]
+
+
+def mandatory_summary_html(fragment: str, shown_identifiers=()) -> str:
+    """shown_identifiers: (identifier label, field key) pairs a template's own cells
+    already show while that field is switched on — skipped here, listed when off."""
+    """A small 'Payslip details' table with the mandatory items a generated
+    template (PDF import) does not already show — so an imported design always
+    carries them. '' when nothing is missing."""
+    used = _check_jinja(fragment)
+    rows = []
+    for path, expr, label in (("company.name", "company.name", "Company"),
+                              ("employee.id", "employee.id", "Employee ID"),
+                              ("payroll.period", "payroll.period", "Pay period"),
+                              ("payroll.pay_date", "payroll.pay_date", "Pay date"),
+                              ("totals.gross_pay_formatted", "totals.gross_pay_formatted", "Gross pay"),
+                              ("totals.total_deductions_formatted", "totals.total_deductions_formatted",
+                               "Total deductions"),
+                              ("totals.net_pay_formatted", "totals.net_pay_formatted", "Net pay")):
+        if path in used or any(a in used for a in _MANDATORY_ALTERNATIVES.get(path, ())):
+            continue
+        rows.append(f'<tr><td class="ps-sum-k">{label}</td><td class="ps-sum-v">{{{{ {expr} }}}}</td></tr>')
+    if "employee.identifiers" not in used and "statutory.identifiers" not in used:
+        cond = "".join(f" and not (i.label == {label!r} and config.fields.{key}.include)"
+                       for label, key in shown_identifiers)
+        cond = f" if true{cond}" if cond else ""
+        rows.append(f"{{% for i in employee.identifiers{cond} %}}"
+                    '<tr><td class="ps-sum-k">{{ i.label }}</td><td class="ps-sum-v">{{ i.value or empty_text }}</td></tr>'
+                    "{% endfor %}")
+    if not rows:
+        return ""
+    return ('<table class="ps-sum" width="100%" style="margin-top: 6pt; border-collapse: collapse;">'
+            + "".join(rows) + "</table>")
+
+
+# ── Per-country field list (Phase 5) ─────────────────────────────────────────
+# What a Word / HTML placeholder can be mapped to: the common fields plus every
+# earnings / deduction line under the COUNTRY's own name (PAYE, CPP, PCB / MTD,
+# Loonheffing ...). Names come from service.payslip_line_items_coded itself, so
+# they always match the standard payslip. A mapping can only pick from this list
+# (no formulas).
+_COMMON_CHOICES = (
+    ("Company", (("company.name", "Company name"), ("company.address", "Company address"),
+                 ("company.tax_id", "Company tax ID"), ("company.registration_no", "Company registration no."))),
+    ("Employee", (("employee.name", "Employee name"), ("employee.id", "Employee ID"),
+                  ("employee.designation or empty_text", "Designation"),
+                  ("employee.department or empty_text", "Department"),
+                  ("employee.date_of_joining or empty_text", "Date of joining"),
+                  ("employee.bank_name or empty_text", "Bank name"),
+                  ("employee.bank_account or empty_text", "Bank account (masked)"),
+                  ("employee.pan or empty_text", "PAN"), ("employee.ifsc or empty_text", "IFSC"))),
+    ("Pay period", (("payroll.period", "Pay period"), ("payroll.pay_date", "Pay date"),
+                    ("payroll.payslip_number", "Payslip number"), ("payroll.payable_days", "Payable days"),
+                    ("payroll.total_days", "Working days"), ("payroll.unpaid_days", "Unpaid days"),
+                    ("payment.mode", "Payment method"), ("payment.status", "Payment status"),
+                    ("currency.code", "Currency code"))),
+    ("Totals", (("totals.gross_pay_formatted", "Gross pay"),
+                ("totals.total_deductions_formatted", "Total deductions"),
+                ("totals.net_pay_formatted", "Net pay"), ("totals.net_pay_in_words", "Net pay in words"),
+                ("other_earnings.amount_formatted", "Other earnings (lines without their own row)"),
+                ("other_deductions.amount_formatted", "Other deductions (lines without their own row)"),
+                ("employer.total_formatted", "Employer contributions total"))),
+    ("Footer", (("disclaimer", "Footer text"), ("generated_on", "Generated on"))),
+)
+
+
+class _AnyAmount(dict):
+    """Every amount 1 (so every line is listed), every other key absent — only to read line NAMES."""
+    def __missing__(self, key):
+        return 1.0
+
+    def get(self, key, default=None):
+        if key in self:
+            return dict.__getitem__(self, key)
+        return 1.0 if isinstance(default, (int, float)) and not isinstance(default, bool) else default
+
+
+_LINE_NAMES_CACHE: dict = {}
+
+
+def country_line_names(country: Optional[str]) -> dict:
+    """{'earnings': [(code, name)], 'deductions': [(code, name)]} as this country's payslip names them."""
+    from app.modules.payroll import service as payroll_service
+    code = payroll_service._normalize_country(country or "IN")
+    if code not in _LINE_NAMES_CACHE:
+        try:
+            earn, ded = payroll_service.payslip_line_items_coded(_AnyAmount({"country": code, "allowanceItems": []}),
+                                                                 code)
+        except Exception:  # noqa: BLE001 — a country the probe can't read falls back to the generic names
+            logger.exception("Payslip template field list: could not read %s line names", code)
+            earn, ded = [], []
+        seen, out = set(), {"earnings": [], "deductions": []}
+        for side, lines in (("earnings", earn), ("deductions", ded)):
+            for line_code, name, _amount in lines:
+                if (side, line_code) not in seen and not str(line_code).startswith("shg_"):
+                    seen.add((side, line_code))
+                    out[side].append((line_code, re.sub(r"\s*\(\d+(\.\d+)? days?\)$", "", name)))
+        _LINE_NAMES_CACHE[code] = out
+    return _LINE_NAMES_CACHE[code]
+
+
+def mapping_choices(country: Optional[str]) -> List[dict]:
+    """[{value, label, group}] — every field a placeholder can be mapped to, for this country."""
+    out = [{"value": value, "label": label, "group": group}
+           for group, items in _COMMON_CHOICES for value, label in items]
+    names = country_line_names(country)
+    for side, group in (("earnings", "Earnings lines"), ("deductions", "Deduction lines")):
+        for line_code, name in names[side]:
+            out.append({"value": f"{side}_by_code.{line_code}.amount_formatted or empty_text", "label": name,
+                        "group": group})
+    return out
+
+
+def _template_countries(cfg) -> List[str]:
+    """configuration_json.countries: the countries a template is for (empty = any)."""
+    return list((cfg or {}).get("countries") or [])
+
+
+def version_fits_country(version, country: Optional[str]) -> bool:
+    allowed = _template_countries(getattr(version, "configuration_json", None))
+    return not allowed or (country or "").strip().upper() in allowed
+
+
+def resolved_layout(cfg: dict) -> Optional[dict]:
+    """The layout as a template reads it: `blocks` = the visible sections in
+    order, with earnings and deductions merged into one side-by-side block
+    ('pay_tables') when there are two columns; `label` = heading per section."""
+    layout = cfg.get("layout")
+    if not layout:
+        return None
+    visible = [s["key"] for s in layout["sections"] if s["visible"]]
+    blocks = []
+    paired = layout["columns"] == 2 and "earnings" in visible and "deductions" in visible
+    for key in visible:
+        if paired and key in ("earnings", "deductions"):
+            if "pay_tables" not in blocks:
+                blocks.append("pay_tables")
+            continue
+        blocks.append(key)
+    return {**layout, "blocks": blocks, "label": {s["key"]: s["label"] for s in layout["sections"]}}
+
+
+def layout_css(cfg: dict) -> str:
+    """CSS from a template's layout settings (added after its own CSS); '' without a layout."""
+    layout = (cfg or {}).get("layout")
+    if not layout:
+        return ""
+    cell, gap = {"compact": (2, 8), "normal": (4, 12), "relaxed": (7, 18)}[layout["spacing"]]
+    family = "Georgia, 'Times New Roman', serif" if layout["fontFamily"] == "serif" else "Arial, Helvetica, sans-serif"
+    css = (f"body {{ font-family: {family}; font-size: {layout['fontSize']}pt; }} "
+           f".zs-lines td, .zs-lines th, .zs-grid td, .zs-sum td {{ padding-top: {cell}px; padding-bottom: {cell}px; }} "
+           f".zs-section {{ margin-top: {gap}px; }} "
+           f".zs-lines .zs-amt {{ width: {layout['amountWidth']}%; }} "
+           f".zs-company {{ text-align: {layout['align']}; }} ")
+    if layout["borders"] == "boxed":
+        css += (".zs-lines, .zs-grid, .zs-sum { border: 1px solid #cbd5e1; } "
+                ".zs-lines td, .zs-grid td, .zs-sum td { border: 1px solid #e2e8f0; } ")
+    elif layout["borders"] == "none":
+        css += ".zs-lines td, .zs-sum td, .zs-footer { border: none; } .zs-lines .zs-total td { border-top: none; } "
+    return css
+
+
+def page_css(cfg: dict) -> str:
+    """@page for the PDF: the layout's size / orientation / margin, else A4 with 10 mm."""
+    page = ((cfg or {}).get("layout") or {}).get("page")
+    if not page:
+        return "@page { size: A4; margin: 10mm; } "
+    orient = " landscape" if page["orientation"] == "landscape" else ""
+    return f"@page {{ size: {page['size']}{orient}; margin: {page['marginMm']}mm; }} "
+
+
+_SECTIONS_HTML = """<div class="zs">
+{% set logo = config.showCompanyLogo and company.logo_data_uri %}
+{% for block in config.layout.blocks %}
+{% if block == 'header' %}
+  <table class="zs-header" width="100%">
+    {% if logo and config.layout.logoPosition == 'center' %}<tr><td colspan="2" align="center"><img src="{{ company.logo_data_uri }}" alt="" class="zs-logo" height="48"></td></tr>{% endif %}
+    <tr>
+      {% if logo and config.layout.logoPosition == 'left' %}<td width="70" valign="top"><img src="{{ company.logo_data_uri }}" alt="" class="zs-logo" height="48"></td>{% endif %}
+      <td valign="top" class="zs-company">
+        <h1>{{ company.name }}</h1>
+        <p>{{ company.address }}</p>
+        {% if company.tax_id %}<p>Tax ID: {{ company.tax_id }}</p>{% endif %}
+      </td>
+      <td valign="top" align="right" width="32%">
+        {% if config.layout.label.header %}<span class="zs-badge">&nbsp;{{ config.layout.label.header }}&nbsp;</span>{% endif %}
+        <p class="zs-strong">{{ payroll.period }}</p>
+        <p class="zs-muted">Pay date: {{ payroll.pay_date }}</p>
+      </td>
+      {% if logo and config.layout.logoPosition == 'right' %}<td width="70" valign="top" align="right"><img src="{{ company.logo_data_uri }}" alt="" class="zs-logo" height="48"></td>{% endif %}
+    </tr>
+  </table>
+  <div class="zs-rule"></div>
+{% elif block == 'employee' %}
+  <div class="zs-section">
+    {% if config.layout.label.employee %}<h2>{{ config.layout.label.employee }}</h2>{% endif %}
+    <table class="zs-grid" width="100%">
+      <tr><td class="zs-k">Name</td><td class="zs-v">{{ employee.name }}</td><td class="zs-k">Employee ID</td><td class="zs-v">{{ employee.id }}</td></tr>
+      <tr><td class="zs-k">Designation</td><td class="zs-v">{{ employee.designation }}</td><td class="zs-k">Department</td><td class="zs-v">{{ employee.department }}</td></tr>
+      <tr><td class="zs-k">Date of joining</td><td class="zs-v">{{ employee.date_of_joining }}</td><td class="zs-k">Payslip no.</td><td class="zs-v">{{ payroll.payslip_number }}</td></tr>
+      <tr><td class="zs-k">Payable days</td><td class="zs-v">{{ payroll.payable_days }}{% if payroll.total_days %} / {{ payroll.total_days }}{% endif %}</td><td class="zs-k">{% if payroll.unpaid_days %}Unpaid days{% endif %}</td><td class="zs-v">{% if payroll.unpaid_days %}{{ payroll.unpaid_days }}{% endif %}</td></tr>
+    </table>
+  </div>
+{% elif block == 'pay_tables' %}
+  <table class="zs-section zs-pair" width="100%"><tr>
+    <td width="50%" valign="top" class="zs-pair-left">
+      <table class="zs-lines" width="100%">
+        <tr><th>{{ config.layout.label.earnings }}</th><th class="zs-amt">Amount</th></tr>
+        {% for line in earnings %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+        <tr class="zs-total"><td>{{ config.layout.label.gross or 'Gross pay' }}</td><td class="zs-amt">{{ totals.gross_pay_formatted }}</td></tr>
+      </table>
+    </td>
+    <td width="50%" valign="top" class="zs-pair-right">
+      <table class="zs-lines" width="100%">
+        <tr><th>{{ config.layout.label.deductions }}</th><th class="zs-amt">Amount</th></tr>
+        {% for line in deductions %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+        <tr class="zs-total"><td>{{ config.layout.label.total_deductions or 'Total deductions' }}</td><td class="zs-amt">{{ totals.total_deductions_formatted }}</td></tr>
+      </table>
+    </td>
+  </tr></table>
+{% elif block == 'earnings' %}
+  <table class="zs-section zs-lines" width="100%">
+    <tr><th>{{ config.layout.label.earnings }}</th><th class="zs-amt">Amount</th></tr>
+    {% for line in earnings %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+  </table>
+{% elif block == 'deductions' %}
+  <table class="zs-section zs-lines" width="100%">
+    <tr><th>{{ config.layout.label.deductions }}</th><th class="zs-amt">Amount</th></tr>
+    {% for line in deductions %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+  </table>
+{% elif block == 'employer' %}
+  {% if employer.contributions %}
+  <table class="zs-section zs-lines" width="100%">
+    <tr><th>{{ config.layout.label.employer }}</th><th class="zs-amt">Amount</th></tr>
+    {% for line in employer.contributions %}<tr><td>{{ line.label }}</td><td class="zs-amt">{{ line.amount_formatted }}</td></tr>{% endfor %}
+    {% if employer.contributions|length > 1 %}<tr class="zs-subtotal"><td>Total employer contributions</td><td class="zs-amt">{{ employer.total_formatted }}</td></tr>{% endif %}
+  </table>
+  {% elif config.layout.employerWhenEmpty == 'nil' %}
+  <table class="zs-section zs-lines" width="100%">
+    <tr><th>{{ config.layout.label.employer }}</th><th class="zs-amt">Amount</th></tr>
+    <tr><td>No employer contributions this period</td><td class="zs-amt">{{ empty_text }}</td></tr>
+  </table>
+  <p class="zs-muted zs-small">Paid by the employer in addition to your pay; not deducted from net pay.</p>
+  {% endif %}
+{% elif block == 'gross' %}
+  <table class="zs-section zs-sum" width="100%"><tr><td>{{ config.layout.label.gross }}</td><td class="zs-amt" align="right">{{ totals.gross_pay_formatted }}</td></tr></table>
+{% elif block == 'total_deductions' %}
+  <table class="zs-section zs-sum" width="100%"><tr><td>{{ config.layout.label.total_deductions }}</td><td class="zs-amt" align="right">{{ totals.total_deductions_formatted }}</td></tr></table>
+{% elif block == 'net' %}
+  <table class="zs-section zs-net" width="100%"><tr>
+    <td valign="middle">{{ config.layout.label.net }}{% if config.showNetInWords and totals.net_pay_in_words %}<br><span class="zs-words">{{ totals.net_pay_in_words }}</span>{% endif %}</td>
+    <td valign="middle" align="right" class="zs-net-amount">{{ totals.net_pay_formatted }}</td>
+  </tr></table>
+{% elif block == 'payment' %}
+  <div class="zs-section">
+    {% if config.layout.label.payment %}<h2>{{ config.layout.label.payment }}</h2>{% endif %}
+    <table class="zs-grid" width="100%">
+      <tr><td class="zs-k">Payment method</td><td class="zs-v">{{ payment.mode }}</td><td class="zs-k">Pay date</td><td class="zs-v">{{ payroll.pay_date }}</td></tr>
+      <tr><td class="zs-k">Payment status</td><td class="zs-v">{{ payment.status }}{% if payment.paid_on %} ({{ payment.paid_on }}){% endif %}</td><td class="zs-k">Payslip no.</td><td class="zs-v">{{ payroll.payslip_number }}</td></tr>
+      {% if config.showEmployeeBank and employee.bank_name %}<tr><td class="zs-k">Bank</td><td class="zs-v">{{ employee.bank_name }}</td><td class="zs-k">Account</td><td class="zs-v">{{ employee.bank_account }}</td></tr>{% endif %}
+    </table>
+  </div>
+{% elif block == 'notes' %}
+  {% if notes.any %}
+  <div class="zs-section">
+    {% if config.layout.label.notes %}<h2>{{ config.layout.label.notes }}</h2>{% endif %}
+    {% if notes.organization %}<p class="zs-note">{{ notes.organization }}</p>{% endif %}
+    {% if notes.period %}<p class="zs-note"><span class="zs-strong">This pay period:</span> {{ notes.period }}</p>{% endif %}
+    {% if notes.employee %}<p class="zs-note"><span class="zs-strong">For you:</span> {{ notes.employee }}</p>{% endif %}
+    {% if notes.payment %}<p class="zs-note"><span class="zs-strong">Payment:</span> {{ notes.payment }}</p>{% endif %}
+  </div>
+  {% endif %}
+{% elif block == 'statutory' %}
+  {% if statutory.identifiers or statutory.declaration %}
+  <div class="zs-section">
+    {% if config.layout.label.statutory %}<h2>{{ config.layout.label.statutory }}</h2>{% endif %}
+    {% if statutory.identifiers %}<table class="zs-grid" width="100%">
+      {% for i in statutory.identifiers %}<tr><td class="zs-k">{{ i.label }}</td><td class="zs-v">{{ i.value or empty_text }}</td></tr>{% endfor %}
+    </table>{% endif %}
+    {% if statutory.declaration %}<p class="zs-muted zs-small">{{ statutory.declaration }}</p>{% endif %}
+  </div>
+  {% endif %}
+{% elif block == 'footer' %}
+  <div class="zs-footer">
+    {% if config.layout.label.footer %}<p class="zs-strong">{{ config.layout.label.footer }}</p>{% endif %}
+    <p>{{ disclaimer }}</p>
+    <p>Generated on {{ generated_on }} · {{ company.name }}</p>
+  </div>
+{% endif %}
+{% endfor %}
+</div>"""
+
+_SECTIONS_CSS = """body { font-family: Arial, Helvetica, sans-serif; color: #1e293b; background-color: #ffffff; font-size: 10pt; margin: 0; }
+.zs { max-width: 820px; margin: 0 auto; padding: 20px; }
+.zs p { margin: 0; }
+.zs h1 { font-size: 16pt; color: var(--ps-primary); margin: 0 0 2px 0; }
+.zs h2 { font-size: 10pt; color: var(--ps-primary); margin: 0 0 4px 0; text-transform: uppercase; letter-spacing: 1px; }
+.zs-badge { background-color: var(--ps-primary); color: #ffffff; font-weight: bold; font-size: 9pt; padding: 3px 6px; }
+.zs-muted { color: #64748b; }
+.zs-strong { font-weight: bold; }
+.zs-subtotal td { font-weight: bold; }
+.zs-small { font-size: 8pt; margin-top: 3px; }
+.zs-rule { border-bottom: 2px solid var(--ps-primary); margin: 8px 0 4px 0; }
+.zs-section { margin-top: 12px; }
+.zs-grid td { padding: 4px 6px; vertical-align: top; }
+.zs-grid .zs-k { color: #64748b; width: 18%; }
+.zs-grid .zs-v { font-weight: bold; width: 32%; }
+.zs-pair-left { padding-right: 6px; }
+.zs-pair-right { padding-left: 6px; }
+.zs-lines { border-collapse: collapse; }
+.zs-lines th { background-color: var(--ps-primary); color: #ffffff; text-align: left; padding: 5px 6px; }
+.zs-lines td { padding: 4px 6px; border-bottom: 1px solid #e2e8f0; }
+.zs-lines .zs-amt { text-align: right; }
+.zs-lines .zs-total td { font-weight: bold; border-top: 2px solid var(--ps-primary); border-bottom: none; }
+.zs-sum { border-collapse: collapse; }
+.zs-sum td { padding: 6px; font-weight: bold; border-bottom: 1px solid #e2e8f0; }
+.zs-net { background-color: var(--ps-primary); color: #ffffff; }
+.zs-net td { padding: 10px 12px; color: #ffffff; }
+.zs-net-amount { font-size: 16pt; font-weight: bold; }
+.zs-words { font-size: 8pt; }
+.zs-note { white-space: pre-line; }
+.zs-footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 8pt; }"""
+
+
 STARTERS = {
     "CLASSIC_NAVY": {
         "name": "Classic Navy",
@@ -254,6 +801,14 @@ STARTERS = {
         "html": _MODERN_EMERALD_HTML,
         "css": _MODERN_EMERALD_CSS,
         "configuration": {**DEFAULT_CONFIG, "primaryColor": "#0F766E", "accentColor": "#ECFDF5"},
+    },
+    "ZOIKO_SECTIONS": {
+        "name": "Zoiko Sections",
+        "description": "Build it with the designer: choose, order and rename sections, columns, font, spacing, borders, "
+                       "logo position and page size. No HTML needed.",
+        "html": _SECTIONS_HTML,
+        "css": _SECTIONS_CSS,
+        "configuration": {**DEFAULT_CONFIG, "layout": DEFAULT_LAYOUT},
     },
 }
 
@@ -309,7 +864,7 @@ FIELD_CATALOGUE = [
     _f("tds", "TDS", "deductions_by_code", "deductions", side="deductions", code="tds"),
     _f("epf", "EPF Deduction", "deductions_by_code", "deductions", side="deductions", code="pf"),
     _f("advance", "Advance Deduction", "deductions_by_code", "deductions", side="deductions", code="advance",
-       hint="No salary-advance deduction is recorded yet, so this shows '-'."),
+       hint="No salary-advance deduction is recorded yet, so this shows the missing-value text (Nil by default)."),
     _f("other_deductions", "Any other", "other_deductions", "deductions", required=True,
        hint="Every deduction line without its own row (LOP, ESI, Professional Tax, ...)."),
     _f("total_deductions", "Total Deductions", "totals.total_deductions_formatted", "deductions"),
@@ -468,7 +1023,9 @@ PLACEHOLDER_SCHEMA = {
                  "identifiers": [_IDENTIFIER]},
     "payroll": {"period": None, "pay_date": None, "payslip_number": None, "total_days": None,
                 "month_days": None, "payable_days": None, "unpaid_days": None, "country": None},
-    "payment": {"mode": None},
+    "payment": {"mode": None, "status": None, "paid_on": None},
+    "notes": {"organization": None, "period": None, "employee": None, "payment": None, "any": None},
+    "statutory": {"identifiers": [_IDENTIFIER], "declaration": None},
     "currency": {"code": None, "symbol": None},
     "earnings": [_LINE],
     "deductions": [_LINE],
@@ -476,25 +1033,50 @@ PLACEHOLDER_SCHEMA = {
     "deductions_by_code": _AnyKey(_LINE),
     "other_earnings": _BUCKET,
     "other_deductions": _BUCKET,
-    "employer": {"epf": _PAIR},
+    "employer": {"epf": _PAIR, "contributions": [_LINE], "total": None, "total_formatted": None},
     "totals": {"gross_pay": None, "gross_pay_formatted": None, "total_deductions": None,
                "total_deductions_formatted": None, "net_pay": None, "net_pay_formatted": None,
                "net_paid": None, "net_pay_in_words": None, "ctc": _PAIR},
-    "config": {**{key: None for key in DEFAULT_CONFIG}, "pdfFonts": None,
+    "config": {**{key: None for key in DEFAULT_CONFIG}, "pdfFonts": None, "countries": [None], "emptyValue": None, "mandatoryRules": None,
+               "layout": {"blocks": [None], "label": {k: None for k in SECTION_KEYS}, "columns": None,
+                          "fontFamily": None, "fontSize": None, "align": None, "logoPosition": None,
+                          "borders": None, "spacing": None, "amountWidth": None, "notesText": None,
+                          "paymentNote": None, "employerWhenEmpty": None,
+                          "page": {"size": None, "orientation": None, "marginMm": None}},
                "fields": {f["key"]: {"include": None, "label": None, "code": None, "side": None}
                           for f in FIELD_CATALOGUE}},
     "disclaimer": None,
     "generated_on": None,
+    "empty_text": None,
 }
 _ANY = object()          # a template's own variable ({% set %}, macro args, loops over other things)
 _BUILTINS = {"range": _ANY, "loop": _ANY, "caller": _ANY, "varargs": _ANY, "kwargs": _ANY}
-# What a payslip must show before its template can be published.
+# What a payslip must show before its template can be published (Phase 4,
+# 2026-12-26: the universal mandatory content + the country's statutory
+# identifiers). Each entry: placeholder -> description; _MANDATORY_ALTERNATIVES
+# lists other placeholders that show the same thing.
 REQUIRED_PLACEHOLDERS = {
+    "company.name": "the company name",
     "employee.name": "the employee's name",
-    "totals.net_pay_formatted": "net pay",
+    "employee.id": "the employee ID",
+    "payroll.period": "the pay period",
+    "payroll.pay_date": "the pay date",
     "earnings": "the earnings lines",
     "deductions": "the deduction lines",
+    "totals.gross_pay_formatted": "gross pay",
+    "totals.total_deductions_formatted": "total deductions",
+    "totals.net_pay_formatted": "net pay",
+    "employee.identifiers": "the country's statutory identifiers",
 }
+_MANDATORY_ALTERNATIVES = {
+    "totals.gross_pay_formatted": ("totals.gross_pay",),
+    "totals.total_deductions_formatted": ("totals.total_deductions",),
+    "totals.net_pay_formatted": ("totals.net_paid", "totals.net_pay"),
+    "employee.identifiers": ("statutory.identifiers",),
+}
+# Identifier rows that are bank / payment routing, not statutory IDs: shown, but not mandatory.
+_NON_STATUTORY_IDENTIFIERS = frozenset({"IFSC", "Sort Code", "BSB Code", "ABA Routing No.", "ACH Routing No.",
+                                        "Bank/Branch Code", "IBAN", "Payment Mode"})
 
 
 def _resolve(node, scope):
@@ -584,7 +1166,7 @@ _LINES_EQUIVALENT = {
 def _missing(used: set) -> List[Tuple[str, str]]:
     out = []
     for path, label in REQUIRED_PLACEHOLDERS.items():
-        if path in used:
+        if path in used or any(a in used for a in _MANDATORY_ALTERNATIVES.get(path, ())):
             continue
         alt = _LINES_EQUIVALENT.get(path)
         if alt and all(p in used for p in alt):
@@ -639,6 +1221,28 @@ def normalize_config(config: Optional[dict]) -> dict:
         out["fields"] = normalize_fields(config["fields"])
     if config.get("pdfFonts") == "full":
         out["pdfFonts"] = "full"
+    if config.get("mandatoryRules"):
+        out["mandatoryRules"] = 1          # published under the Phase 4 rules: every payslip is checked
+    if config.get("emptyValue") is not None:
+        if config["emptyValue"] not in EMPTY_VALUE_CHOICES:
+            raise _bad_request("emptyValue must be one of: " + ", ".join(EMPTY_VALUE_CHOICES) + ".")
+        out["emptyValue"] = config["emptyValue"]
+    if config.get("countries"):
+        raw = config["countries"]
+        if not isinstance(raw, list) or len(raw) > 60:
+            raise _bad_request("countries must be a list of country codes.")
+        codes = []
+        for c in raw:
+            code = str(c or "").strip().upper()
+            if not re.fullmatch(r"[A-Z]{2}", code):
+                raise _bad_request("countries must be two-letter country codes such as IN or UK.")
+            if code not in codes:
+                codes.append(code)
+        out["countries"] = codes
+    if config.get("layout"):
+        out["layout"] = normalize_layout(config["layout"])
+        if out["layout"]["fontFamily"] == "serif":
+            out["pdfFonts"] = "full"        # the serif face only exists in the full PDF font set
     for key, value in config.items():
         if key not in DEFAULT_CONFIG:
             continue
@@ -731,7 +1335,7 @@ def render_document(fragment: str, css: Optional[str], context: dict) -> str:
     body = _render_body(fragment, context)
     cfg = context.get("config") or DEFAULT_CONFIG
     variables = f":root {{ --ps-primary: {cfg['primaryColor']}; --ps-accent: {cfg['accentColor']}; }}"
-    safe_css = (css or "").replace("</", "<\\/")
+    safe_css = ((css or "") + "\n" + layout_css(cfg)).replace("</", "<\\/")
     return (
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
         f"<meta http-equiv=\"Content-Security-Policy\" content=\"{_CSP}\">"
@@ -839,6 +1443,7 @@ def html_to_pdf(body_html: str, css: Optional[str], cfg: dict) -> bytes:
     import os
     from xhtml2pdf import pisa
 
+    css = (css or "") + "\n" + layout_css(cfg)       # layout templates: font / spacing / borders / widths
     if (cfg or {}).get("pdfFonts") == "full":
         face, font_paths = _full_font_faces()
         styles = _CSS_VAR.sub(lambda m: cfg["primaryColor"] if m.group(1) == "primary" else cfg["accentColor"],
@@ -857,7 +1462,7 @@ def html_to_pdf(body_html: str, css: Optional[str], cfg: dict) -> bytes:
     allowed = {os.path.normcase(os.path.normpath(p)) for p in (fonts or ())}
     document = (
         "<html><head><meta charset=\"utf-8\"><style>"
-        "@page { size: A4; margin: 10mm; } " + face + styles +
+        + page_css(cfg) + face + styles +
         f"</style></head><body>{body_html}</body></html>"
     )
     blocked = []
@@ -1109,6 +1714,7 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
     employer_pf = data.get("employerPf")
 
     from app.modules.payroll.bank_routing import payment_mode_label
+    paid = str(getattr(item.status, "value", item.status) or "") == "Paid"
 
     context = {
         "company": {
@@ -1140,12 +1746,16 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
             "unpaid_days": data.get("unpaidLeaveDays"),
             "country": country,
         },
-        "payment": {"mode": payment_mode_label(country)},
+        "payment": {"mode": payment_mode_label(country), "status": "Paid" if paid else "Not yet paid",
+                    "paid_on": _fmt_date(item.paid_at) if paid and item.paid_at else ""},
+        "notes": _notes_view(cfg, getattr(run, "notes", None), item.notes),
+        "statutory": {"identifiers": identifiers, "declaration": _STATUTORY_DECLARATIONS.get(country, "")},
         "currency": {"code": payroll_service._get_currency_code(country), "symbol": symbol},
         "earnings": earnings,
         "deductions": deductions,
         **_line_views(symbol, earnings, deductions, cfg),
-        "employer": {"epf": _amount_pair(symbol, employer_pf) if employer_pf else None},
+        "employer": {"epf": _amount_pair(symbol, employer_pf) if employer_pf else None,
+                     **_employer_view(symbol, country, data)},
         "totals": {
             "gross_pay": float(gross), "gross_pay_formatted": _money(symbol, gross),
             "total_deductions": float(total_deductions), "total_deductions_formatted": _money(symbol, total_deductions),
@@ -1154,9 +1764,10 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
             "net_pay_in_words": amount_in_words(net, country),
             "ctc": _amount_pair(symbol, monthly_ctc),
         },
-        "config": {**cfg, "fields": resolved_fields(cfg)},
+        "config": {**cfg, "fields": resolved_fields(cfg), "layout": resolved_layout(cfg)},
         "disclaimer": cfg["disclaimerText"],
         "generated_on": _fmt_date(date.today()),
+        "empty_text": empty_text(cfg, symbol),
     }
     return context, item
 
@@ -1188,24 +1799,30 @@ def sample_context(country: str = "IN", config: Optional[dict] = None) -> dict:
                      "designation": "Software Engineer", "date_of_joining": "01-Apr-2024",
                      "bank_name": "Example Bank", "bank_account": "XXXXXXXX1234",
                      "ifsc": "EXMP0001234", "pan": "XXXXX1234X",
-                     "identifiers": [{"label": "Tax ID", "value": "XXXXX1234X"}]},
+                     "identifiers": [{"label": "PAN / Tax ID" if country == "IN" else "Tax ID", "value": "XXXXX1234X"}]},
         "payroll": {"period": "June 2026", "pay_date": "30-Jun-2026", "payslip_number": "PS-000001",
                     "total_days": 30, "month_days": 30, "payable_days": 30, "unpaid_days": 0, "country": country},
-        "payment": {"mode": payment_mode_label(country)},
+        "payment": {"mode": payment_mode_label(country), "status": "Paid", "paid_on": "30-Jun-2026"},
+        "notes": _notes_view(cfg, "Salary revision effective from this month.", None),
+        "statutory": {"identifiers": [{"label": "PAN / Tax ID" if country == "IN" else "Tax ID", "value": "XXXXX1234X"}],
+                      "declaration": _STATUTORY_DECLARATIONS.get(country, "")},
         "currency": {"code": payroll_service._get_currency_code(country), "symbol": symbol},
         "earnings": earning_lines,
         "deductions": deduction_lines,
         **_line_views(symbol, earning_lines, deduction_lines, cfg),
-        "employer": {"epf": _amount_pair(symbol, 1800)},
+        "employer": {"epf": _amount_pair(symbol, 1800),
+                     **_employer_view(symbol, country, {_SAMPLE_EMPLOYER[country]: 1800}
+                                      if country in _SAMPLE_EMPLOYER else {})},
         "totals": {"gross_pay": gross, "gross_pay_formatted": _money(symbol, gross),
                    "total_deductions": ded, "total_deductions_formatted": _money(symbol, ded),
                    "net_pay": net, "net_pay_formatted": _money(symbol, net),
                    "net_paid": _money(symbol, net),
                    "net_pay_in_words": amount_in_words(net, country),
                    "ctc": _amount_pair(symbol, gross + 1800)},
-        "config": {**cfg, "fields": resolved_fields(cfg)},
+        "config": {**cfg, "fields": resolved_fields(cfg), "layout": resolved_layout(cfg)},
         "disclaimer": cfg["disclaimerText"],
         "generated_on": _fmt_date(date.today()),
+        "empty_text": empty_text(cfg, symbol),
     }
 
 
@@ -1227,7 +1844,7 @@ def _version_dict(v: Optional[PayslipTemplateVersion], with_content: bool = True
     return out
 
 
-def _template_dict(t: PayslipTemplate, assigned_countries: List[str]) -> dict:
+def _template_dict(t: PayslipTemplate, assigned_countries: List[str], assigned_scopes: Optional[List[dict]] = None) -> dict:
     versions = list(t.versions)
     latest = versions[-1] if versions else None
     active = next((v for v in reversed(versions) if v.status == "Active"), None)
@@ -1243,6 +1860,8 @@ def _template_dict(t: PayslipTemplate, assigned_countries: List[str]) -> dict:
         "activeVersion": _version_dict(active, with_content=False),
         "hasUnpublishedChanges": bool(latest and latest.status == "Draft"),
         "assignedCountries": assigned_countries,
+        # Every scope this template is used for (employee, category, country, organisation default).
+        "assignedScopes": assigned_scopes or [],
         "updatedAt": (t.updated_at or t.created_at).isoformat() if (t.updated_at or t.created_at) else None,
     }
 
@@ -1260,6 +1879,79 @@ def _get_template(db: Session, organization_id: int, template_id: int) -> Paysli
 def _assignments(db: Session, organization_id: int) -> List[PayslipTemplateAssignment]:
     return db.query(PayslipTemplateAssignment).filter(
         PayslipTemplateAssignment.organization_id == organization_id).all()
+
+
+# ── Assignment scopes ────────────────────────────────────────────────────────
+# First match wins: one employee -> the employee's category -> the payslip's
+# country -> the organisation default -> (none) the standard payslip.
+SCOPE_EMPLOYEE, SCOPE_CATEGORY, SCOPE_COUNTRY, SCOPE_DEFAULT = "EMPLOYEE", "CATEGORY", "COUNTRY", "ORG_DEFAULT"
+SCOPE_ORDER = (SCOPE_EMPLOYEE, SCOPE_CATEGORY, SCOPE_COUNTRY, SCOPE_DEFAULT)
+_NO_COUNTRY = "-"     # jurisdiction_country of an employee / category assignment
+
+
+def _category_labels() -> dict:
+    from app.modules.payroll.policy.models import EmployeeCategoryType
+    return {c.value: c.value.replace("_", " ").title() for c in EmployeeCategoryType}
+
+
+def _category_key(value: Optional[str]) -> str:
+    from app.modules.payroll.short_days import _category_key as key
+    return key(value)
+
+
+def scope_keys_for(country: Optional[str], employee_id: Optional[int], category: Optional[str]) -> List[str]:
+    """The scope keys a payslip is matched against, most specific first."""
+    keys = []
+    if employee_id:
+        keys.append(f"{SCOPE_EMPLOYEE}:{int(employee_id)}")
+    if category:
+        keys.append(f"{SCOPE_CATEGORY}:{_category_key(category)}")
+    if country:
+        c = _normalize_scope(country)
+        if c != ALL_COUNTRIES:
+            keys.append(f"{SCOPE_COUNTRY}:{c}")
+    keys.append(SCOPE_DEFAULT)
+    return keys
+
+
+def _scope_label(a: PayslipTemplateAssignment, employee_names: Optional[dict] = None) -> str:
+    from app.modules.billing.jurisdiction_entitlement import country_name
+    if a.scope_type == SCOPE_EMPLOYEE:
+        return (employee_names or {}).get(a.employee_id) or f"Employee #{a.employee_id}"
+    if a.scope_type == SCOPE_CATEGORY:
+        return _category_labels().get(a.category or "", a.category or "") + " employees"
+    if a.scope_type == SCOPE_COUNTRY:
+        return country_name(a.jurisdiction_country)
+    return "Organisation default"
+
+
+def _employee_names(db: Session, organization_id: int, ids) -> dict:
+    ids = [i for i in set(ids) if i]
+    if not ids:
+        return {}
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll.models import PayrollEmployee
+    rows = (organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.id.in_(ids))
+            .with_entities(PayrollEmployee.id, PayrollEmployee.name, PayrollEmployee.employee_code).all())
+    return {i: f"{n} ({c})" if c else n for i, n, c in rows}
+
+
+def _scope_view(a: PayslipTemplateAssignment, employee_names: dict, codes: set) -> dict:
+    return {
+        "scopeKey": a.scope_key, "scopeType": a.scope_type, "label": _scope_label(a, employee_names),
+        "country": a.jurisdiction_country if a.scope_type in (SCOPE_COUNTRY, SCOPE_DEFAULT) else None,
+        "employeeId": a.employee_id, "category": a.category,
+        "templateId": a.template_id, "templateName": a.template.name if a.template else None,
+        "versionId": a.version_id, "versionNumber": a.version.version_number if a.version else None,
+        # A country the organisation no longer runs payroll in: kept so payslips
+        # already issued there keep their layout; can be removed.
+        "countryInactive": a.scope_type == SCOPE_COUNTRY and a.jurisdiction_country not in codes,
+    }
+
+
+def _sorted_assignments(assignments) -> list:
+    return sorted(assignments, key=lambda a: (SCOPE_ORDER.index(a.scope_type) if a.scope_type in SCOPE_ORDER else 9,
+                                              a.scope_key))
 
 
 def _normalize_scope(country: Optional[str]) -> str:
@@ -1322,42 +2014,51 @@ def _sample_country(db: Optional[Session], organization_id: Optional[int], count
 
 def get_template_detail(db: Session, organization_id: int, template_id: int) -> dict:
     t = _get_template(db, organization_id, template_id)
-    assigned = sorted(a.jurisdiction_country for a in _assignments(db, organization_id) if a.template_id == t.id)
-    return _template_dict(t, assigned)
+    mine = _sorted_assignments([a for a in _assignments(db, organization_id) if a.template_id == t.id])
+    names = _employee_names(db, organization_id, [a.employee_id for a in mine])
+    assigned = sorted(a.jurisdiction_country for a in mine if a.scope_type in (SCOPE_COUNTRY, SCOPE_DEFAULT))
+    return _template_dict(t, assigned, [{"scopeKey": a.scope_key, "label": _scope_label(a, names)} for a in mine])
 
 
 def list_templates(db: Session, organization_id: int) -> dict:
     templates = db.query(PayslipTemplate).filter(
         PayslipTemplate.organization_id == organization_id
     ).order_by(PayslipTemplate.is_archived.asc(), PayslipTemplate.name.asc()).all()
-    assignments = _assignments(db, organization_id)
+    assignments = _sorted_assignments(_assignments(db, organization_id))
+    names = _employee_names(db, organization_id, [a.employee_id for a in assignments])
     by_template: dict = {}
+    scopes_by_template: dict = {}
     for a in assignments:
-        by_template.setdefault(a.template_id, []).append(a.jurisdiction_country)
+        if a.scope_type in (SCOPE_COUNTRY, SCOPE_DEFAULT):
+            by_template.setdefault(a.template_id, []).append(a.jurisdiction_country)
+        scopes_by_template.setdefault(a.template_id, []).append({"scopeKey": a.scope_key, "label": _scope_label(a, names)})
     countries = org_countries(db, organization_id)
     codes = {c["code"] for c in countries}
     return {
         "starters": list_starters(),
         "fieldCatalogue": field_catalogue(),
-        "templates": [_template_dict(t, sorted(by_template.get(t.id, []))) for t in templates],
+        "countryFields": {c["code"]: mapping_choices(c["code"]) for c in countries},
+        "layoutSections": layout_sections(),
+        "templates": [_template_dict(t, sorted(by_template.get(t.id, [])), scopes_by_template.get(t.id, []))
+                      for t in templates],
+        "categories": [{"key": k, "label": v} for k, v in _category_labels().items()],
         # Only this organisation's own countries can be chosen; with one
         # country there is nothing to choose and the UI hides the picker.
         "countries": countries,
         "singleCountry": len(countries) <= 1,
-        "assignments": [
-            {"country": a.jurisdiction_country, "templateId": a.template_id,
-             "templateName": a.template.name if a.template else None,
-             "versionId": a.version_id,
-             "versionNumber": a.version.version_number if a.version else None,
-             # A country the organisation no longer runs payroll in: kept so
-             # payslips already issued there keep their layout; can be removed.
-             "countryInactive": a.jurisdiction_country != ALL_COUNTRIES and a.jurisdiction_country not in codes}
-            for a in sorted(assignments, key=lambda a: (a.jurisdiction_country != ALL_COUNTRIES, a.jurisdiction_country))
-        ],
+        # Most specific first: the order a payslip is matched in.
+        "assignments": [_scope_view(a, names, codes) for a in assignments],
     }
 
 
 # ── Mutations ────────────────────────────────────────────────────────────────
+
+def _audit_template_action(db: Session, organization_id: int, action: str, actor_id: Optional[int], **detail) -> None:
+    """Best-effort row in the payslip audit log (payslip_settings.record); committed with the change."""
+    from app.modules.payroll import payslip_settings
+    logger.info("payslip template %s org=%s actor=%s %s", action, organization_id, actor_id, detail)
+    payslip_settings.record(db, organization_id, action, actor_id, detail=detail or None, commit=False)
+
 
 def _unique_code(db: Session, organization_id: int, wanted: Optional[str], name: str) -> str:
     base = re.sub(r"[^A-Z0-9]+", "-", (wanted or name or "TEMPLATE").upper()).strip("-")[:50] or "TEMPLATE"
@@ -1388,6 +2089,7 @@ def create_template(db: Session, organization_id: int, actor_id: Optional[int], 
     html_content = data.get("htmlContent") or (starter or STARTERS["CLASSIC_NAVY"])["html"]
     css_content = data.get("cssContent") if data.get("htmlContent") else (starter or STARTERS["CLASSIC_NAVY"])["css"]
     config = data.get("configurationJson") or (starter or STARTERS["CLASSIC_NAVY"])["configuration"]
+    config = {"emptyValue": NEW_TEMPLATE_EMPTY_VALUE, **config}     # new templates print Nil unless told otherwise
     fragment, css, warnings = validate_template(html_content, css_content)
     config = normalize_config(config)
     country = _org_scope(db, organization_id, data.get("country"))
@@ -1409,6 +2111,7 @@ def create_template(db: Session, organization_id: int, actor_id: Optional[int], 
         html_content=fragment, css_content=css, configuration_json=config,
         change_summary=(data.get("changeSummary") or "Initial draft")[:300], created_by_id=actor_id,
     ))
+    _audit_template_action(db, organization_id, "template_created", actor_id, templateId=t.id, name=t.name, starter=starter_key)
     db.commit()
     db.refresh(t)
     out = get_template_detail(db, organization_id, t.id)
@@ -1452,6 +2155,7 @@ def update_template(db: Session, organization_id: int, template_id: int, actor_i
                 change_summary=(data.get("changeSummary") or "Draft revision")[:300], created_by_id=actor_id,
             ))
     t.updated_at = datetime.utcnow()
+    _audit_template_action(db, organization_id, "template_saved", actor_id, templateId=t.id, name=t.name)
     db.commit()
     db.refresh(t)
     out = get_template_detail(db, organization_id, t.id)
@@ -1478,6 +2182,19 @@ def publish_template(db: Session, organization_id: int, template_id: int, actor_
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail="This template cannot be published until it shows " + ", ".join(missing) +
                                    ". Add those placeholders and save the draft again.")
+    # The placeholders are there; check they are actually shown (a field switched
+    # off or a condition can still hide them) on a sample payslip of each country
+    # the template is made for.
+    cfg = normalize_config(latest.configuration_json)
+    for country in (_template_countries(cfg) or [t.jurisdiction_country or "IN"]):
+        ctx = sample_context(country, cfg)
+        hidden = missing_mandatory_output(_render_body(latest.html_content, ctx), ctx)
+        if hidden:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail="This template cannot be published: it hides " + ", ".join(hidden) +
+                                       " (a field is switched off or a condition hides it). Show them and save "
+                                       "the draft again.")
+    latest.configuration_json = {**(latest.configuration_json or {}), "mandatoryRules": 1}
     for v in versions:
         if v.status == "Active":
             v.status = "Archived"
@@ -1489,50 +2206,180 @@ def publish_template(db: Session, organization_id: int, template_id: int, actor_
             a.version_id = latest.id
             a.assigned_by_id = actor_id
     t.updated_at = datetime.utcnow()
+    _audit_template_action(db, organization_id, "template_published", actor_id, templateId=t.id, name=t.name,
+           versionNumber=latest.version_number)
     db.commit()
     return get_template_detail(db, organization_id, t.id)
 
 
+def _scope_for(db: Session, organization_id: int, scope_type: Optional[str], country: Optional[str],
+               employee_id, category: Optional[str]) -> dict:
+    """The assignment row fields for a requested scope; refuses anything outside this organisation."""
+    st = (scope_type or "").strip().upper()
+    if not st:
+        st = SCOPE_DEFAULT if _normalize_scope(country) == ALL_COUNTRIES else SCOPE_COUNTRY
+    if st == SCOPE_DEFAULT:
+        return {"scope_type": st, "scope_key": SCOPE_DEFAULT, "jurisdiction_country": ALL_COUNTRIES,
+                "employee_id": None, "category": None}
+    if st == SCOPE_COUNTRY:
+        code = _org_scope(db, organization_id, country)
+        if code == ALL_COUNTRIES:
+            return _scope_for(db, organization_id, SCOPE_DEFAULT, None, None, None)
+        return {"scope_type": st, "scope_key": f"{SCOPE_COUNTRY}:{code}", "jurisdiction_country": code,
+                "employee_id": None, "category": None}
+    if st == SCOPE_CATEGORY:
+        key = _category_key(category) if category else ""
+        if key not in _category_labels():
+            raise _bad_request("Choose an employee category: " + ", ".join(_category_labels().values()) + ".")
+        return {"scope_type": st, "scope_key": f"{SCOPE_CATEGORY}:{key}", "jurisdiction_country": _NO_COUNTRY,
+                "employee_id": None, "category": key}
+    if st == SCOPE_EMPLOYEE:
+        try:
+            emp_id = int(employee_id)
+        except (TypeError, ValueError):
+            raise _bad_request("Choose the employee this template is for.")
+        from app.core.authz.scopes import organization_scoped
+        from app.modules.payroll.models import PayrollEmployee
+        row = (organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.id == emp_id)
+               .with_entities(PayrollEmployee.id, PayrollEmployee.country_code).first())
+        if row is None:
+            raise _bad_request("That employee isn't in your organisation.")
+        _be_refuse_template_scope((row[1] or "").strip().upper())
+        return {"scope_type": st, "scope_key": f"{SCOPE_EMPLOYEE}:{emp_id}", "jurisdiction_country": _NO_COUNTRY,
+                "employee_id": emp_id, "category": None}
+    raise _bad_request("Scope must be ORG_DEFAULT, COUNTRY, CATEGORY or EMPLOYEE.")
+
+
 def assign_template(db: Session, organization_id: int, actor_id: Optional[int], template_id: int,
-                    country: Optional[str]) -> dict:
+                    country: Optional[str], scope_type: Optional[str] = None, employee_id=None,
+                    category: Optional[str] = None) -> dict:
     t = _get_template(db, organization_id, template_id)
     if t.is_archived:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="This template is archived.")
     active = next((v for v in reversed(list(t.versions)) if v.status == "Active"), None)
     if active is None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Publish the template before assigning it.")
-    scope = _org_scope(db, organization_id, country)
+    fields = _scope_for(db, organization_id, scope_type, country, employee_id, category)
+    if fields["scope_type"] == SCOPE_COUNTRY and not version_fits_country(active, fields["jurisdiction_country"]):
+        raise _bad_request(f"This template is made for {', '.join(_template_countries(active.configuration_json))} "
+                           f"only, so it can't be assigned to {fields['jurisdiction_country']}.")
     a = db.query(PayslipTemplateAssignment).filter(
         PayslipTemplateAssignment.organization_id == organization_id,
-        PayslipTemplateAssignment.jurisdiction_country == scope).first()
+        PayslipTemplateAssignment.scope_key == fields["scope_key"]).first()
     if a is None:
-        a = PayslipTemplateAssignment(organization_id=organization_id, jurisdiction_country=scope)
+        a = PayslipTemplateAssignment(organization_id=organization_id, **fields)
         db.add(a)
+    else:
+        for k, v in fields.items():
+            setattr(a, k, v)
     a.template_id, a.version_id, a.assigned_by_id = t.id, active.id, actor_id
+    _audit_template_action(db, organization_id, "template_assigned", actor_id, templateId=t.id, name=t.name,
+           scope=fields["scope_key"], versionNumber=active.version_number)
     db.commit()
     return list_templates(db, organization_id)
 
 
-def unassign(db: Session, organization_id: int, country: Optional[str]) -> dict:
-    scope = _normalize_scope(country)
-    db.query(PayslipTemplateAssignment).filter(
+def _scope_key_from_path(value: Optional[str]) -> str:
+    """DELETE /assignments/{key}: a scope key (EMPLOYEE:42, CATEGORY:intern, COUNTRY:IN, ORG_DEFAULT), or — as
+    before — a bare country code or ALL."""
+    raw = (value or "").strip()
+    head = raw.split(":", 1)[0].upper()
+    if head in (SCOPE_EMPLOYEE, SCOPE_CATEGORY, SCOPE_COUNTRY) and ":" in raw:
+        rest = raw.split(":", 1)[1].strip()
+        if head == SCOPE_COUNTRY:
+            return f"{SCOPE_COUNTRY}:{_normalize_scope(rest)}"
+        return f"{head}:{rest.lower() if head == SCOPE_CATEGORY else rest}"
+    if head == SCOPE_DEFAULT:
+        return SCOPE_DEFAULT
+    c = _normalize_scope(raw)
+    return SCOPE_DEFAULT if c == ALL_COUNTRIES else f"{SCOPE_COUNTRY}:{c}"
+
+
+def unassign(db: Session, organization_id: int, country: Optional[str], actor_id: Optional[int] = None) -> dict:
+    key = _scope_key_from_path(country)
+    removed = db.query(PayslipTemplateAssignment).filter(
         PayslipTemplateAssignment.organization_id == organization_id,
-        PayslipTemplateAssignment.jurisdiction_country == scope).delete(synchronize_session=False)
+        PayslipTemplateAssignment.scope_key == key).delete(synchronize_session=False)
+    if removed:
+        _audit_template_action(db, organization_id, "template_unassigned", actor_id, scope=key)
     db.commit()
     return list_templates(db, organization_id)
 
 
-def archive_template(db: Session, organization_id: int, template_id: int) -> dict:
-    """Archive (never delete: issued payslips may point at its versions) and
-    remove it from every country it was assigned to."""
+def _remove_all_assignments(db: Session, organization_id: int, template_id: int) -> int:
+    return db.query(PayslipTemplateAssignment).filter(
+        PayslipTemplateAssignment.organization_id == organization_id,
+        PayslipTemplateAssignment.template_id == template_id).delete(synchronize_session=False)
+
+
+def deactivate_template(db: Session, organization_id: int, template_id: int, actor_id: Optional[int] = None) -> dict:
+    """Stop using a template everywhere (every assignment removed) but keep it and its versions, ready to be
+    assigned again. Payslips already issued with it keep it."""
     t = _get_template(db, organization_id, template_id)
-    db.query(PayslipTemplateAssignment).filter(
-        PayslipTemplateAssignment.organization_id == organization_id,
-        PayslipTemplateAssignment.template_id == t.id).delete(synchronize_session=False)
+    removed = _remove_all_assignments(db, organization_id, t.id)
+    _audit_template_action(db, organization_id, "template_deactivated", actor_id, templateId=t.id, name=t.name, removed=removed)
+    db.commit()
+    return list_templates(db, organization_id)
+
+
+def archive_template(db: Session, organization_id: int, template_id: int, actor_id: Optional[int] = None) -> dict:
+    """Archive (never delete: issued payslips may point at its versions) and
+    remove it from every scope it was assigned to."""
+    t = _get_template(db, organization_id, template_id)
+    _remove_all_assignments(db, organization_id, t.id)
     t.is_archived = True
     t.updated_at = datetime.utcnow()
+    _audit_template_action(db, organization_id, "template_archived", actor_id, templateId=t.id, name=t.name)
     db.commit()
     return list_templates(db, organization_id)
+
+
+def duplicate_template(db: Session, organization_id: int, template_id: int, actor_id: Optional[int] = None) -> dict:
+    """A new template (Draft v1) copied from this one's latest version. Nothing is assigned."""
+    src = _get_template(db, organization_id, template_id)
+    versions = list(src.versions)
+    latest = versions[-1] if versions else None
+    if latest is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="This template has no content to copy.")
+    name = f"{src.name} (copy)"[:200]
+    t = PayslipTemplate(
+        organization_id=organization_id, code=_unique_code(db, organization_id, None, name), name=name,
+        description=src.description, jurisdiction_country=src.jurisdiction_country,
+        source_starter=src.source_starter, created_by_id=actor_id,
+    )
+    db.add(t)
+    db.flush()
+    db.add(PayslipTemplateVersion(
+        organization_id=organization_id, template_id=t.id, version_number=1, status="Draft",
+        html_content=latest.html_content, css_content=latest.css_content,
+        configuration_json=normalize_config(latest.configuration_json),
+        change_summary=f"Copied from {src.name} v{latest.version_number}"[:300], created_by_id=actor_id,
+    ))
+    _audit_template_action(db, organization_id, "template_duplicated", actor_id, templateId=t.id, name=t.name, fromTemplateId=src.id)
+    db.commit()
+    return get_template_detail(db, organization_id, t.id)
+
+
+def list_versions(db: Session, organization_id: int, template_id: int) -> dict:
+    """Every version, newest first, with who saved / published it — for the history view (read-only)."""
+    from app.modules.auth.models import User
+    t = _get_template(db, organization_id, template_id)
+    versions = list(t.versions)
+    user_ids = {v.created_by_id for v in versions} | {v.published_by_id for v in versions}
+    user_ids.discard(None)
+    users = {}
+    if user_ids:
+        users = {u.id: f"{u.first_name or ''} {u.last_name or ''}".strip() or u.email
+                 for u in db.query(User).filter(User.id.in_(user_ids), User.organization_id == organization_id).all()}
+    out = []
+    for v in reversed(versions):
+        d = _version_dict(v)
+        d.update({"createdAt": v.created_at.isoformat() if v.created_at else None,
+                  "createdBy": users.get(v.created_by_id), "publishedBy": users.get(v.published_by_id),
+                  # Effective from = when it was published (Active versions apply to payslips approved after that).
+                  "effectiveFrom": v.published_at.isoformat() if v.published_at else None})
+        out.append(d)
+    return {"templateId": t.id, "templateName": t.name, "versions": out}
 
 
 # ── Preview / render ─────────────────────────────────────────────────────────
@@ -1615,18 +2462,40 @@ def preview_pdf(html_content: str, css_content: Optional[str], config: Optional[
             "ENGINE_FAILURE", f"This template could not be turned into a PDF: {exc}"))
 
 
-def _resolve_version(db: Session, organization_id: int, country: Optional[str]) -> Optional[PayslipTemplateVersion]:
-    scopes = []
-    if country:
-        scopes.append(_normalize_scope(country))
-    scopes.append(ALL_COUNTRIES)
-    for scope in scopes:
-        a = db.query(PayslipTemplateAssignment).filter(
-            PayslipTemplateAssignment.organization_id == organization_id,
-            PayslipTemplateAssignment.jurisdiction_country == scope).first()
-        if a is not None and a.version is not None and a.version.status == "Active":
-            return a.version
+def _active_assignments(db: Session, organization_id: int) -> dict:
+    """{scope_key: Active version} for this organisation (inactive / missing versions left out)."""
+    out = {}
+    for a in _assignments(db, organization_id):
+        if a.version is not None and a.version.status == "Active":
+            out[a.scope_key] = a.version
+    return out
+
+
+def _pick(active: dict, country: Optional[str], employee_id=None, category: Optional[str] = None
+          ) -> Optional[PayslipTemplateVersion]:
+    """The first assigned Active version, in priority order, made for the payslip's country
+    (a template limited to other countries is skipped, so the next level applies)."""
+    for key in scope_keys_for(country, employee_id, category):
+        if key in active and version_fits_country(active[key], country):
+            return active[key]
     return None
+
+
+def _resolve_version(db: Session, organization_id: int, country: Optional[str], employee_id=None,
+                     category: Optional[str] = None) -> Optional[PayslipTemplateVersion]:
+    """The Active version for a payslip: employee -> category -> country -> organisation default."""
+    return _pick(_active_assignments(db, organization_id), country, employee_id, category)
+
+
+def _employee_categories(db: Session, organization_id: int, employee_ids) -> dict:
+    ids = [i for i in set(employee_ids) if i]
+    if not ids:
+        return {}
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll.models import PayrollEmployee
+    rows = (organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.id.in_(ids))
+            .with_entities(PayrollEmployee.id, PayrollEmployee.employment_type).all())
+    return {i: t for i, t in rows}
 
 
 def _payslip_template(db: Session, organization_id: int, payslip_id: int):
@@ -1651,7 +2520,8 @@ def _payslip_template(db: Session, organization_id: int, payslip_id: int):
             PayslipTemplateVersion.organization_id == organization_id).first()
         frozen = version is not None
     if version is None:
-        version = _resolve_version(db, organization_id, item.country_code)
+        category = _employee_categories(db, organization_id, [item.employee_id]).get(item.employee_id)
+        version = _resolve_version(db, organization_id, item.country_code, item.employee_id, category)
     if version is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             detail={"code": "TEMPLATE_NOT_ASSIGNED", "message": "No payslip template is assigned.",
@@ -1665,11 +2535,26 @@ def _payslip_template(db: Session, organization_id: int, payslip_id: int):
     return item, version, frozen, context
 
 
+def _enforce_mandatory(version, context: dict, rendered: str) -> None:
+    """A version published under the Phase 4 rules must show every mandatory
+    item of THIS payslip (its country's identifiers included); otherwise the
+    standard payslip is used, with the reason. Older versions are not checked."""
+    if not (version.configuration_json or {}).get("mandatoryRules"):
+        return
+    missing = missing_mandatory_output(rendered, context)
+    if missing:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={
+            "code": "TEMPLATE_NOT_REPRESENTABLE", "reason": "MANDATORY_MISSING", "detail": {"missing": missing},
+            "message": "The standard payslip is shown because this template doesn't show " + ", ".join(missing) + "."})
+
+
 def render_payslip(db: Session, organization_id: int, payslip_id: int) -> dict:
     """The payslip rendered through its template, for the on-screen view."""
     item, version, frozen, context = _payslip_template(db, organization_id, payslip_id)
+    rendered = render_document(version.html_content, version.css_content, context)
+    _enforce_mandatory(version, context, rendered)
     return {
-        "renderedHtml": render_document(version.html_content, version.css_content, context),
+        "renderedHtml": rendered,
         "metadata": {
             "payslipId": item.id,
             "templateId": version.template_id,
@@ -1685,6 +2570,7 @@ def render_payslip_pdf(db: Session, organization_id: int, payslip_id: int) -> by
     """The payslip as a PDF in its template's layout (same rules as render_payslip)."""
     _item, version, _frozen, context = _payslip_template(db, organization_id, payslip_id)
     body = _render_body(version.html_content, context)
+    _enforce_mandatory(version, context, body)
     return html_to_pdf(body, version.css_content, context["config"])
 
 
@@ -1726,20 +2612,21 @@ def freeze_run_templates(db: Session, run: PayrollRun) -> None:
     with. Runs in a savepoint: a failure is logged and never blocks approval."""
     try:
         with db.begin_nested():
-            cache: dict = {}
             from sqlalchemy import func, or_
 
             items = db.query(PayslipItem).filter(
                 PayslipItem.payroll_run_id == run.id, PayslipItem.template_version_id.is_(None),
                 # Belgium (Block H1 / J2): never pinned — and not even loaded (their snapshots are large).
                 or_(PayslipItem.country_code.is_(None), func.upper(PayslipItem.country_code) != "BE")).all()
+            active = _active_assignments(db, run.organization_id)
+            if not active:
+                return
+            categories = _employee_categories(db, run.organization_id, [it.employee_id for it in items])
             for it in items:
-                key = (it.country_code or "").upper()
-                if key == "BE":     # Belgium (Block H1): never pinned to a template
+                if (it.country_code or "").upper() == "BE":     # Belgium (Block H1): never pinned to a template
                     continue
-                if key not in cache:
-                    cache[key] = _resolve_version(db, run.organization_id, it.country_code)
-                if cache[key] is not None:
-                    it.template_version_id = cache[key].id
+                version = _pick(active, it.country_code, it.employee_id, categories.get(it.employee_id))
+                if version is not None:
+                    it.template_version_id = version.id
     except Exception:  # noqa: BLE001 — presentation only; payroll approval must proceed
         logger.exception("Could not freeze payslip templates for run %s", run.id)

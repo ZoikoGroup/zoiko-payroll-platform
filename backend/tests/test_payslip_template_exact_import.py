@@ -269,11 +269,15 @@ def test_excluded_field_blanks_cells_and_row_goes_when_all_excluded(analysed):
     _name, _pdf, a = analysed
     built = _built(a, fields=_fields_with(a, pan={"include": False}))
     html = tpl.preview(built["htmlContent"], built["cssContent"], built["configurationJson"], "IN")["renderedHtml"]
-    assert "Pan No." not in html and "XXXXX1234X" not in html and "Designation" in html
+    # PAN is a mandatory identifier (Phase 4): switched off in the grid, it moves to the details table under it.
+    grid, details = html.split('class="ps-sum"')
+    assert "Pan No." not in grid and "XXXXX1234X" not in grid and "Designation" in grid
+    assert "PAN / Tax ID" in details and "XXXXX1234X" in details
     built = _built(a, fields=_fields_with(a, paid_days={"include": False}, department={"include": False}))
     html = tpl.preview(built["htmlContent"], built["cssContent"], built["configurationJson"], "IN")["renderedHtml"]
     # 1 width-setting row + 17 grid rows, minus the removed Paid Days / Department row.
-    assert "Paid Days" not in html and "Department" not in html and html.count("<tr") == 1 + 17 - 1
+    grid = html.split('class="ps-sum"')[0]
+    assert "Paid Days" not in html and "Department" not in html and grid.count("<tr") == 1 + 17 - 1
 
 
 def test_relabel_and_required_fields_stay(analysed):
@@ -295,6 +299,34 @@ def test_unmapped_line_lands_in_any_other_and_totals_tie_out(analysed):
     assert placed + ctx["other_earnings"]["amount"] == ctx["totals"]["gross_pay"]
     html = tpl.preview(built["htmlContent"], built["cssContent"], built["configurationJson"], "IN")["renderedHtml"]
     assert "Other Earnings" in html and "₹2,000.00" in html          # the bonus, now in Other Earnings
+
+
+def test_missing_component_prints_nil_and_old_templates_keep_their_dash(analysed):
+    """Phase 3b (2026-12-26): a component the employee doesn't have (Advance here) prints the template's
+    missing-value text — Nil for new templates; amounts the payslip has are unchanged."""
+    _name, _pdf, a = analysed
+    built = _built(a)
+    assert built["configurationJson"]["emptyValue"] == "nil"
+    html = tpl.preview(built["htmlContent"], built["cssContent"], built["configurationJson"], "IN")["renderedHtml"]
+    assert ">Nil<" in html.replace(" ", "") and "₹6,200.00" in html and "₹69,600.00" in html
+    for choice, text in (("dash", ">-<"), ("zero", ">₹0.00<")):
+        cfg = {**built["configurationJson"], "emptyValue": choice}
+        out = tpl.preview(built["htmlContent"], built["cssContent"], cfg, "IN")["renderedHtml"].replace(" ", "")
+        assert text in out and ">Nil<" not in out
+    old = {k: v for k, v in built["configurationJson"].items() if k != "emptyValue"}     # saved before the setting
+    out = tpl.preview(built["htmlContent"], built["cssContent"], old, "IN")["renderedHtml"].replace(" ", "")
+    assert ">-<" in out and ">Nil<" not in out
+
+
+def test_mandatory_items_the_grid_lacks_are_added_under_it(analysed):
+    """Phase 4 (2026-12-26): the company's grid has no pay date / gross cell, so a details table carries them."""
+    _name, _pdf, a = analysed
+    built = _built(a)
+    assert tpl.missing_required(built["htmlContent"]) == []
+    html = tpl.preview(built["htmlContent"], built["cssContent"], built["configurationJson"], "IN")["renderedHtml"]
+    ctx = tpl.sample_context("IN", built["configurationJson"])
+    assert tpl.missing_mandatory_output(html, ctx) == []
+    assert "Pay date" in html.split('class="ps-sum"')[1]
 
 
 # ── safety ───────────────────────────────────────────────────────────────────

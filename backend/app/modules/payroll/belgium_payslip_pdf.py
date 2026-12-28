@@ -1,13 +1,14 @@
 """Belgian payslip PDF (ZP-BE-ENG-001 spec §11; Block H1).
 
-Every Belgian payslip PDF (download, run ZIP, payslip e-mail) is produced here and nowhere else:
+Every Belgian payslip PDF (download, run ZIP, payslip e-mail) goes through the checks here:
 
   * the content is the payslip's frozen ``be_calculation_snapshot`` (bases, employee lines, net, employer
     composition, obligations, sector fields, document version) plus the payslip's own stored earnings,
     total deductions and net pay. Nothing is computed here except the sum check of the printed lines;
-  * the layout is the standard Zoiko payslip (navy header, employee details grid, Earnings with gross pay,
-    Deductions with the total, the net-pay box), so a Belgian payslip reads like every other country's.
-    The Belgian-only sections (employer contributions, bases, obligations) follow below it (Bug 12, 2026-12-16);
+  * page 1 is the standard payslip that every country prints (service.generate_payslip_pdf_bytes: employee
+    details, earnings and deductions side by side, the summary, net pay in words, payment details); page 2 is
+    draw_be_details_page: each deduction with its reductions, the employer contributions, the bases and the
+    obligations (Bug 24, 2026-12-24; Bug 12 had kept a Belgian stacked layout);
   * only the deducted lines are in Deductions: employee ONSS after the social work bonus, and the professional
     withholding (the fiscal work bonus is already inside it). The reductions are shown as notes, never as
     extra deduction rows, so the Deductions lines add up to the stored total deductions;
@@ -22,7 +23,6 @@ refuses to render a Belgian payslip, so the template / xhtml2pdf path cannot emi
 """
 from __future__ import annotations
 
-import io
 import re
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
@@ -172,25 +172,9 @@ def be_deduction_rows(snapshot: dict, total_deductions, attendance_deduction=Non
     return rows
 
 
-def _mask_account(value) -> str:
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    return text if len(text) <= 4 else "X" * (len(text) - 4) + text[-4:]
-
-
-def be_payslip_pdf_bytes(data: dict, item, run, company_name: str, company_address: str,
-                         organization_id) -> bytes:
-    """The Belgian payslip PDF in the standard payslip layout, or 409 BE_PAYSLIP_NO_SNAPSHOT."""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle
-    from reportlab.lib.units import mm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-    from xml.sax.saxutils import escape
-
-    from app.modules.payroll.service import _draw_evaluation_watermark, payslip_line_items
-
+def be_payslip_snapshot(item) -> dict:
+    """The payslip's frozen Belgian calculation (without the frozen inputs), or 409 BE_PAYSLIP_NO_SNAPSHOT: a Belgian
+    payslip without one is never printed (the §11 content would be missing)."""
     snapshot = {k: v for k, v in (getattr(item, "be_calculation_snapshot", None) or {}).items()
                 if k != "frozenContext"}
     if not snapshot:
@@ -203,128 +187,108 @@ def be_payslip_pdf_bytes(data: dict, item, run, company_name: str, company_addre
             "code": BE_PAYSLIP_PDF_NO_SNAPSHOT,
             "message": "This Belgian payslip has no frozen Belgian calculation, so no PDF is produced "
                        "(a generic layout would omit the §11 content). Recalculate the run."})
-    demo = be_payslip_is_demo(snapshot, organization_id)
-    data = data or {}
-    sector = snapshot.get("sector") or {}
+    return snapshot
 
+
+def be_identity_rows(snapshot: dict) -> list:
+    """The Belgian cells of page 1's employee-details grid: the NISS / BIS (masked only), the joint committee and
+    the employment line. Sub-committee and function class are on page 2."""
+    sector = (snapshot or {}).get("sector") or {}
+    return [("NISS / BIS", be_masked_identifier(snapshot)), ("Joint committee", sector.get("jointCommittee")),
+            ("Employment line", (snapshot or {}).get("employmentLine"))]
+
+
+def draw_be_details_page(c, snapshot: dict, data: dict, total_deductions, width: float, height: float,
+                         demo: bool) -> None:
+    """Bug 24 (2026-12-24): a Belgian payslip uses the standard payslip layout on page 1, like every other country
+    (employee details, earnings, the deducted lines, net pay in words, payment). This draws page 2 on canvas `c` (the
+    caller starts the page): each deduction with its reductions, the employer contributions (not deducted), the bases
+    and the obligations, and the §11 footer. The DEMO watermark is on every page of a demo payslip."""
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Frame, Paragraph, Spacer, Table, TableStyle
+    from xml.sax.saxutils import escape
+
+    from app.modules.payroll.service import _draw_evaluation_watermark
+
+    data = data or {}
     navy = colors.HexColor("#1e3a8a")
     grey = colors.HexColor("#6B7280")
     line = colors.HexColor("#D1D5DB")
     shade = colors.HexColor("#F3F4F6")
-    green = colors.HexColor("#ECFDF5")
-    base = ParagraphStyle("be_b", fontName="Helvetica", fontSize=9, leading=12)
+    base = ParagraphStyle("be_b", fontName="Helvetica", fontSize=8.6, leading=10.8)
     bold = ParagraphStyle("be_bb", parent=base, fontName="Helvetica-Bold")
-    small = ParagraphStyle("be_s", parent=base, fontSize=8, textColor=grey, leading=10)
-    heading = ParagraphStyle("be_h", parent=base, fontName="Helvetica-Bold", fontSize=10, leading=13,
+    small = ParagraphStyle("be_s", parent=base, fontSize=7.6, textColor=grey, leading=9.4)
+    heading = ParagraphStyle("be_h", parent=base, fontName="Helvetica-Bold", fontSize=10, leading=12.5,
                              spaceBefore=6, spaceAfter=3)
+    title = ParagraphStyle("be_t", parent=base, fontName="Helvetica-Bold", fontSize=12.5, leading=15)
     right = ParagraphStyle("be_r", parent=base, alignment=2)
     right_b = ParagraphStyle("be_rb", parent=right, fontName="Helvetica-Bold")
     white_b = ParagraphStyle("be_wb", parent=bold, textColor=colors.white)
     white_r = ParagraphStyle("be_wr", parent=right_b, textColor=colors.white)
-    title_style = ParagraphStyle("be_t", parent=white_b, fontSize=14, leading=17)
-    address_style = ParagraphStyle("be_a", parent=base, textColor=colors.white)
 
     def P(text, style=base):
         return Paragraph(escape(str(text if text is not None else "")), style)
 
-    story = []
-    if demo:
-        story += [P(belgium_demo.DEMO_LABEL, heading)]
-    head = Table([[P(company_name or "Company", title_style)], [P(company_address or "", address_style)]],
-                 colWidths=[182 * mm])
-    head.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                              ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
-    period_label = data.get("period") or getattr(run, "period_label", None) or ""
-    pay_date = data.get("payDate") or getattr(run, "pay_date", None) or ""
-    story += [head, Spacer(1, 4), P(f"PAYSLIP  -  {period_label}", heading),
-              P(f"Pay date: {str(pay_date)[:10]}"), Spacer(1, 4)]
-
-    start, end = getattr(run, "period_start", None), getattr(run, "period_end", None)
-    cells = [
-        ("Employee", data.get("employee") or getattr(item, "employee_name", None)),
-        ("Employee ID", data.get("employeeCode")),
-        ("Department", data.get("department")),
-        ("Designation", data.get("designation")),
-        ("Payslip no.", data.get("payslipNumber") or getattr(item, "payslip_number", None)),
-        ("Pay period", f"{start} to {end}" if start and end else None),
-        ("Date of joining", str(data.get("dateOfJoining") or "")[:10] or None),
-        ("NISS / BIS", be_masked_identifier(snapshot)),
-        ("Joint committee", sector.get("jointCommittee")),
-        ("Sub-committee", sector.get("subCommittee")),
-        ("Function class", sector.get("functionClass")),
-        ("Employment line", snapshot.get("employmentLine")),
-        ("Bank", data.get("bankName")),
-        ("Account no.", _mask_account(data.get("bankAccount"))),
-    ]
-    cells = [(label, value) for label, value in cells if value not in (None, "", "-")]
-    rows = []
-    for i in range(0, len(cells), 2):
-        pair = cells[i:i + 2] + [("", "")] * (2 - len(cells[i:i + 2]))
-        rows.append([P(pair[0][0], bold), P(pair[0][1]), P(pair[1][0], bold) if pair[1][0] else "",
-                     P(pair[1][1]) if pair[1][0] else ""])
-    details = Table(rows, colWidths=[32 * mm, 59 * mm, 32 * mm, 59 * mm])
-    details.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, line)]))
-    story += [details]
-
     def grid(head_cells, body, total_row=None, widths=None):
-        rows_ = [[P(x, white_b if i == 0 else white_r) for i, x in enumerate(head_cells)]] + body
-        rows_ += [total_row] if total_row else []
-        table = Table(rows_, colWidths=widths, repeatRows=1)
+        rows = [[P(x, white_r if i == len(head_cells) - 1 else white_b) for i, x in enumerate(head_cells)]] + body
+        rows += [total_row] if total_row else []
+        table = Table(rows, colWidths=widths, repeatRows=1)
         style = [("BACKGROUND", (0, 0), (-1, 0), navy), ("GRID", (0, 0), (-1, -1), 0.3, line),
-                 ("VALIGN", (0, 0), (-1, -1), "TOP")]
+                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                 ("TOPPADDING", (0, 0), (-1, -1), 1.8), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8)]
         if total_row:
             style.append(("BACKGROUND", (0, -1), (-1, -1), shade))
         table.setStyle(TableStyle(style))
         return table
 
-    earnings, _generic_deductions = payslip_line_items(dict(data), "BE")
-    earnings = [(label, amount) for label, amount in earnings if not _is_zero(amount)]
-    gross = data.get("salary") if data.get("salary") is not None else getattr(item, "gross_salary", None)
-    story += [P("Earnings", heading),
-              grid(["Description", "Amount"], [[P(label), P(_eur(amount), right)] for label, amount in earnings],
-                   [P("Gross pay", bold), P(_eur(gross), right_b)], [140 * mm, 42 * mm])]
+    sector = (snapshot or {}).get("sector") or {}
+    period = data.get("period") or ""
+    story = [P("Belgium - payslip details", title),
+             P(f"{data.get('employee') or ''}{' (' + str(data['employeeCode']) + ')' if data.get('employeeCode') else ''}"
+               f"{'  -  ' + str(period) if period else ''}", small), Spacer(1, 3)]
+    ident = [("Joint committee", sector.get("jointCommittee")), ("Sub-committee", sector.get("subCommittee")),
+             ("Function class", sector.get("functionClass")), ("Employment line", (snapshot or {}).get("employmentLine"))]
+    ident = [(label, value) for label, value in ident if value not in (None, "")]
+    if ident:
+        table = Table([[P(label, bold), P(value)] for label, value in ident], colWidths=[50 * mm, 132 * mm])
+        table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, line)]))
+        story += [table]
 
-    total_deductions = getattr(item, "total_deductions", None)
-    if total_deductions is None:
-        total_deductions = data.get("totalDeductions")
     deductions = be_deduction_rows(snapshot, total_deductions, data.get("attendanceDeduction"))
     story += [P("Employee contributions and withholding", heading)]
     if deductions:
-        body = [[P(label), P(note, small), P(_eur(amount), right)] for label, note, amount in deductions]
-        story += [grid(["Deduction", "Details", "Amount"], body,
+        story += [grid(["Deduction", "Details", "Amount"],
+                       [[P(label), P(note, small), P(_eur(amount), right)] for label, note, amount in deductions],
                        [P("Total deductions", bold), "", P(_eur(total_deductions), right_b)],
-                       [70 * mm, 70 * mm, 42 * mm])]
+                       [62 * mm, 82 * mm, 38 * mm])]
     else:
         story += [P("No deductions")]
 
-    net = getattr(item, "net_pay", None)
-    net = net if net is not None else snapshot.get("be_net")
-    net_box = Table([[P("Net pay", bold), P(_eur(net), right_b)]], colWidths=[140 * mm, 42 * mm])
-    net_box.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, line), ("BACKGROUND", (0, 0), (-1, -1), green)]))
-    story += [Spacer(1, 4), net_box]
-
     sections = dict(be_payslip_sections(snapshot))
-    for title in ("Employer contributions (not deducted)", "Bases", "Obligations"):
-        lines = sections.get(title) or []
+    for section in ("Employer contributions (not deducted)", "Bases", "Obligations"):
+        lines = sections.get(section) or []
         if not lines:
             continue
         body = [[P(label, bold if label == "Employer total" else base),
                  P(_eur(amount), right_b if label == "Employer total" else right)] for label, amount in lines]
-        story += [P(title, heading), grid(["Description", "Amount"], body, None, [140 * mm, 42 * mm])]
+        story += [P(section, heading), grid(["Description", "Amount"], body, None, [144 * mm, 38 * mm])]
 
     story += [Spacer(1, 6),
-              P(f"Belgian payslip (spec §11) - document version {snapshot.get('documentVersion') or '-'}. "
+              P(f"Belgian payslip (spec §11) - document version {(snapshot or {}).get('documentVersion') or '-'}. "
                 "Employer contributions and obligations are paid by the employer and are not deducted from your pay. "
                 "Computer-generated payslip.", small)]
 
-    def stamp(canvas, doc):
-        width, height = A4
-        if demo:
-            _draw_evaluation_watermark(canvas, width, height, text=belgium_demo.DEMO_LABEL)
+    def frame():
+        return Frame(14 * mm, 10 * mm, width - 28 * mm, height - 20 * mm, leftPadding=0, rightPadding=0,
+                     topPadding=0, bottomPadding=0)
 
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=12 * mm,
-                            bottomMargin=12 * mm, title="Belgian payslip (DEMO)" if demo else "Belgian payslip",
-                            author="Zoiko Payroll")
-    doc.build(story, onFirstPage=stamp, onLaterPages=stamp)
-    return buf.getvalue()
+    if demo:
+        _draw_evaluation_watermark(c, width, height, text=belgium_demo.DEMO_LABEL)
+    frame().addFromList(story, c)
+    while story:                                    # a long payslip continues on the next page, never cut off
+        c.showPage()
+        if demo:
+            _draw_evaluation_watermark(c, width, height, text=belgium_demo.DEMO_LABEL)
+        frame().addFromList(story, c)

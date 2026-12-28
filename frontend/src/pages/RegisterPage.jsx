@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Lock } from "lucide-react";
 import { apiFetch, setSession, API_BASE } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -23,10 +23,13 @@ import { STEP_FIELDS, firstIncompleteStep, sanitizeField, validateStep } from ".
 //
 //   1 Organization → 2 Administrator (+ setup preferences) → 3 Review → 4 Plan
 //
-// The step lives in the URL (?step=2) so the browser's back/forward buttons
-// move between steps. A step can only be opened once every earlier step is
-// valid; asking for a later one (a bookmarked URL, or a refresh that lost
-// the password) lands on the first step that still needs input. What was
+// The address is always a plain /register. The step lives in the browser's
+// history entry (React Router location state, which survives a refresh), so
+// the back/forward buttons still move between steps without a ?step= in the
+// address bar. An old /register?step=N link is read once and tidied away.
+// A step can only be opened once every earlier step is valid; asking for a
+// later one (an old link, or a refresh that lost the password) lands on
+// the first step that still needs input. What was
 // typed is kept in sessionStorage (never the password — see registerDraft).
 // "Continue" validates the current step only, and errors appear inline under
 // each field instead of the browser's validation bubbles.
@@ -75,7 +78,8 @@ function controlIdFor(key) {
 export default function RegisterPage() {
   const navigate = useNavigate();
   const { login } = useAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
 
   const [initialDraft] = useState(loadDraft);
   const [form, setForm] = useState(() => initialDraft?.form || { ...EMPTY_FORM });
@@ -84,7 +88,7 @@ export default function RegisterPage() {
   const [errors, setErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
   // A provider sign-up that failed or was cancelled returns here with a
-  // fixed error code (the URL is then reduced to ?step=).
+  // fixed error code (the address is then reduced to /register).
   const [localError, setLocalError] = useState(() => readSignInError(window.location.search));
   // ZP-PRIV B08: a new organization admin sets up MFA before the first session.
   const [mfaStep, setMfaStep] = useState(null);
@@ -96,27 +100,32 @@ export default function RegisterPage() {
   const social = describeSocial(socialDraft);
   const validationOptions = { passwordless: Boolean(social), emailEditable: !social || social.emailEditable };
 
-  // ── Step from the URL, gated on the earlier steps being complete ─────────
-  const requestedStep = parseStep(searchParams.get("step"));
+  // ── Step from the history entry, gated on the earlier steps being complete ──
+  const stateStep = location.state?.registerStep;
+  const requestedStep = parseStep(stateStep ?? searchParams.get("step"));
   const incomplete = firstIncompleteStep(form, validationOptions);
   const maxAllowedStep = incomplete ?? LAST_STEP;
   const step = Math.min(requestedStep, maxAllowedStep);
   const pendingTokenInUrl = searchParams.get("pending") || "";
   // A refresh drops the password (it is never stored); say why the admin is
   // back on step 2 instead of leaving them guessing. Latched in state because
-  // the URL is corrected to ?step=2 straight away.
+  // the step is corrected to 2 straight away.
   const [passwordLost, setPasswordLost] = useState(false);
   if (requestedStep > 2 && step === 2 && !social && !form.password && !passwordLost) {
     setPasswordLost(true);
   }
   if (passwordLost && form.password) setPasswordLost(false);
 
+  // Keep the address a plain /register and the history entry on the step
+  // actually shown (a later step that is not open yet is corrected here).
+  const showStep = useCallback((target, { replace = false } = {}) => {
+    navigate(location.pathname, { replace, state: { ...(location.state || {}), registerStep: target } });
+  }, [navigate, location.pathname, location.state]);
+
   useEffect(() => {
     if (pendingTokenInUrl) return; // handled below
-    if (String(step) !== searchParams.get("step")) {
-      setSearchParams({ step: String(step) }, { replace: true });
-    }
-  }, [step, searchParams, setSearchParams, pendingTokenInUrl]);
+    if (location.search || stateStep !== step) showStep(step, { replace: true });
+  }, [step, stateStep, location.search, pendingTokenInUrl, showStep]);
 
   // ── Social sign-up: the provider callback lands here with ?pending= ──────
   // Pre-fill name + email from the held profile, then drop the token from
@@ -154,7 +163,7 @@ export default function RegisterPage() {
         const firstOpen = firstIncompleteStep(merged, { passwordless: true, emailEditable: isPrivateRelay }) ?? 3;
         // A relay address is valid, so step 2 would be skipped: open it
         // anyway so the admin sees the option to add a work email.
-        setSearchParams({ step: String(isPrivateRelay ? Math.min(firstOpen, 2) : firstOpen) }, { replace: true });
+        showStep(isPrivateRelay ? Math.min(firstOpen, 2) : firstOpen, { replace: true });
       });
     return () => { cancelled = true; };
     // `form` is read once, at the moment the provider returns.
@@ -233,7 +242,7 @@ export default function RegisterPage() {
   function goToStep(target) {
     setLocalError(null);
     setErrors({});
-    setSearchParams({ step: String(target) });
+    showStep(target);
   }
 
   function focusFirstError(stepErrors) {

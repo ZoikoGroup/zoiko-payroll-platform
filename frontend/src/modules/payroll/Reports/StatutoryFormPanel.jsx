@@ -14,12 +14,21 @@ import {
   generateAuSuperstream,
   generateBsC10,
   generateBsNibPaymentEvidence,
+  generateBsNibArrears,
+  generateBsNibAnnualStatement,
+  generateKyPensionSubmission,
+  generateKyPensionEvents,
+  generateKyPensionRecon,
+  generateKyHealthRegister,
+  generateKyHealthPremium,
   generateDoIr3,
   generateDoIr4,
   generateDoTssSuir,
   generateDoTssPayment,
   generateDoTssNovelties,
   generateDoInfotep,
+  generateDoIr17,
+  generateDoIr13Annual,
   generateTtMonthlyReturn,
   generateTtNibttData,
   generateTtNisRemittance,
@@ -44,6 +53,7 @@ import {
   generateBbNisPaymentRecord,
   generateBbAnnualPayeReturn,
   generateBbNisTerminationCertificate,
+  generateBbA47001,
   generateIeRevenueStatement,
   generateIeMonthlyReturn,
   generateIeLiabilityPaymentRecord,
@@ -111,9 +121,12 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //                             exceptions per month or quarter of a financial year
 //   au_fy                     Australia STP Update Event and STP Finalisation per financial year
 //   au_employee_year / au_employee  Australia income statement per employee and financial year / TFN declaration
-//   bs_month                  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence)
-//   do_month                  one employer-wide document per calendar month (Dominican Republic IR-3, IR-4, TSS/SUIR,
-//                             TSS payment, TSS novelties, INFOTEP)
+//   bs_month / bs_employee_year  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence,
+//                             NIB payment and arrears) / annual NIB statement per employee and calendar year
+//   ky_month                  one employer-wide Cayman Islands document per month (pension schedule, events,
+//                             reconciliation, health register, health premium)
+//   do_month / do_year        one employer-wide document per calendar month (Dominican Republic IR-3, IR-4, IR-17,
+//                             TSS SUIR, TSS payment, TSS novelties, INFOTEP) / per year (IR-13 annual declaration)
 //   uk_employee               one UK P45 / P60 per employee (P60: tax-year end; P45: the employee's leaving date)
 //   uk_eps / uk_tax_month     one UK EPS / PAYE-NIC payment statement per tax month (6th - 5th)
 //   uk_tax_year               one UK statutory pay record, P32 or P11D / P11D(b) per tax year
@@ -121,8 +134,9 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //                             year / Revenu Québec source deductions return per month
 //   fr_month / fr_employee    France PAS statement per month / certificat de travail per employee who has left
 //   nl_employee               Netherlands Model opgaaf statement per employee
-//   bb_month / bb_year / bb_employee  Barbados TAMIS PAYE, NIS schedule, NIS payment per month / annual PAYE return per
-//                             year / NIS termination certificate per employee who has left
+//   bb_month / bb_year / bb_employee / bb_a47  Barbados A47:004 PAYE remittance, NIS schedule, NIS payment per month /
+//                             PAYE annual reconciliation per year / NIS termination certificate per employee who has left /
+//                             A47:001 Employee Declaration per employee
 //   ie_month / ie_employee    Ireland Revenue monthly statement, monthly return, payment record per month / RPN record
 //   se_month / se_year        Sweden AGI main statement and pension premiums per month / SLP reconciliation per year
 //   sg_year                   Singapore IR8A Appendix 8A (benefits-in-kind) per income year
@@ -300,13 +314,13 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       const byTaxYear = {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
-        au_employee_year: generateAuIncomeStatement,
+        au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
         ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
         fr_employee: generateFrCertificatTravail, nl_employee: generateNlModelOpgaaf,
-        bb_employee: generateBbNisTerminationCertificate, ie_employee: generateIeRpnRecord,
+        bb_employee: generateBbNisTerminationCertificate, bb_a47: generateBbA47001, ie_employee: generateIeRpnRecord,
         sa_employee: generateSaFinalSettlementStatement, au_employee: generateAuTfnDeclaration,
       };
       // UK (Bug 19): a P60 covers the tax year to 5 April; a P45 runs to the employee's leaving date.
@@ -415,12 +429,20 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 const PERIOD_GENERATORS = {
   BS_C10: ["month", generateBsC10],
   BS_NIB_PAYMENT_EVIDENCE: ["month", generateBsNibPaymentEvidence],
+  BS_NIB_ARREARS: ["month", generateBsNibArrears],
+  KY_PENSION_SUBMISSION: ["month", generateKyPensionSubmission],
+  KY_PENSION_EVENTS: ["month", generateKyPensionEvents],
+  KY_PENSION_RECON: ["month", generateKyPensionRecon],
+  KY_HEALTH_REGISTER: ["month", generateKyHealthRegister],
+  KY_HEALTH_PREMIUM: ["month", generateKyHealthPremium],
   DO_IR3: ["month", generateDoIr3],
   DO_IR4: ["month", generateDoIr4],
   DO_TSS_SUIR: ["month", generateDoTssSuir],
   DO_TSS_PAYMENT: ["month", generateDoTssPayment],
   DO_TSS_NOVELTIES: ["month", generateDoTssNovelties],
   DO_INFOTEP: ["month", generateDoInfotep],
+  DO_IR17: ["month", generateDoIr17],
+  IR13: ["year", generateDoIr13Annual],
   TT_MONTHLY_RETURN: ["month", generateTtMonthlyReturn],
   TT_NIBTT_DATA: ["month", generateTtNibttData],
   TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
@@ -679,8 +701,8 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
-    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee", "jp_employee", "sa_employee",
-    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4",
+    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
+    "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -718,7 +740,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

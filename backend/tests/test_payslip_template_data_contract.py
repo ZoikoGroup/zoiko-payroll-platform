@@ -201,7 +201,9 @@ _NEW = ("{{ earnings_by_code.basic.entitled_formatted }}{{ earnings_by_code.allo
         "{{ totals.ctc.entitled_formatted }}{{ totals.ctc.paid_formatted }}{{ totals.net_paid }}"
         "{{ payment.mode }}{{ employee.ifsc }}{{ employee.pan }}{{ payroll.month_days }}"
         "{% for e in earnings %}{{ e.code }}{{ e.entitled_formatted }}{% endfor %}"
-        "{{ employee.name }}{{ totals.net_pay_formatted }}{% for d in deductions %}{% endfor %}")
+        "{{ employee.name }}{{ totals.net_pay_formatted }}{% for d in deductions %}{% endfor %}"
+        "{{ company.name }}{{ employee.id }}{{ payroll.period }}{{ payroll.pay_date }}{{ totals.gross_pay_formatted }}"
+        "{{ totals.total_deductions_formatted }}{% for i in employee.identifiers %}{{ i.value }}{% endfor %}")
 
 
 def test_new_placeholders_validate_and_preview():
@@ -280,6 +282,9 @@ _GRID = (
     "<tr><td>{{ config.fields.tds.label }}</td><td>{{ deductions_by_code[config.fields.tds.code].amount_formatted or '-' }}</td></tr>"
     "<tr><td>{{ config.fields.other_deductions.label }}</td><td>{{ other_deductions.amount_formatted }}</td></tr>"
     "<tr><td>{{ config.fields.net_paid.label }}</td><td>{{ totals.net_pay_formatted }}</td></tr>"
+    "<tr><td>{{ company.name }} {{ payroll.period }} {{ payroll.pay_date }}</td>"
+    "<td>{{ totals.gross_pay_formatted }} {{ totals.total_deductions_formatted }}</td></tr>"
+    "{% for i in employee.identifiers %}<tr><td>{{ i.label }}</td><td>{{ i.value }}</td></tr>{% endfor %}"
     "</table>"
 )
 

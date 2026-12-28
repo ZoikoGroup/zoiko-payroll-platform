@@ -76,6 +76,67 @@ check("dashboard keeps fieldCatalogue", dashboard.includes("fieldCatalogue: res?
 check("catalogue reaches the editor and the PDF import",
   (dashboard.match(/fieldCatalogue=\{data\.fieldCatalogue\}/g) || []).length === 2);
 
+// Phase 1 (2026-12-26): assignment scopes, version history, duplicate, deactivate.
+const assign = read(`${DIR}PayslipTemplateAssignmentModal.jsx`);
+check("assignment offers default / country / category / employee",
+  ["ORG_DEFAULT", "COUNTRY", "CATEGORY", "EMPLOYEE"].every((v) => assign.includes(`value: "${v}"`)));
+check("assignment sends the scope", assign.includes("scopeType,") && assign.includes("employeeId: Number(employeeId)"));
+check("employee search uses the existing employee list", assign.includes("getEmployees({ search:"));
+check("assignment explains the priority order", assign.includes("one employee, then the employee&apos;s category"));
+check("dashboard removes an assignment by its scope key", dashboard.includes("unassignPayslipTemplate(a.scopeKey)"));
+check("dashboard has Duplicate, Deactivate and Versions",
+  dashboard.includes("duplicatePayslipTemplate(t.id)") && dashboard.includes("deactivatePayslipTemplate(t.id)")
+  && dashboard.includes("getPayslipTemplateVersions(template.id)"));
+check("old versions can be previewed", dashboard.includes("onPreview({ id: `${template.id}-v${v.id}`"));
+check("categories reach the assignment modal", dashboard.includes("categories={data.categories}"));
+check("service exposes the new calls", ["getPayslipTemplateVersions", "duplicatePayslipTemplate",
+  "deactivatePayslipTemplate"].every((f) => service.includes(`export const ${f}`)));
+
+// Phase 2 (2026-12-26): section designer.
+const layoutPanel = read(`${DIR}PayslipTemplateLayoutPanel.jsx`);
+check("designer reorders by drag and by arrows", layoutPanel.includes("draggable") && layoutPanel.includes("onDrop=")
+  && layoutPanel.includes('aria-label="Move up"') && layoutPanel.includes('aria-label="Move down"'));
+check("mandatory sections show a lock, not a hide button", layoutPanel.includes("m.mandatory ? (") && layoutPanel.includes("<Lock size={13} />"));
+check("designer edits headings, columns, font, spacing, borders, logo and page",
+  ["columns", "fontFamily", "spacing", "borders", "align", "logoPosition", "fontSize", "amountWidth", "marginMm",
+    "orientation", "notesText"].every((k) => layoutPanel.includes(k)));
+check("editor has a Layout tab using the panel", editor.includes('setTab("layout")') && editor.includes("<PayslipTemplateLayoutPanel"));
+check("non-designer templates explain the Zoiko Sections layout", editor.includes("Zoiko Sections"));
+check("section metadata reaches the editor", dashboard.includes("layoutSections={data.layoutSections}"));
+
+// Phase 3 (2026-12-26): read-only data sections and the country limit.
+check("layout panel edits a payment note", layoutPanel.includes("paymentNote"));
+check("editor offers 'Made for countries' from the organisation's countries",
+  editor.includes("Made for countries") && editor.includes('setCfg("countries"') && dashboard.includes("countries={data.countries}"));
+check("placeholder help lists employer contributions, payment status, notes and the declaration",
+  ["employer.contributions", "payment.status", "notes.period", "statutory.declaration"].every((k) => editor.includes(k)));
+
+// Phase 3b (2026-12-26): missing-value text.
+check("editor offers the missing-value choice (Nil / dash / zero / blank)",
+  editor.includes('setCfg("emptyValue"') && ["nil", "dash", "zero", "blank"].every((v) => editor.includes(`["${v}"`)));
+check("placeholder help shows the empty_text fallback", editor.includes("or empty_text"));
+check("designer can show Nil for an empty employer section", layoutPanel.includes("employerWhenEmpty"));
+
+// Phase 4 (2026-12-26): mandatory content — the payslip says why the standard layout is shown.
+const stub = read("modules/payroll/PaySlips/PayslipStub.jsx");
+check("payslip window explains a template fallback (409) and stays quiet when none is assigned (404)",
+  stub.includes("err?.status !== 409") && stub.includes("template-fallback-note") && stub.includes("Standard payslip layout shown."));
+
+// Phase 5 (2026-12-26): Word / HTML placeholder mapping, gallery, sidebar shortcut.
+const importModal = read(`${DIR}PayslipTemplateImportModal.jsx`);
+const shell = read("components/PayrollShell.jsx");
+check("Word / HTML import reads the file first and maps its placeholders",
+  importModal.includes("analyzePayslipTemplateImport") && importModal.includes('form.append("mapping"')
+  && importModal.includes("Keep the words as plain text") && importModal.includes("<optgroup"));
+check("import mapping uses the organisation's countries' line names", importModal.includes("Line names of")
+  && dashboard.includes("countries={data.countries}"));
+check("gallery has status filters, thumbnails and the organisation-default badge",
+  dashboard.includes("const FILTERS") && dashboard.includes("<TemplateThumbnail") && dashboard.includes("IntersectionObserver")
+  && dashboard.includes("Organisation default"));
+check("sidebar shortcut to payslip templates, operator roles only, highlighted on its tab",
+  shell.includes('"/payroll/payslips?tab=templates&sub=management"') && shell.includes('unlessTab: "templates"')
+  && shell.includes("isItemActive(item, pathname, search)"));
+
 if (failures.length) {
   console.error(`payslip-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

@@ -789,6 +789,11 @@ class BBEmployeeValidation(EmployeeValidationStrategy):
             "pattern": re.compile(r"^[A-Za-z0-9-]{3,20}$"),
             "error": "Bank/branch code looks incorrect.",
         },
+        # A47:001 Employee Declaration (Caribbean reports P1, 2026-12-27): report only, never read by the PAYE calculation.
+        "a47_personal_allowance": {"pattern": re.compile(r"^\d+(\.\d{1,2})?$"), "error": "A47 personal allowance must be an amount."},
+        "a47_other_claims": {"pattern": re.compile(r"^\d+(\.\d{1,2})?$"), "error": "A47 other claims must be an amount."},
+        "a47_previous_employment": {"pattern": re.compile(r"^\d+(\.\d{1,2})?$"), "error": "A47 pay from previous employment must be an amount."},
+        "a47_signed_date": {"pattern": re.compile(r"^\d{4}-\d{2}-\d{2}$"), "error": "A47 signed date must be in YYYY-MM-DD format."},
     }
 
 
@@ -804,6 +809,16 @@ class KYEmployeeValidation(EmployeeValidationStrategy):
             "pattern": re.compile(r"^[A-Za-z0-9-]{3,20}$"),
             "error": "Bank/branch code looks incorrect.",
         },
+        # Pension and health reports (Caribbean reports P1, 2026-12-27): report only; payroll never reads them.
+        "ky_status": {"upper": True, "choices": ["CAYMANIAN", "WORK_PERMIT"]},
+        "pension_member_number": {"pattern": re.compile(r"^[A-Za-z0-9-]{2,20}$"), "error": "Pension member number looks incorrect."},
+        "health_insurer": {"pattern": re.compile(r"^[^<>{}\r\n]{2,100}$"), "error": "Health insurer must be 2 to 100 characters."},
+        "health_policy_number": {"pattern": re.compile(r"^[A-Za-z0-9/-]{2,30}$"), "error": "Health policy number looks incorrect."},
+        "health_effective_date": {"pattern": re.compile(r"^\d{4}-\d{2}-\d{2}$"), "error": "Health cover start date must be in YYYY-MM-DD format."},
+        "health_notice_date": {"pattern": re.compile(r"^\d{4}-\d{2}-\d{2}$"), "error": "Health notice date must be in YYYY-MM-DD format."},
+        "health_monthly_premium": {"pattern": re.compile(r"^\d+(\.\d{1,2})?$"), "error": "Monthly health premium must be an amount."},
+        "health_recovery_pct": {"pattern": re.compile(r"^(100(\.0{1,2})?|\d{1,2}(\.\d{1,2})?)$"),
+                                "error": "Share recovered from the employee must be a percentage from 0 to 100."},
     }
 
 
@@ -818,6 +833,8 @@ class DOEmployeeValidation(EmployeeValidationStrategy):
             "pattern": re.compile(r"^\d{3}-\d{7}-\d{1}$"),
             "error": "Cédula must be in the format 000-0000000-0.",
         },
+        # TSS social security number (Caribbean reports P1): blank means the TSS reports use the cédula.
+        "nss": {"pattern": re.compile(r"^[A-Za-z0-9-]{4,20}$"), "error": "NSS looks incorrect."},
         "bank_branch_code": {
             "pattern": re.compile(r"^[A-Za-z0-9-]{3,20}$"),
             "error": "Bank/branch code looks incorrect.",

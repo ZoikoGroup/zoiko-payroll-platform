@@ -264,7 +264,7 @@ def test_bb_seeded_templates_pass_the_allow_lists(db, organization):
     creator = _make_user(db, "creator_bbseed@test.example.com")
     approver = _make_user(db, "approver_bbseed@test.example.com")
     assert [t["report_type"] for t in _bb_templates()] == ["BB_ANNUAL_PAYE_RETURN", "BB_NIS_PAYMENT_RECORD",
-                                                           "BB_NIS_TERMINATION_CERTIFICATE"]
+                                                           "BB_NIS_TERMINATION_CERTIFICATE", "BB_A47_001"]
     for t in _bb_templates():
         assert _seed_bb_template(db, t["report_type"], creator, approver).status == "Active"
 
@@ -335,3 +335,94 @@ def test_bb_filing_calendar_2026_has_the_confirmed_due_dates():
     assert rows[("BB_NIS_EARNINGS_SCHEDULE", "2026-04")] == date(2026, 5, 15)
     assert rows[("BB_ANNUAL_PAYE_RETURN", "ANNUAL")] == date(2027, 3, 31)
     assert all(d.weekday() < 5 for d in rows.values())
+
+
+# ── Caribbean reports P3 (2026-12-27): A47:001, A47:004, PAYE annual reconciliation, NIS schedule ──────────────────
+
+def test_bb_specimen_a47_004_nis_schedule_and_annual_reconciliation_with_payments(db, organization):
+    """Specimen employee Kemar: BBD 4,500 a month, NIS 11% = 495.00, PAYE 277.92. A47:004 shows allowances (gross -
+    basic) and matches the BRA payment; the NIS schedule caps insurable earnings at the monthly ceiling, adds R&R on
+    both sides and matches the NIS payment; the annual reconciliation compares PAYE withheld and remitted by month."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_bbp3@test.example.com")
+    approver = _make_user(db, "approver_bbp3@test.example.com")
+    _make_company(db, organization.id, country="BB")
+    kemar = _make_bb_employee(db, organization.id, code="BBP3A", name="Kemar Clarke", country_code="BB")
+    high = _make_bb_employee(db, organization.id, code="BBP3B", name="Anya Best", country_code="BB",
+                             compliance_fields={"tamis_tin": "987654321"})
+    _make_bb_run_with_payslip(db, organization.id, kemar.id, date(2026, 4, 30), employee_name="Kemar Clarke",
+                              gross_pay=4500, basic_salary=4000, tds=277.92, social_security=495,
+                              employer_social_security=573.75, employee_pension=11.25, employer_pension=11.25)
+    _make_bb_run_with_payslip(db, organization.id, high.id, date(2026, 4, 30), employee_name="Anya Best",
+                              gross_pay=8000, basic_salary=8000, tds=1200, social_security=589.60,
+                              employer_social_security=683.40, employee_pension=20, employer_pension=20)
+
+    tamis = _build_bb_tamis_template(db, creator, approver)
+    records.record(db, organization.id, record_type="BB_PAYE_PAYMENT", period_key="2026-04",
+                   data={"amount": 1477.92, "paidDate": "2026-05-14", "reference": "BRA-4"})
+    a47 = service.generate_bb_tamis_monthly_paye(db, organization.id, tamis.id, 2026, 4, actor_id=creator.id).rendered_data
+    rows = {r["employee"]: r for r in a47["formSections"][0]["rows"]}
+    assert (rows["Kemar Clarke"]["allowances"], rows["Kemar Clarke"]["paye"]) == (500.0, 277.92)
+    assert rows["Kemar Clarke"]["tin"] == "XXXXX6789"
+    assert {r["key"]: r["value"] for r in a47["formSections"][1]["rows"]}["result"] == "Paid in full"
+    assert a47["dueDate"] == "2026-05-15" and "knownGaps" not in a47
+
+    nis_template = service.upsert_report_template(db, ReportTemplateUpsert(
+        templateKey="BB-NIS-P3", name="NIS schedule", reportType="BB_NIS_EARNINGS_SCHEDULE",
+        jurisdictionCountry="BB", reportingYear="2026", documentScope="AGGREGATE"), actor_id=creator.id)
+    service.set_report_template_approver(db, nis_template.id, actor_id=approver.id)
+    service.set_report_template_status(db, nis_template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, nis_template.id, "Active", actor_id=creator.id)
+    nis = service.generate_bb_nis_earnings_schedule(db, organization.id, nis_template.id, 2026, 4,
+                                                   actor_id=creator.id).rendered_data
+    nrows = {r["employee"]: r for r in nis["formSections"][0]["rows"]}
+    assert (nrows["Kemar Clarke"]["insurable"], nrows["Kemar Clarke"]["nisEmployee"]) == (4500.0, 495.0)
+    assert nrows["Anya Best"]["insurable"] == 5360.0                     # capped at the monthly ceiling
+    assert nrows["Anya Best"]["rrEmployee"] == 20.0                      # R&R on all earnings
+    codes = [w["code"] for w in nis["validation"]]
+    assert "PAYMENT_NOT_RECORDED" in codes and "NIS_FORM_NUMBER" in codes and "NIS_MISSING" in codes
+    assert nis["employeeRows"][0]["weeks"]                               # week-by-week earnings kept
+
+    annual = service.generate_bb_annual_paye_return(
+        db, organization.id, _seed_bb_template(db, "BB_ANNUAL_PAYE_RETURN", creator, approver).id, 2026,
+        actor_id=creator.id).rendered_data
+    months = {r["month"]: r for r in annual["formSections"][1]["rows"]}
+    assert (months["April"]["withheld"], months["April"]["remitted"], months["April"]["difference"]) == (
+        1477.92, 1477.92, 0.0)
+    assert months["May"]["remitted"] == "Not recorded" and months["Total"]["withheld"] == 1477.92
+    assert "PAYE_NOT_FULLY_REMITTED" not in [w["code"] for w in annual["validation"]]
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def test_bb_a47_001_declaration_from_the_employee_fields_and_a_new_version_each_time(db, organization):
+    creator = _make_user(db, "creator_bba47@test.example.com")
+    approver = _make_user(db, "approver_bba47@test.example.com")
+    _make_company(db, organization.id, country="BB")
+    kemar = _make_bb_employee(db, organization.id, code="BBA47", name="Kemar Clarke", country_code="BB",
+                              compliance_fields={"tamis_tin": "123456789", "a47_personal_allowance": "25000"})
+    template = _seed_bb_template(db, "BB_A47_001", creator, approver)
+    first = service.generate_bb_a47_001(db, organization.id, template.id, kemar.id, actor_id=creator.id)
+    claims = {r["key"]: r["value"] for r in first.rendered_data["formSections"][1]["rows"]}
+    assert claims["personal"] == 25000.0 and claims["other"] == "Not recorded"
+    assert [w["code"] for w in first.rendered_data["validation"]] == ["A47_NOT_SIGNED"]
+
+    kemar.compliance_fields = {**kemar.compliance_fields, "a47_signed_date": "2026-01-05"}
+    db.commit()
+    second = service.generate_bb_a47_001(db, organization.id, template.id, kemar.id, actor_id=creator.id)
+    db.refresh(first)
+    assert first.status == "Superseded" and second.rendered_data["validation"] == []
+    assert service._catalog_generator("BB", "BB_A47_001") == "bb_a47"
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def _assert_form_pdfs_print(db, organization_id):
+    """Caribbean reports P6: every form generated in the test prints as a form-style PDF."""
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    reports = [r for r in db.query(GeneratedReport).filter(GeneratedReport.organization_id == organization_id).all()
+               if r.report_type in uk_ca_form_pdf.FORMS]
+    assert reports
+    for r in reports:
+        assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization_id, r)[:4] == b"%PDF", r.report_type

@@ -50,6 +50,10 @@ AUDIT_ACTIONS = {
     "cancelled": "Cancelled", "superseded": "Superseded", "link_sent": "Employee link sent",
     "link_revoked": "Employee link revoked", "links_revoked": "All employee links revoked",
     "request_answered": "Employee request answered", "settings_changed": "Payslip settings changed",
+    "template_created": "Payslip template created", "template_saved": "Payslip template draft saved",
+    "template_published": "Payslip template published", "template_assigned": "Payslip template assigned",
+    "template_unassigned": "Payslip template assignment removed", "template_archived": "Payslip template archived",
+    "template_duplicated": "Payslip template duplicated", "template_deactivated": "Payslip template deactivated",
 }
 PAGE_MAX = 100
 MERGE_MAX = 2000

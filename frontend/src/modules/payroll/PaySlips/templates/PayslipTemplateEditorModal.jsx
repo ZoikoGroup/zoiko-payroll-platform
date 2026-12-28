@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, CheckCircle, Code, Copy, Eye, FileDown, Save, Sliders, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle, Code, Copy, Eye, FileDown, LayoutList, Save, Sliders, X } from "lucide-react";
 import {
   downloadPayslipTemplateSamplePdf,
   previewPayslipTemplate,
@@ -9,6 +9,7 @@ import {
 import { useToast } from "../../ToastContext";
 import PayslipTemplateFieldsPanel from "./PayslipTemplateFieldsPanel";
 import PayslipTemplateDiagnostics from "./PayslipTemplateDiagnostics";
+import PayslipTemplateLayoutPanel from "./PayslipTemplateLayoutPanel";
 
 // Must match payslip_template_service.build_payslip_context / sample_context.
 const PLACEHOLDERS = [
@@ -44,10 +45,23 @@ const PLACEHOLDERS = [
     ["{{ other_earnings.amount_formatted }}", "Other earnings"],
     ["{{ other_deductions.amount_formatted }}", "Other deductions"],
     ["{{ employer.epf.paid_formatted }}", "Employer EPF"], ["{{ totals.ctc.paid_formatted }}", "Monthly CTC"],
+    ["{% for line in employer.contributions %}<div>{{ line.label }} {{ line.amount_formatted }}</div>{% endfor %}", "Employer contributions"],
+    ["{{ employer.total_formatted }}", "Employer contributions total"],
+    ["{{ payment.status }}", "Payment status"], ["{{ payment.paid_on }}", "Paid on"],
+    ["{% if notes.period %}{{ notes.period }}{% endif %}", "Pay period note"],
+    ["{% if notes.employee %}{{ notes.employee }}{% endif %}", "Employee note"],
+    ["{{ statutory.declaration }}", "Statutory declaration"],
+    ["{{ deductions_by_code.tds.amount_formatted or empty_text }}", "Amount, or Nil when missing"],
     ["{{ totals.net_paid }}", "Net paid"], ["{{ payment.mode }}", "Payment mode"],
     ["{{ employee.pan }}", "PAN"], ["{{ employee.ifsc }}", "IFSC"], ["{{ payroll.month_days }}", "Month days"],
     ["{% if config.fields.pan.include %}{{ config.fields.pan.label }}{% endif %}", "Field setting"],
   ] },
+];
+
+// What a template prints where the payslip has no value (a component the employee doesn't have, a blank ID).
+// A template saved before this setting existed has none and keeps the dash.
+const EMPTY_VALUE_OPTIONS = [
+  ["nil", "Nil"], ["dash", "- (dash)"], ["zero", "0.00 in the country's currency"], ["blank", "Leave blank"],
 ];
 
 const TOGGLES = [
@@ -60,11 +74,12 @@ const tabCls = (on) =>
   `flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-[12px] font-semibold transition-colors cursor-pointer ${
     on ? "bg-primary text-white" : "text-foreground-muted hover:text-foreground hover:bg-surface-muted"}`;
 
-export default function PayslipTemplateEditorModal({ template, fieldCatalogue = [], onClose, onSaved }) {
+export default function PayslipTemplateEditorModal({ template, fieldCatalogue = [], layoutSections = [], countries = [], onClose, onSaved }) {
   const { addToast } = useToast();
   // Remounted per template (key in the dashboard), so props seed the state.
   const initial = template?.latestVersion || {};
-  const [tab, setTab] = useState("visual");
+  // Designer templates ("Zoiko Sections") open on the Layout tab.
+  const [tab, setTab] = useState(initial.configurationJson?.layout ? "layout" : "visual");
   const [name, setName] = useState(template?.name || "");
   const [description, setDescription] = useState(template?.description || "");
   const [html, setHtml] = useState(initial.htmlContent || "");
@@ -106,6 +121,10 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
 
   const edit = (setter) => (value) => { setter(value); setDirty(true); };
   const setCfg = (key, value) => { setConfig((c) => ({ ...c, [key]: value })); setDirty(true); };
+  // "Made for": the countries this template is for (none ticked = any country).
+  const madeFor = config.countries || [];
+  const toggleCountry = (code) =>
+    setCfg("countries", madeFor.includes(code) ? madeFor.filter((c) => c !== code) : [...madeFor, code]);
 
   const save = async () => {
     await updatePayslipTemplate(template.id, { name, description, htmlContent: html, cssContent: css, configurationJson: config });
@@ -127,9 +146,10 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
   };
 
   const handlePublish = async () => {
-    const usedFor = template.assignedCountries?.length
-      ? ` Payslips for ${template.assignedCountries.join(", ")} that are not yet approved will use the new version.`
-      : " Assign it to a country to start using it.";
+    const scopes = (template.assignedScopes || []).map((sc) => sc.label);
+    const usedFor = scopes.length
+      ? ` Payslips for ${scopes.join(", ")} that are not yet approved will use the new version.`
+      : " Assign it (organisation default, a country, a category or an employee) to start using it.";
     if (!window.confirm(`Publish "${name}"?${usedFor} Payslips already approved keep the version they were issued with.`)) return;
     setSaving(true);
     try {
@@ -190,6 +210,7 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
           </div>
           <div className="flex items-center gap-2">
             <div className="flex rounded-[10px] border border-border p-0.5">
+              <button type="button" className={tabCls(tab === "layout")} onClick={() => setTab("layout")}><LayoutList size={13} /> Layout</button>
               <button type="button" className={tabCls(tab === "visual")} onClick={() => setTab("visual")}><Sliders size={13} /> Style</button>
               <button type="button" className={tabCls(tab === "html")} onClick={() => setTab("html")}><Code size={13} /> HTML</button>
               <button type="button" className={tabCls(tab === "css")} onClick={() => setTab("css")}># CSS</button>
@@ -224,6 +245,30 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
 
         <div className="flex-1 flex overflow-hidden">
           <div className="w-1/2 border-r border-border flex flex-col">
+            {tab === "layout" && (
+              <div className="flex-1 overflow-y-auto p-5">
+                {config.layout ? (
+                  <>
+                    <PayslipTemplateLayoutPanel layout={config.layout} sections={layoutSections}
+                      onChange={(layout) => setCfg("layout", layout)} />
+                    {html !== (template.latestVersion?.htmlContent || "") && (
+                      <p className="mt-4 text-[11px] text-warning">
+                        You changed this template&apos;s HTML. Layout settings only apply to the parts of the HTML that read
+                        them (config.layout).
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <div className="rounded-[12px] border border-dashed border-border p-5 text-[12px] text-foreground-muted">
+                    <p className="font-semibold text-foreground mb-1">This template is laid out in HTML.</p>
+                    <p>
+                      The section designer works with templates started from the <strong>Zoiko Sections</strong> layout
+                      (Payslip templates → Start from a layout). This one can be changed under Style, HTML and CSS.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
             {tab === "visual" && (
               <div className="flex-1 overflow-y-auto p-5 space-y-5">
                 <div className="grid grid-cols-2 gap-4">
@@ -250,6 +295,35 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
                     </label>
                   ))}
                 </div>
+                <label className="block rounded-[12px] border border-border p-4">
+                  <span className="block text-[12px] font-semibold text-foreground">Text for a missing value</span>
+                  <span className="block text-[11px] text-foreground-muted mb-2">
+                    Printed where an employee has no amount for a component (for example no TDS) or an ID is blank.
+                    Display only: totals and net pay never change.
+                  </span>
+                  <select value={config.emptyValue || "dash"} onChange={(e) => setCfg("emptyValue", e.target.value)}
+                    className="w-full rounded-[8px] border border-border bg-surface px-2.5 py-1.5 text-[12px] text-foreground focus:outline-none focus:border-primary">
+                    {EMPTY_VALUE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+                {countries.length > 1 && (
+                  <div className="rounded-[12px] border border-border p-4">
+                    <span className="block text-[12px] font-semibold text-foreground">Made for countries</span>
+                    <span className="block text-[11px] text-foreground-muted mb-2">
+                      Leave all unticked to use this template for any country. When ticked, payslips of other countries
+                      skip it and use the next assignment (or the standard payslip).
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {countries.map((c) => (
+                        <label key={c.code} className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] cursor-pointer ${
+                          madeFor.includes(c.code) ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground-muted"}`}>
+                          <input type="checkbox" className="sr-only" checked={madeFor.includes(c.code)} onChange={() => toggleCountry(c.code)} />
+                          {c.name || c.code}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-foreground-muted mb-1">Footer text</span>
                   <textarea rows={3} maxLength={500} value={config.disclaimerText || ""} onChange={(e) => setCfg("disclaimerText", e.target.value)}

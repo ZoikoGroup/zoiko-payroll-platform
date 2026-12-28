@@ -4,6 +4,7 @@ import { Loader2, Mail } from "lucide-react";
 
 import { listPublishedPlans } from "../../../service/billingService";
 import { COUNTRY_LIMIT_KEY, formatCountryLimit } from "../../../utils/planLimits";
+import ContactSalesDialog from "../../billing/ContactSalesDialog";
 import PlanCard, { planCardStyle } from "../../billing/PlanCard";
 import { StepHeading } from "./fields";
 
@@ -94,6 +95,7 @@ export function usePublishedPlans() {
 }
 
 function ContactSalesPlanCard() {
+  const [contactOpen, setContactOpen] = useState(false);
   return (
     <div style={planCardStyle(false)}>
       <div>
@@ -103,8 +105,9 @@ function ContactSalesPlanCard() {
           Order-form governed — tailored entitlements, contracts, and support for large deployments.
         </p>
       </div>
-      <a
-        href="mailto:sales@zoikogroup.com?subject=Zoiko%20Payroll%20Enterprise%20inquiry"
+      <button
+        type="button"
+        onClick={() => setContactOpen(true)}
         style={{
           marginTop: "auto", width: "100%", padding: "11px", borderRadius: "10px", border: "1.5px solid #087CC1",
           fontSize: "14px", fontWeight: "700", color: "#087CC1", background: "white", cursor: "pointer",
@@ -113,7 +116,8 @@ function ContactSalesPlanCard() {
         }}
       >
         <Mail size={14} /> Contact Sales
-      </a>
+      </button>
+      {contactOpen && <ContactSalesDialog onClose={() => setContactOpen(false)} />}
     </div>
   );
 }

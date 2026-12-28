@@ -575,6 +575,11 @@ def _owners(cells: List[dict], n_rows: int, n_cols: int, keys: Dict[Tuple[int, i
     return grid, roles, owner
 
 
+# Employee detail fields that print the template's missing-value text when blank.
+_ID_FIELDS = frozenset({"employee_id", "date_of_joining", "pan", "designation", "department", "bank_account",
+                        "ifsc", "bank_name"})
+
+
 def _value_expr(key: str, kind: str) -> Optional[str]:
     """Template expression for a field's value (kind: amount / entitled)."""
     from app.modules.payroll.payslip_template_service import FIELDS_BY_KEY
@@ -583,15 +588,15 @@ def _value_expr(key: str, kind: str) -> Optional[str]:
         return None
     attr = "entitled_formatted" if kind == "entitled" else "amount_formatted"
     if f["side"] == "earnings":
-        return f"earnings_by_code[config.fields.{key}.code].{attr} or '-'"
+        return f"earnings_by_code[config.fields.{key}.code].{attr} or empty_text"
     if f["side"] == "deductions":
-        return f"deductions_by_code[config.fields.{key}.code].{attr} or '-'"
+        return f"deductions_by_code[config.fields.{key}.code].{attr} or empty_text"
     pair = "entitled_formatted" if kind == "entitled" else "paid_formatted"
     return {
-        "other_earnings": "other_earnings.amount_formatted if other_earnings.count else '-'",
-        "other_deductions": "other_deductions.amount_formatted if other_deductions.count else '-'",
-        "employer_epf": f"employer.epf.{pair} or '-'",
-        "total_ctc": f"totals.ctc.{pair} or '-'",
+        "other_earnings": "other_earnings.amount_formatted if other_earnings.count else empty_text",
+        "other_deductions": "other_deductions.amount_formatted if other_deductions.count else empty_text",
+        "employer_epf": f"employer.epf.{pair} or empty_text",
+        "total_ctc": f"totals.ctc.{pair} or empty_text",
         "gross": "totals.gross_pay_formatted",
         "total_deductions": "totals.total_deductions_formatted",
         "net_paid": "totals.net_pay_formatted",
@@ -601,7 +606,7 @@ def _value_expr(key: str, kind: str) -> Optional[str]:
         "company_address": "company.address",
         "note": None,
         "logo": None,
-    }.get(key, f["value"])
+    }.get(key, f"({f['value']}) or empty_text" if key in _ID_FIELDS else f["value"])
 
 
 def _guard(key: str, inner: str) -> str:
@@ -836,9 +841,14 @@ def build_exact(choice: dict) -> dict:
             head_html.append(_block_html(above[i], above_keys[i], gap, styles))
     foot_html = [_block_html(b, below_keys[i], 4, styles) for i, b in enumerate(below)]
 
-    html_out = ('<div class="px">' + "".join(head_html) +
-                f'<div style="margin-top: {table["gapPt"]:g}pt">{table_html}</div>' +
-                "".join(foot_html) + "</div>")
+    body = "".join(head_html) + f'<div style="margin-top: {table["gapPt"]:g}pt">{table_html}</div>'
+    # Phase 4: the mandatory items the company's grid doesn't have (pay date, gross, the
+    # country's identifiers ...) go in a small table under it, so every payslip shows them.
+    from app.modules.payroll.payslip_template_service import mandatory_summary_html
+    shown = [(label, key) for placeholder, label, key in (("employee.pan", "PAN / Tax ID", "pan"),
+                                                          ("employee.ifsc", "IFSC", "ifsc"))
+             if placeholder in body]
+    html_out = '<div class="px">' + body + mandatory_summary_html(body, shown) + "".join(foot_html) + "</div>"
     css = (
         "body { font-family: Arial, Helvetica, sans-serif; color: #000000; background-color: #ffffff; "
         "font-size: 9pt; margin: 0; }\n"
@@ -847,6 +857,8 @@ def build_exact(choice: dict) -> dict:
         "table.px-t { border-collapse: collapse; }\n"
         "table.px-t td { padding: 1pt 4pt; vertical-align: middle; }\n"
         ".px-z, .px-z td { border: none; padding: 0; height: 0; font-size: 1pt; line-height: 0; }\n"
+        "table.ps-sum td { border: 0.5pt solid #999999; padding: 1pt 4pt; }\n"
+        ".ps-sum-k { width: 35%; }\n"
         + styles.css()
     )
     note_text = fields_cfg["note"].get("label") if fields_cfg["note"].get("include") else None
@@ -859,6 +871,7 @@ def build_exact(choice: dict) -> dict:
         "disclaimerText": (note_text or DEFAULT_CONFIG["disclaimerText"])[:500],
         "pdfFonts": "full",
         "fields": fields_cfg,
+        "emptyValue": "nil",
     }
     return {"htmlContent": html_out, "cssContent": css, "configurationJson": config}
 

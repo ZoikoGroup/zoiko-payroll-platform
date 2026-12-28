@@ -13,9 +13,11 @@ import { rowExtra, rowTotalDeductions, deductionParts, breakdownToggleLabel } fr
 // "Show breakdown" toggle, and the choice is remembered in this browser. 2026-12-22: the toggle sits in every country's
 // header and names the columns it reveals; Total deductions stays visible beside the breakdown; Extra / Benefits appears
 // only when a row has extra pay; hovering Total deductions lists its parts.
+// Bug 24 (2026-12-24): the breakdown is shown by default, so each tax and contribution is visible without a click;
+// someone who hides it keeps that choice in this browser.
 const BREAKDOWN_KEY = "zoiko.runReview.showBreakdown";
 function readBreakdownPref() {
-  try { return window.localStorage.getItem(BREAKDOWN_KEY) === "1"; } catch { return false; }
+  try { return window.localStorage.getItem(BREAKDOWN_KEY) !== "0"; } catch { return true; }
 }
 
 function fmtCurrencyLocal(n, fmtCurrency) {

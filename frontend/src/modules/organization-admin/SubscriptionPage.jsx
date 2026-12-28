@@ -53,6 +53,7 @@ import {
   Mail,
 } from "lucide-react";
 import { PlanChangeCountryDialog } from "../../components/billing/PlanChangeCountryNotice";
+import ContactSalesDialog from "../../components/billing/ContactSalesDialog";
 import { usageText } from "../../hooks/usePlanLimits";
 import { getCountryNameFromCode } from "../../utils/currency";
 import {
@@ -808,6 +809,7 @@ export default function SubscriptionPage() {
   const { role } = useAuth();
   const canManage = role === ROLES.ORG_ADMIN;
   const [emailLogKey, setEmailLogKey] = useState(0);
+  const [contactSalesOpen, setContactSalesOpen] = useState(false);
   const [subscription, setSubscription] = useState(null);
   const [entitlements, setEntitlements] = useState({});
   const [countryUsage, setCountryUsage] = useState(null);
@@ -1536,18 +1538,21 @@ export default function SubscriptionPage() {
             {!plans.some((p) => p.code === "ENTERPRISE") && (
               <p style={{ padding: "0 24px 20px", fontSize: 13, color: "var(--ink-faint)" }}>
                 Need more than 10 countries or a custom contract? Enterprise is priced per contract —{" "}
-                <a
-                  href="mailto:sales@zoikogroup.com?subject=Zoiko%20Payroll%20Enterprise%20inquiry"
-                  style={{ color: "var(--accent)", fontWeight: 600 }}
+                <button
+                  type="button"
+                  onClick={() => setContactSalesOpen(true)}
+                  style={{ color: "var(--accent)", fontWeight: 600, background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", font: "inherit" }}
                 >
                   contact sales
-                </a>
+                </button>
                 .
               </p>
             )}
           </div>
         )}
       </div>
+
+      {contactSalesOpen && <ContactSalesDialog onClose={() => setContactSalesOpen(false)} />}
 
       {pendingChange && (
         <PlanChangeCountryDialog

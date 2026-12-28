@@ -317,8 +317,8 @@ def test_do_seeded_templates_pass_the_component_and_field_allow_lists(db, organi
     creator = _make_user(db, "creator_doseed@test.example.com")
     approver = _make_user(db, "approver_doseed@test.example.com")
     types = [t["report_type"] for t in _do_templates()]
-    assert types == ["DO_IR4", "DO_TSS_NOVELTIES", "DO_TSS_PAYMENT", "DO_INFOTEP", "DO_PAYSLIP", "DO_BANK_PAYMENT",
-                     "DO_PAYROLL_JOURNAL"]
+    assert types == ["DO_IR4", "DO_TSS_NOVELTIES", "DO_TSS_PAYMENT", "DO_INFOTEP", "DO_IR17", "DO_PAYSLIP",
+                     "DO_BANK_PAYMENT", "DO_PAYROLL_JOURNAL"]
     for report_type in types:
         template = _seed_do_template(db, report_type, creator, approver)
         assert template.status == "Active" and template.jurisdiction_country == "DO"
@@ -416,8 +416,8 @@ def test_do_filing_calendar_2026_has_the_catalogue_due_dates():
     from scripts.seed_statutory_report_templates import do_filing_calendar_2026
 
     rows = {(r[0], r[1]): r[3] for r in do_filing_calendar_2026()}
-    assert len(rows) == 12 * 5 + 1
-    assert rows[("DO_IR3", "2026-01")] == rows[("DO_IR4", "2026-01")] == date(2026, 2, 10)
+    assert len(rows) == 12 * 6 + 1
+    assert rows[("DO_IR3", "2026-01")] == rows[("DO_IR4", "2026-01")] == rows[("DO_IR17", "2026-01")] == date(2026, 2, 10)
     assert rows[("DO_IR3", "2026-09")] == date(2026, 10, 12)                       # Sat 10 Oct -> Mon 12
     assert rows[("DO_TSS_SUIR", "2026-07")] == rows[("DO_TSS_PAYMENT", "2026-07")] == rows[("DO_INFOTEP", "2026-07")] \
         == date(2026, 8, 5)
@@ -425,3 +425,132 @@ def test_do_filing_calendar_2026_has_the_catalogue_due_dates():
     assert rows[("IR13", "ANNUAL")] == date(2027, 3, 1)                            # Sun 28 Feb 2027 -> Mon 1 Mar
     assert all(d.weekday() < 5 for d in rows.values())
     assert not any(k[0] == "DO_TSS_NOVELTIES" for k in rows)                       # event-driven
+
+
+# ── Caribbean reports P2 (2026-12-27): the specimen's IR-4 / IR-3 / IR-13 / IR-17 / TSS SUIR / TSS notification ──
+
+def test_do_specimen_ir4_ir3_ir17_and_tss_with_payments_and_masked_cedula(db, organization):
+    """Specimen employee Carlos: RD$60,000 a month, SFS 1,824.00, AFP 1,722.00, ISR 3,486.65. IR-4 shows his
+    annualised taxable salary and a masked cedula; IR-3 matches IR-4 and the DGII payment; IR-17 lists the recorded
+    item (none -> not required); TSS SUIR caps each base at its own ceiling and lists the month's hire; the TSS
+    notification splits by fund and matches the TSS payment."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_dop2@test.example.com")
+    approver = _make_user(db, "approver_dop2@test.example.com")
+    _make_company(db, organization.id, country="DO")
+    carlos = _make_do_employee(db, organization.id, code="DOP2A", name="Carlos Martinez", country_code="DO",
+                               date_of_joining=date(2026, 6, 1),
+                               compliance_fields={"cedula": "001-1234567-8", "nss": "NSS-55501"})
+    high = _make_do_employee(db, organization.id, code="DOP2B", name="Elena Ruiz", country_code="DO",
+                             compliance_fields={})
+    _make_do_run_with_payslip(db, organization.id, carlos.id, date(2026, 6, 30), employee_name="Carlos Martinez",
+                              gross_pay=60000, tds=3486.65, social_security=1824, employee_pension=1722,
+                              employer_social_security=4254, employer_pension=4260, employer_payroll_tax=660,
+                              employer_ni=600)
+    _make_do_run_with_payslip(db, organization.id, high.id, date(2026, 6, 30), employee_name="Elena Ruiz",
+                              gross_pay=300000, tds=60000, social_security=7059.79, employee_pension=8610,
+                              employer_social_security=16465.11, employer_pension=21300, employer_payroll_tax=1021.81,
+                              employer_ni=3000)
+
+    ir4 = service.generate_do_ir4(db, organization.id, _seed_do_template(db, "DO_IR4", creator, approver).id, 2026, 6,
+                                  actor_id=creator.id).rendered_data
+    rows = {r["employee"]: r for r in ir4["formSections"][0]["rows"]}
+    assert rows["Carlos Martinez"]["cedula"] == "XXX-XXXX567-8"
+    assert (rows["Carlos Martinez"]["tss"], rows["Carlos Martinez"]["taxable"]) == (3546.0, 56454.0)
+    assert rows["Carlos Martinez"]["annualTaxable"] == 677448.0 and rows["Carlos Martinez"]["isr"] == 3486.65
+    assert rows["Total"]["isr"] == 63486.65
+    assert [w["code"] for w in ir4["validation"]] == ["CEDULA_MISSING"]        # Elena has no cedula
+    assert "knownGaps" not in ir4
+
+    ir3_template = _build_do_ir3_template(db, creator, approver)
+    ir3 = service.generate_do_ir3(db, organization.id, ir3_template.id, 2026, 6, actor_id=creator.id).rendered_data
+    checks = {c["check"]: c for c in ir3["formSections"][1]["rows"]}
+    assert checks["IR-3 ISR equals the IR-4 total"]["result"] == "Matches"
+    assert checks["ISR withheld paid to DGII"]["result"] == "No payment recorded"
+    assert "PAYMENT_NOT_RECORDED" in [w["code"] for w in ir3["validation"]]
+    records.record(db, organization.id, record_type="DO_DGII_PAYMENT", period_key="2026-06",
+                   data={"amount": 63486.65, "paidDate": "2026-07-09", "reference": "DGII-1"})
+    ir3 = service.generate_do_ir3(db, organization.id, ir3_template.id, 2026, 6, actor_id=creator.id).rendered_data
+    summary = {r["key"]: r["value"] for r in ir3["formSections"][0]["rows"]}
+    assert (summary["paid"], summary["balance"]) == (63486.65, 0.0)
+    assert ir3["dueDate"] == "2026-07-10"
+
+    ir17_template = _seed_do_template(db, "DO_IR17", creator, approver)
+    empty = service.generate_do_ir17(db, organization.id, ir17_template.id, 2026, 6, actor_id=creator.id).rendered_data
+    assert [w["code"] for w in empty["validation"]] == ["IR17_NOT_REQUIRED"]
+    records.record(db, organization.id, record_type="DO_IR17_ITEM", period_key="2026-06", employee_id=carlos.id,
+                   data={"description": "Company vehicle", "value": 10000, "ratePct": 27})
+    ir17 = service.generate_do_ir17(db, organization.id, ir17_template.id, 2026, 6, actor_id=creator.id).rendered_data
+    (item, total) = ir17["formSections"][0]["rows"]
+    assert (item["employee"], item["tax"], total["tax"]) == ("Carlos Martinez", 2700.0, 2700.0)
+
+    suir = service.generate_do_tss_suir(db, organization.id, _build_do_tss_suir_template(db, creator, approver).id,
+                                        2026, 6, actor_id=creator.id).rendered_data
+    srows = {r["employee"]: r for r in suir["formSections"][0]["rows"]}
+    assert srows["Carlos Martinez"]["nss"] == "XXX-X5501"
+    assert (srows["Elena Ruiz"]["sfsBase"], srows["Elena Ruiz"]["afpBase"], srows["Elena Ruiz"]["srlBase"]) == (
+        232230.0, 300000.0, 92892.0)                                      # each base capped at its own ceiling
+    assert [(n["employee"], n["event"]) for n in suir["formSections"][1]["rows"]] == [("Carlos Martinez", "Hire")]
+    assert "NSS_MISSING" in [w["code"] for w in suir["validation"]]
+
+    pay_template = _seed_do_template(db, "DO_TSS_PAYMENT", creator, approver)
+    records.record(db, organization.id, record_type="DO_TSS_PAYMENT_RECORD", period_key="2026-06",
+                   data={"amount": 70000, "paidDate": "2026-07-03", "notificationNumber": "N-77"})
+    pay = service.generate_do_tss_payment(db, organization.id, pay_template.id, 2026, 6,
+                                          actor_id=creator.id).rendered_data
+    funds = {f["fund"]: f for f in pay["formSections"][0]["rows"]}
+    assert funds["AFP (pension)"]["total"] == 1722 + 4260 + 8610 + 21300
+    assert funds["Total"]["total"] == pay["amountDue"]["total"]
+    assert pay["payment"]["amountPaid"] == 70000.0 and pay["payment"]["receiptReference"] == "N-77"
+    assert "PAYMENT_SHORT" in [w["code"] for w in pay["validation"]]
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def test_do_ir13_annual_declaration_compares_the_year_with_the_annual_scale(db, organization, monkeypatch):
+    """IR-13 for the calendar year, one row per employee: ISR withheld over the months paid against the annual scale
+    (the engine's own brackets). Twelve months of the specimen pay differ only by monthly rounding; before December
+    it isn't closed."""
+    from tests.test_dominican_republic import _do_slabs
+
+    creator = _make_user(db, "creator_doir13a@test.example.com")
+    approver = _make_user(db, "approver_doir13a@test.example.com")
+    _make_company(db, organization.id, country="DO")
+    carlos = _make_do_employee(db, organization.id, code="DOIR13X", name="Carlos Martinez", country_code="DO")
+    for month in range(1, 12):
+        _make_do_run_with_payslip(db, organization.id, carlos.id, date(2026, month, 25), employee_name="Carlos Martinez",
+                                  gross_pay=60000, tds=3486.65, social_security=1824, employee_pension=1722)
+    real = service._resolve_effective_rate_inputs
+    monkeypatch.setattr(service, "_resolve_effective_rate_inputs",
+                        lambda db, org, country, *a, **k: ({}, _do_slabs(), None, None) if country == "DO"
+                        else real(db, org, country, *a, **k))
+    template = _build_do_ir13_template(db, creator, approver)
+
+    monkeypatch.setattr("app.modules.payroll.caribbean_reports.date",
+                        type("D", (date,), {"today": classmethod(lambda cls: date(2026, 12, 15))}))
+    partial = service.generate_do_ir13_annual(db, organization.id, template.id, 2026, actor_id=creator.id).rendered_data
+    assert "YEAR_NOT_CLOSED" in [w["code"] for w in partial["validation"]]
+
+    _make_do_run_with_payslip(db, organization.id, carlos.id, date(2026, 12, 20), employee_name="Carlos Martinez",
+                              gross_pay=60000, tds=3486.65, social_security=1824, employee_pension=1722)
+    full = service.generate_do_ir13_annual(db, organization.id, template.id, 2026, actor_id=creator.id)
+    rows = {r["employee"]: r for r in full.rendered_data["formSections"][0]["rows"]}
+    carlos_row = rows["Carlos Martinez"]
+    assert (carlos_row["months"], carlos_row["taxable"], carlos_row["isr"]) == (12, 677448.0, 41839.8)
+    assert carlos_row["scaleIsr"] == 41840.15 and carlos_row["difference"] == -0.35      # monthly rounding
+    assert "YEAR_NOT_CLOSED" not in [w["code"] for w in full.rendered_data["validation"]]
+    assert full.reporting_period == "2026" and full.rendered_data["dueDate"] == "2027-03-01"
+    assert service._catalog_generator("DO", "IR13") == "do_year"
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def _assert_form_pdfs_print(db, organization_id):
+    """Caribbean reports P6: every form generated in the test prints as a form-style PDF."""
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    reports = [r for r in db.query(GeneratedReport).filter(GeneratedReport.organization_id == organization_id).all()
+               if r.report_type in uk_ca_form_pdf.FORMS]
+    assert reports
+    for r in reports:
+        assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization_id, r)[:4] == b"%PDF", r.report_type

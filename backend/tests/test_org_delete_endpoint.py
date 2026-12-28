@@ -175,7 +175,8 @@ def test_org_delete_removes_payslip_templates():
                     "status, html_content) VALUES (:o, :t, 1, 'Active', '<p></p>')"), {"o": oid, "t": tid})
     vid = db.execute(text("SELECT id FROM payroll_payslip_template_versions WHERE template_id = :t"), {"t": tid}).scalar()
     db.execute(text("INSERT INTO payroll_payslip_template_assignments (organization_id, jurisdiction_country, "
-                    "template_id, version_id) VALUES (:o, 'ALL', :t, :v)"), {"o": oid, "t": tid, "v": vid})
+                    "scope_type, scope_key, template_id, version_id) VALUES (:o, 'ALL', 'ORG_DEFAULT', 'ORG_DEFAULT', "
+                    ":t, :v)"), {"o": oid, "t": tid, "v": vid})
     db.commit()
 
     r = client.delete(f"/api/organizations/{oid}")

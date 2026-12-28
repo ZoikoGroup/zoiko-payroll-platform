@@ -2835,6 +2835,21 @@ def preview_payslip_template_pdf(payload: dict = Body(...), db: Session = Depend
 
 
 @payroll_router.post(
+    "/payslip-templates/import/analyze",
+    summary="Read a Word / HTML file and list its placeholders with suggested fields (nothing is stored)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+async def analyze_payslip_template_import(file: UploadFile = File(...), country: Optional[str] = Form(None),
+                                          current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_template_import as importer
+    from app.modules.payroll import payslip_template_service as tpl
+    raw = await file.read(importer.MAX_DOCX_BYTES + 1)
+    converted = importer.convert_upload(file.filename, raw)
+    return {"tokens": importer.find_tokens(converted["htmlContent"], country),
+            "choices": tpl.mapping_choices(country)}
+
+
+@payroll_router.post(
     "/payslip-templates/import", summary="Import an HTML or Word (.docx) payslip template file",
     status_code=status.HTTP_201_CREATED, dependencies=_TPL_WRITE,
 )
@@ -2844,32 +2859,29 @@ async def import_payslip_template(
     code: Optional[str] = Form(None),
     description: Optional[str] = Form(None),
     country: Optional[str] = Form(None),
+    mapping: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    import json as _json
     from fastapi import HTTPException
     from app.modules.payroll import payslip_template_import as importer
     from app.modules.payroll import payslip_template_service as tpl
-    filename = (file.filename or "").lower()
     raw = await file.read(importer.MAX_DOCX_BYTES + 1)
-    data = {"name": name, "code": code, "description": description, "country": country,
-            "changeSummary": f"Imported from {file.filename or 'file'}"}
-    notes = []
-    if filename.endswith(".pdf") or raw[:5] == b"%PDF-":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                            detail="PDF files are imported with 'Import PDF', which builds a template from the design.")
-    if filename.endswith(".docx") or raw[:2] == b"PK":
-        converted = importer.docx_to_template(raw)
-        data.update(htmlContent=converted["htmlContent"], cssContent=converted["cssContent"])
-        notes = converted["notes"]
-    else:
-        if len(raw) > tpl.MAX_HTML_BYTES:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                                detail=f"The file is larger than {tpl.MAX_HTML_BYTES // 1000} KB.")
+    converted = importer.convert_upload(file.filename, raw)
+    html_content = converted["htmlContent"]
+    if mapping:
+        # mapping: {token found by /import/analyze: field value from its choices} (Phase 5).
         try:
-            data.update(htmlContent=raw.decode("utf-8-sig"), cssContent="")
-        except UnicodeDecodeError:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="The file must be UTF-8 encoded HTML or a .docx.")
+            chosen = _json.loads(mapping)
+        except ValueError:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="mapping must be JSON.")
+        html_content = importer.apply_mapping(html_content, chosen, country)
+    data = {"name": name, "code": code, "description": description, "country": country,
+            "htmlContent": html_content, "cssContent": converted["cssContent"],
+            "changeSummary": f"Imported from {file.filename or 'file'}"}
+    # The "add placeholders for ..." note is repeated by create_template's own warnings (after mapping).
+    notes = [n for n in converted["notes"] if not n.startswith("Before it can be published")]
     created = tpl.create_template(db, current_user.organization_id, current_user.id, data)
     created["warnings"] = notes + created.get("warnings", [])
     return created
@@ -2915,7 +2927,8 @@ def create_payslip_template_from_pdf(payload: dict = Body(...), db: Session = De
 
 
 @payroll_router.post(
-    "/payslip-templates/assignments", summary="Use a published template for one country or all countries",
+    "/payslip-templates/assignments",
+    summary="Use a published template for an employee, an employee category, a country or the organisation default",
     dependencies=_TPL_WRITE,
 )
 def assign_payslip_template(payload: dict = Body(...), db: Session = Depends(get_db),
@@ -2926,16 +2939,19 @@ def assign_payslip_template(payload: dict = Body(...), db: Session = Depends(get
         template_id = int(payload.get("templateId"))
     except (TypeError, ValueError):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="templateId is required.")
-    return tpl.assign_template(db, current_user.organization_id, current_user.id, template_id, payload.get("country"))
+    return tpl.assign_template(db, current_user.organization_id, current_user.id, template_id, payload.get("country"),
+                               scope_type=payload.get("scopeType"), employee_id=payload.get("employeeId"),
+                               category=payload.get("category"))
 
 
 @payroll_router.delete(
     "/payslip-templates/assignments/{country}",
-    summary="Return a country (or ALL) to the standard statutory payslip", dependencies=_TPL_WRITE,
+    summary="Remove one assignment (a scope key such as EMPLOYEE:42 / CATEGORY:intern, a country code or ALL)",
+    dependencies=_TPL_WRITE,
 )
 def unassign_payslip_template(country: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     from app.modules.payroll import payslip_template_service as tpl
-    return tpl.unassign(db, current_user.organization_id, country)
+    return tpl.unassign(db, current_user.organization_id, country, current_user.id)
 
 
 @payroll_router.get(
@@ -2970,7 +2986,37 @@ def publish_payslip_template(template_id: int, db: Session = Depends(get_db), cu
 )
 def archive_payslip_template(template_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     from app.modules.payroll import payslip_template_service as tpl
-    return tpl.archive_template(db, current_user.organization_id, template_id)
+    return tpl.archive_template(db, current_user.organization_id, template_id, current_user.id)
+
+
+@payroll_router.get(
+    "/payslip-templates/{template_id}/versions", summary="A payslip template's version history",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def list_payslip_template_versions(template_id: int, db: Session = Depends(get_db),
+                                   current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_template_service as tpl
+    return tpl.list_versions(db, current_user.organization_id, template_id)
+
+
+@payroll_router.post(
+    "/payslip-templates/{template_id}/duplicate", summary="Copy a payslip template into a new draft",
+    dependencies=_TPL_WRITE,
+)
+def duplicate_payslip_template(template_id: int, db: Session = Depends(get_db),
+                               current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_template_service as tpl
+    return tpl.duplicate_template(db, current_user.organization_id, template_id, current_user.id)
+
+
+@payroll_router.post(
+    "/payslip-templates/{template_id}/deactivate",
+    summary="Stop using a payslip template everywhere (keeps it and its versions)", dependencies=_TPL_WRITE,
+)
+def deactivate_payslip_template(template_id: int, db: Session = Depends(get_db),
+                                current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_template_service as tpl
+    return tpl.deactivate_template(db, current_user.organization_id, template_id, current_user.id)
 
 
 # ── Leave Allocations ──────────────────────────────────────────────────
@@ -4255,6 +4301,21 @@ def generate_bb_nis_termination_certificate(
     current_user=Depends(get_current_user),
 ):
     return service.generate_bb_nis_termination_certificate(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/barbados/reports/a47-001", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Barbados A47:001 Employee Declaration for one employee, from the A47 fields on the employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bb_a47_001(
+    data: NLEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bb_a47_001(
         db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
     )
 
@@ -6719,6 +6780,37 @@ def generate_do_ir13(
     )
 
 
+@payroll_router.post(
+    "/do/reports/ir17", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic DGII IR-17 other withholdings return for a month, from the IR-17 items recorded",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_ir17(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_ir17(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/do/reports/ir13-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Dominican Republic DGII IR-13 annual declaration for a calendar year, one row per employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_ir13_annual(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_ir13_annual(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
 # ── The Bahamas: C10 monthly NIB contribution statement (non-
 # hospitality) generation (Caribbean forms gap-closure, country #6,
 # 2026-09-23).
@@ -6758,6 +6850,38 @@ def generate_bs_nib_payment_evidence(
     )
 
 
+@payroll_router.post(
+    "/bahamas/reports/nib-arrears", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Bahamas NIB payment and arrears reconciliation for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bs_nib_arrears(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bs_nib_arrears(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/bahamas/reports/nib-annual-statement", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Bahamas employee annual NIB statement for one employee and calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bs_nib_annual_statement(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bs_nib_annual_statement(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.financial_year or "",
+        actor_id=current_user.id,
+    )
+
+
 # ── Cayman Islands: monthly Pension contribution submission generation
 # (Caribbean forms gap-closure, country #7 — the last of the 7,
 # 2026-09-23). The Wage/Gratuity Statement needs no dedicated endpoint —
@@ -6775,6 +6899,70 @@ def generate_ky_pension_submission(
     current_user=Depends(get_current_user),
 ):
     return service.generate_ky_pension_submission(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ky/reports/pension-events", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Cayman Islands pension commencement and termination report for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ky_pension_events(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ky_pension_events(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ky/reports/pension-recon", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Cayman Islands pension reconciliation (required, deducted, remitted, allocated) for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ky_pension_recon(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ky_pension_recon(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ky/reports/health-register", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Cayman Islands health coverage register for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ky_health_register(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ky_health_register(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ky/reports/health-premium", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Cayman Islands health premium and recovery reconciliation for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ky_health_premium(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ky_health_premium(
         db, current_user.organization_id, data.report_template_id, data.year, data.month,
         actor_id=current_user.id,
     )
