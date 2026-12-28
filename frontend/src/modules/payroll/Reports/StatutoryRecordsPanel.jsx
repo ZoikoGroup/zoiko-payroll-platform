@@ -179,6 +179,35 @@ const TYPES = {
     monthPayment("KY_HEALTH_PREMIUM_PAYMENT", "Health insurance premium payment", "Premium month",
       "A premium payment you made to the health insurer for a month. The health premium reconciliation uses it."),
   ],
+  // Caribbean reports 2 P1 (2026-12-28): Puerto Rico, Trinidad and Tobago, Jamaica and Guyana payments.
+  PR: [
+    monthPayment("PR_HACIENDA_DEPOSIT", "Hacienda deposit (499R-1A)", "Month withheld",
+      "A deposit you made to Hacienda for a month's Puerto Rico income tax withheld. The 499R-1A, 499R-1B and 499R-3 are matched against it."),
+    {
+      type: "PR_IRS_DEPOSIT", label: "IRS deposit (Form 941 / 940)", employee: false,
+      period: ["Month the deposit is for", thisMonth, "2026-11"],
+      help: "A federal deposit (EFTPS) for Social Security and Medicare (Form 941) or FUTA (Form 940). Form 941 and Form 940 are matched against it.",
+      fields: [["form", "Return it pays", "select:prIrsDepositForms"],
+               ["amount", "Amount paid", "money"], ["paidDate", "Date paid", "date"], ["reference", "Payment reference", "text"]],
+      summary: (d) => `Form ${d.form} · ${d.amount} paid ${d.paidDate}${d.reference ? ` · ${d.reference}` : ""}`,
+    },
+  ],
+  TT: [
+    monthPayment("TT_BIR_PAYMENT", "BIR payment (PAYE and Health Surcharge)", "Month withheld",
+      "A payment you made to the Board of Inland Revenue for a month's PAYE and Health Surcharge. The monthly return and the TD4 Summary use it."),
+    monthPayment("TT_NIB_PAYMENT", "NIBTT payment", "Contribution month",
+      "A payment you made to the National Insurance Board for a month's contributions. The NIB schedule is matched against it."),
+  ],
+  JM: [
+    monthPayment("JM_SO1_PAYMENT", "SO1 payment to TAJ", "Month withheld",
+      "A payment you made to Tax Administration Jamaica with the month's SO1 (PAYE, NIS, NHT, Education Tax and HEART). The SO1 and SO2 are matched against it."),
+  ],
+  GY: [
+    monthPayment("GY_GRA_PAYMENT", "GRA payment (Form 5)", "Month withheld",
+      "A payment you made to the Guyana Revenue Authority for a month's PAYE. Form 5 and Form 2 are matched against it."),
+    monthPayment("GY_NIS_PAYMENT", "NIS payment", "Contribution month",
+      "A payment you made to the National Insurance Scheme for a month's contributions. The NIS schedules and summary are matched against it."),
+  ],
 };
 
 // A month's payment: amount, date paid, reference (plus any extra fields).

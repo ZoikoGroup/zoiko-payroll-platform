@@ -620,6 +620,15 @@ JURISDICTION_TAX_SCHEMAS = {
                 "example": "123456789",
                 "primary": True,
             },
+            # Caribbean reports 2 P1 (2026-12-28): the employer's NHT registration, shown on the NHT report.
+            {
+                "key": "nht_employer_number",
+                "label": "NHT employer number",
+                "pattern": r"^[A-Za-z0-9-]{4,20}$",
+                "example": "NHT-000123",
+                "primary": False,
+                "compliance_only": True,
+            },
         ],
     },
     "BS": {

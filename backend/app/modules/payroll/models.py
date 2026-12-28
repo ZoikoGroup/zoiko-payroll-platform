@@ -11127,7 +11127,9 @@ class PayrollStatutoryRecord(Base):
                            "'US_FEDERAL_DEPOSIT', 'US_STATE_WH_DEPOSIT', 'US_LOCAL_TAX_PAYMENT', "
                            "'DO_DGII_PAYMENT', 'DO_TSS_PAYMENT_RECORD', 'DO_IR17_ITEM', 'BB_PAYE_PAYMENT', "
                            "'BB_NIS_PAYMENT', 'BS_NIB_PAYMENT', 'BS_NIB_ARREARS_ITEM', 'KY_PENSION_REMITTANCE', "
-                           "'KY_HEALTH_PREMIUM_PAYMENT')", name="ck_statutory_record_type"),
+                           "'KY_HEALTH_PREMIUM_PAYMENT', 'PR_HACIENDA_DEPOSIT', 'PR_IRS_DEPOSIT', 'TT_BIR_PAYMENT', "
+                           "'TT_NIB_PAYMENT', 'JM_SO1_PAYMENT', 'GY_GRA_PAYMENT', 'GY_NIS_PAYMENT')",
+                           name="ck_statutory_record_type"),
         sa.Index("ix_payroll_statutory_records_org_type_period", "organization_id", "record_type", "period_key"),
     )
 

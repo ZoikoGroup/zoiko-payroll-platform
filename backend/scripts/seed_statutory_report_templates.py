@@ -1394,32 +1394,7 @@ def run():
 
         seed_dominican_republic(db)
 
-        print("Seeding Guyana PAYE + NIS statement, per-employee...")
-        _seed_template(
-            db, template_key="GY-PAYE-NIS", name="PAYE + NIS Statement", report_type="GY_PAYE_NIS",
-            country="GY", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("tax", "PAYE", [
-                    ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
-                ]),
-                ("contributions", "NIS (Employee)", [
-                    ("social_security", "NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                ]),
-                ("employer_contributions", "NIS (Employer)", [
-                    ("employer_social_security", "NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
+        seed_guyana(db)
 
         print("Seeding Germany Lohnsteuerbescheinigung (annual wage tax certificate, per-employee)...")
         # Uses PAYROLL_EMPLOYEE for employee_name/steuer_id/iban (not
@@ -1478,186 +1453,8 @@ def run():
             ],
         )
 
-        print("Seeding Guyana GRA Form 5 monthly PAYE return, employer-wide (real per-employee rows computed by generate_gy_form_5)...")
-        _seed_template(
-            db, template_key="GY-FORM-5", name="GRA Form 5 — Monthly PAYE Return", report_type="GY_FORM_5",
-            country="GY", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                # source_column below is a real-column placeholder only (schema requires
-                # one) — actual values are bespoke-computed by generate_gy_form_5, same
-                # convention as US-941's own line1_employee_count field above.
-                ("totals", "Employer Totals (PAYE / NIS)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
 
-        print("Seeding Guyana NIS Electronic Schedule, employer-wide (real per-employee rows computed by generate_gy_nis_schedule)...")
-        _seed_template(
-            db, template_key="GY-NIS-SCHEDULE", name="NIS Electronic Schedule", report_type="GY_NIS_SCHEDULE",
-            country="GY", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                # source_column below is a real-column placeholder only (schema requires
-                # one) — actual values are bespoke-computed by generate_gy_nis_schedule.
-                ("totals", "Employer Totals (Insurable Earnings / NIS)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_insurable_earnings", "Total Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Guyana GRA Form 2 annual employer return, employer-wide (rows + Form 5 check computed by generate_gy_form_2)...")
-        _seed_template(
-            db, template_key="GY-FORM-2", name="GRA Form 2 — Annual Employer Return", report_type="GY_FORM_2",
-            country="GY", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                # Real-column placeholders only, as for Form 5 above — the values
-                # are computed by generate_gy_form_2.
-                ("totals", "Employer Totals (Year)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Guyana Form 7B annual employee earnings statement, per-employee...")
-        _seed_template(
-            db, template_key="GY-FORM-7B", name="Form 7B — Annual Employee Earnings Statement", report_type="FORM_7B",
-            country="GY", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
-                ]),
-                ("earnings", "Earnings (Year-to-Date)", [
-                    ("gross_pay_ytd", "Total Salary / Wages (YTD)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                ]),
-                ("tax", "PAYE (Year-to-Date)", [
-                    ("tds_ytd", "PAYE Tax Deducted (YTD)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
-                ]),
-                ("contributions", "NIS (Year-to-Date)", [
-                    ("nis_employee_ytd", "NIS Employee (YTD)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
-                ]),
-            ],
-        )
-
-        # Guyana 2026 filing calendar, as printed in ZP-GY-ENG-001: Form 5
-        # within 14 days after each income-tax month; NIS Electronic Schedule
-        # the 15th of the following month; Form 2 and Form 7B on or before
-        # 28 February of the following year. Seeded as Draft for a Super
-        # Admin to check and activate.
-        print("Seeding Guyana 2026 filing calendar (Form 5, NIS schedule, Form 2, Form 7B)...")
-        for report_type, period_key, period_label, due in gy_filing_calendar_2026():
-            service.upsert_filing_calendar_entry(
-                db, FilingCalendarUpsert(
-                    jurisdictionCountry="GY", reportType=report_type, reportingYear="2026",
-                    periodKey=period_key, periodLabel=period_label, dueDate=due,
-                ), actor_id=None,
-            )
-        print("  seeded 26 Guyana due dates (Draft).")
-
-        print("Seeding Jamaica payroll statement (PAYE/NIS/NHT/Education Tax/HEART), per-employee...")
-        _seed_template(
-            db, template_key="JM-PAYROLL", name="PAYE + NIS/NHT/Education Tax Statement", report_type="JM_PAYROLL_STATEMENT",
-            country="JM", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("tax", "PAYE / Education Tax", [
-                    ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("ni_employee", "Education Tax (Employee)", "currency", "PAYSLIP_ITEM", "ni_employee", None),
-                ]),
-                ("contributions", "NIS / NHT (Employee)", [
-                    ("social_security", "NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("employee_pension", "NHT (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                ]),
-                ("employer_contributions", "NIS / NHT / HEART (Employer)", [
-                    ("employer_social_security", "NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                    ("employer_pension", "NHT (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                    ("employer_ni", "Education Tax (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
-                    ("employer_payroll_tax", "HEART (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Jamaica S01 monthly PAYE/NIS/NHT/Education Tax/HEART return, employer-wide (real per-employee rows computed by generate_jm_s01)...")
-        _seed_template(
-            db, template_key="JM-S01", name="S01 — Monthly Return", report_type="JM_S01",
-            country="JM", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                # source_column below is a real-column placeholder only (schema requires
-                # one) — actual values are bespoke-computed by generate_jm_s01, same
-                # convention as US-941's own line1_employee_count field.
-                ("totals", "Employer Totals (PAYE / NIS / NHT / Education Tax / HEART)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                    ("total_nht_employee", "Total NHT (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                    ("total_nht_employer", "Total NHT (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                    ("total_education_tax_employee", "Total Education Tax (Employee)", "currency", "PAYSLIP_ITEM", "ni_employee", None),
-                    ("total_education_tax_employer", "Total Education Tax (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
-                    ("total_heart_employer", "Total HEART (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Jamaica S02 annual employer return, employer-wide (real per-employee rows computed by generate_jm_s02)...")
-        _seed_template(
-            db, template_key="JM-S02", name="S02 — Annual Employer Return", report_type="JM_S02",
-            country="JM", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                ("totals", "Employer Totals (PAYE / NIS / NHT / Education Tax / HEART, Annual)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                    ("total_nht_employee", "Total NHT (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
-                    ("total_nht_employer", "Total NHT (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
-                    ("total_education_tax_employee", "Total Education Tax (Employee)", "currency", "PAYSLIP_ITEM", "ni_employee", None),
-                    ("total_education_tax_employer", "Total Education Tax (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
-                    ("total_heart_employer", "Total HEART (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
-                ]),
-            ],
-        )
+        seed_jamaica(db)
 
         def _sg_catalog_meta(key, source_key):
             """Phase 6.4: the three Phase 4/5 Singapore templates predate the
@@ -1892,302 +1689,9 @@ def run():
 
         seed_bahamas(db)
 
-        print("Seeding Trinidad and Tobago PAYE + Health Surcharge + NIS statement, per-employee...")
-        _seed_template(
-            db, template_key="TT-PAYE-HS-NIS", name="PAYE + Health Surcharge + NIS Statement", report_type="TT_PAYE_HS_NIS",
-            country="TT", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bir_number", "BIR File Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("tax", "PAYE / Health Surcharge", [
-                    ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("professional_tax", "Health Surcharge", "currency", "PAYSLIP_ITEM", "professional_tax", None),
-                ]),
-                ("contributions", "NIS (Employee)", [
-                    ("social_security", "NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                ]),
-                ("employer_contributions", "NIS (Employer)", [
-                    ("employer_social_security", "NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
+        seed_trinidad_and_tobago(db)
 
-        print("Seeding Trinidad and Tobago Monthly PAYE/Health Surcharge Return, employer-wide (real per-employee rows computed by generate_tt_monthly_return)...")
-        _seed_template(
-            db, template_key="TT-MONTHLY-RETURN", name="Monthly PAYE / Health Surcharge Return", report_type="TT_MONTHLY_RETURN",
-            country="TT", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bir_number", "BIR File Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                # source_column below is a real-column placeholder only (schema requires
-                # one) — actual values are bespoke-computed by generate_tt_monthly_return,
-                # same convention as US-941's own line1_employee_count field.
-                ("totals", "Employer Totals (PAYE / Health Surcharge / NIS)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("total_health_surcharge", "Total Health Surcharge", "currency", "PAYSLIP_ITEM", "professional_tax", None),
-                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Trinidad and Tobago NIBTT contribution data, employer-wide (real per-employee rows computed by generate_tt_nibtt_data)...")
-        _seed_template(
-            db, template_key="TT-NIBTT-DATA", name="NIBTT Contribution Data", report_type="TT_NIBTT_DATA",
-            country="TT", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                ("totals", "Employer Totals (Insurable Earnings / NIS)", [
-                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_insurable_earnings", "Total Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Trinidad and Tobago TD4 annual employee certificate, per-employee...")
-        _seed_template(
-            db, template_key="TT-TD4", name="TD4 — Annual Employee Certificate", report_type="TD4",
-            country="TT", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bir_number", "BIR File Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
-                ]),
-                ("earnings", "Earnings (Year-to-Date)", [
-                    ("gross_pay_ytd", "Total Salary / Wages (YTD)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                ]),
-                ("tax", "PAYE / Health Surcharge (Year-to-Date)", [
-                    ("tds_ytd", "PAYE Tax Deducted (YTD)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
-                    ("professional_tax_ytd", "Health Surcharge (YTD)", "currency", "PAYSLIP_ITEM", "professional_tax", "SUM_YTD"),
-                ]),
-                ("contributions", "NIS (Year-to-Date)", [
-                    ("nis_employee_ytd", "NIS Employee (YTD)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
-                ]),
-            ],
-        )
-
-        print("Seeding Trinidad and Tobago PAYE annual return, NIS remittance, payslip, bank payment and journal...")
-        for t in _tt_templates():
-            _seed_template(db, country="TT", reporting_year="2026", **t)
-
-        # Bug 18 (2026-12-16): due dates from the TT consolidated catalogue, seeded as Draft for a Super Admin to check
-        # and activate.
-        print("Seeding Trinidad and Tobago 2026 filing calendar (monthly return, NIBTT data, NIS, annual return, TD4)...")
-        tt_rows = tt_filing_calendar_2026()
-        for report_type, period_key, period_label, due in tt_rows:
-            service.upsert_filing_calendar_entry(
-                db, FilingCalendarUpsert(
-                    jurisdictionCountry="TT", reportType=report_type, reportingYear="2026",
-                    periodKey=period_key, periodLabel=period_label, dueDate=due,
-                ), actor_id=None,
-            )
-        print(f"  seeded {len(tt_rows)} Trinidad and Tobago due dates (Draft).")
-
-        print("Seeding Puerto Rico Withholding + Social Security/Medicare + SINOT statement, per-employee...")
-        # Same "generic PER_EMPLOYEE statement, no bespoke generator"
-        # baseline every other Caribbean country got first — the real
-        # named Hacienda/SSA forms (499 R-1B, 499R-2/W-2PR, Form
-        # 940/941-equivalent) are deferred to a follow-up phase, same
-        # sequencing KY's own real-forms commit followed its own base
-        # country build by.
-        _seed_template(
-            db, template_key="PR-WITHHOLDING-STATEMENT", name="Withholding + Social Security/Medicare + SINOT Statement",
-            report_type="PR_WITHHOLDING_STATEMENT",
-            country="PR", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_hacienda_ein", "Hacienda EIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("tax", "Hacienda Withholding", [
-                    ("tds", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", None),
-                ]),
-                ("contributions", "Social Security / Medicare / SINOT (Employee)", [
-                    ("social_security", "Social Security (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                    ("medicare", "Medicare (incl. Additional Medicare, Employee)", "currency", "PAYSLIP_ITEM", "medicare", None),
-                    ("state_disability_insurance", "SINOT (Employee)", "currency", "PAYSLIP_ITEM", "state_disability_insurance", None),
-                ]),
-                ("employer_contributions", "Social Security / Medicare / FUTA-equivalent / Unemployment / SINOT (Employer)", [
-                    ("employer_social_security", "Social Security (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                    ("employer_medicare", "Medicare (Employer)", "currency", "PAYSLIP_ITEM", "employer_medicare", None),
-                    ("employer_futa", "FUTA-equivalent (Employer)", "currency", "PAYSLIP_ITEM", "employer_futa", None),
-                    ("employer_sui", "DTRH Unemployment (Employer)", "currency", "PAYSLIP_ITEM", "employer_sui", None),
-                    ("employer_state_program_contributions", "SINOT (Employer)", "currency", "PAYSLIP_ITEM", "employer_state_program_contributions", None),
-                ]),
-            ],
-        )
-
-        print("Seeding Puerto Rico Form 499 R-1B (quarterly Hacienda withholding return, aggregate)...")
-        _seed_template(
-            db, template_key="PR-499R1B", name="Form 499 R-1B - Puerto Rico Quarterly Withholding Return", report_type="PR_499R1B",
-            country="PR", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_hacienda_ein", "Hacienda Employer Identification Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                    ("employee_count", "Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — bespoke-computed
-                ]),
-                ("withholding", "Wages & Withholding", [
-                    ("total_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
-                    ("total_pr_withholding", "Total Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
-                ]),
-            ],
-        )
-        # service.generate_pr_499r1b independently sums real committed PR
-        # payslips only (never derives from these mapped source_columns
-        # directly) — see that function's own docstring for disclosed gaps
-        # (no deposit-category classification, no prior-period-correction
-        # deltas reflected yet).
-
-        print("Seeding federal Form 941 for Puerto Rico employers (FICA on PR wages, aggregate)...")
-        _seed_template(
-            db, template_key="PR-941", name="Form 941 - Employer's Quarterly Federal Tax Return (Puerto Rico)", report_type="PR_941",
-            country="PR", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information (Line 1 area)", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                    ("line1_employee_count", "Line 1 - Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — bespoke-computed
-                ]),
-                ("wages_tax", "Wages & Federal Tax (Line 2-3)", [
-                    ("line2_wages", "Line 2 - Wages, Tips, Other Compensation", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
-                    ("line3_federal_tax_withheld", "Line 3 - Federal Income Tax Withheld", "currency", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — always $0, see generate_pr_941's own docstring
-                ]),
-                ("ss_medicare", "Social Security & Medicare (Line 5a/5c)", [
-                    ("line5a_ss_wages", "Line 5a - Taxable Social Security Wages (col. 1)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
-                    ("line5a_ss_tax", "Line 5a - Social Security Tax (col. 2, both shares)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
-                    ("line5c_medicare_wages", "Line 5c - Taxable Medicare Wages (col. 1)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
-                    ("line5c_medicare_tax", "Line 5c - Medicare Tax (col. 2, both shares, incl. Additional)", "currency", "PAYSLIP_ITEM", "medicare", "SUM_RUN"),
-                ]),
-                ("totals", "Totals (Line 6/12)", [
-                    ("line6_total_taxes_before_adjustments", "Line 6 - Total Taxes Before Adjustments", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
-                    ("line12_total_taxes_after_adjustments_and_credits", "Line 12 - Total Taxes After Adjustments and Credits", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
-                ]),
-            ],
-        )
-        # Independent from US-941/generate_us_941 — see
-        # generate_pr_941's own docstring (Line 3 always $0: PR federal FIT
-        # applicability is a separate, undetermined employee-level fact).
-
-        print("Seeding federal Form 940 (FUTA-equivalent) for Puerto Rico employers, aggregate/annual...")
-        _seed_template(
-            db, template_key="PR-940", name="Form 940 - Employer's Annual Federal Unemployment (FUTA) Tax Return (Puerto Rico)", report_type="PR_940",
-            country="PR", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("futa", "FUTA-equivalent Wages & Tax", [
-                    ("total_payments", "Total Payments to All Employees", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
-                    ("futa_taxable_wages", "Total Taxable FUTA-equivalent Wages ($7,000/employee cap)", "currency", "PAYSLIP_ITEM", "employer_futa", "SUM_RUN"),
-                    ("futa_tax_due", "FUTA-equivalent Tax (before deposits)", "currency", "PAYSLIP_ITEM", "employer_futa", "SUM_RUN"),
-                    ("employee_count", "Number of Employees Paid", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — bespoke-computed
-                ]),
-            ],
-        )
-        # Independent from US-940/generate_us_940 — see generate_pr_940's
-        # own docstring.
-
-        print("Seeding Puerto Rico Form 499R-2/W-2PR (annual employee withholding statement, per-employee)...")
-        _seed_template(
-            db, template_key="PR-W2PR", name="Form 499R-2/W-2PR - Withholding Statement", report_type="PR_W2PR",
-            country="PR", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_hacienda_ein", "Hacienda Employer Identification Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
-                ]),
-                ("box_wages", "Wages & PR Tax Withheld", [
-                    ("box_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                    ("box_pr_tax_withheld", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
-                ]),
-                ("box_ss_medicare", "Social Security & Medicare", [
-                    ("box_ss_wages", "Social Security Wages (wage-base capped)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
-                    ("box_ss_tax", "Social Security Tax Withheld", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
-                    ("box_medicare_wages", "Medicare Wages", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                    ("box_medicare_tax", "Medicare Tax Withheld (incl. Additional Medicare)", "currency", "PAYSLIP_ITEM", "medicare", "SUM_YTD"),
-                ]),
-                ("box_sinot", "SINOT", [
-                    ("box_sinot", "SINOT Withheld (Employee)", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_YTD"),
-                ]),
-            ],
-        )
-        # Independent from US-W2/generate_us_w2 — see generate_pr_w2pr's
-        # own docstring for disclosed gaps (no Act 60 boxes, dependents/
-        # deduction-allowance detail not broken out).
-
-        print("Seeding Puerto Rico DTRH quarterly wage/contribution return (PR-020, aggregate)...")
-        _seed_template(
-            db, template_key="PR-DTRH-QUARTERLY", name="DTRH Quarterly Wage & Contribution Return", report_type="PR_DTRH_QUARTERLY",
-            country="PR", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_dtrh_account", "DTRH Employer Account Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                    ("employee_count", "Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — bespoke-computed
-                ]),
-                ("unemployment", "Unemployment Wages & Tax", [
-                    ("total_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
-                    ("unemployment_taxable_wages", "Taxable Unemployment Wages ($7,000/employee cap)", "currency", "PAYSLIP_ITEM", "employer_sui", "SUM_RUN"),
-                    ("unemployment_tax_due", "DTRH Unemployment Tax Due", "currency", "PAYSLIP_ITEM", "employer_sui", "SUM_RUN"),
-                ]),
-                ("sinot", "SINOT Wages & Contributions", [
-                    ("sinot_taxable_wages", "Taxable SINOT Wages ($9,000/employee cap)", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_RUN"),
-                    ("sinot_employee_contribution", "SINOT Employee Contribution", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_RUN"),
-                    ("sinot_employer_contribution", "SINOT Employer Contribution", "currency", "PAYSLIP_ITEM", "employer_state_program_contributions", "SUM_RUN"),
-                ]),
-            ],
-        )
-        # Independent from every US report_type — see
-        # generate_pr_dtrh_quarterly's own docstring for the disclosed
-        # this-quarter-only wage-base-capping simplification.
-
-        print("Seeding Puerto Rico 499 R-4, 499 R-4.1, 499 R-3, W-3(PR) and W-2PR (SSA)...")
-        for t in _pr_templates():
-            _seed_template(db, country="PR", reporting_year="2026", **t)
-
-        # Owner decision 2026-12-15: weekend due dates move to the next
-        # business day; 499 R-3 by 28 February. Seeded as Draft for a Super
-        # Admin to check and activate.
-        print("Seeding Puerto Rico 2026 filing calendar (499 R-1B, 941, DTRH, 940, W-2PR, W-3PR, 499 R-3)...")
-        pr_rows = pr_filing_calendar_2026()
-        for report_type, period_key, period_label, due in pr_rows:
-            service.upsert_filing_calendar_entry(
-                db, FilingCalendarUpsert(
-                    jurisdictionCountry="PR", reportType=report_type, reportingYear="2026",
-                    periodKey=period_key, periodLabel=period_label, dueDate=due,
-                ), actor_id=None,
-            )
-        print(f"  seeded {len(pr_rows)} Puerto Rico due dates (Draft).")
+        seed_puerto_rico(db)
 
         print("Seeding Germany Payroll Summary (aggregate, per payroll run)...")
         # AGGREGATE, run-based — uses the fully generic
@@ -2844,6 +2348,527 @@ def seed_bahamas(db):
             ), actor_id=None,
         )
     print("  seeded 24 Bahamas due dates (Draft).")
+
+
+def seed_guyana(db):
+    """Guyana statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
+    on its own, by the seed button (Caribbean reports 2 P1, 2026-12-28)."""
+    print("Seeding Guyana PAYE + NIS statement, per-employee...")
+    _seed_template(
+        db, template_key="GY-PAYE-NIS", name="PAYE + NIS Statement", report_type="GY_PAYE_NIS",
+        country="GY", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+            ]),
+            ("earnings", "Earnings", [
+                ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("tax", "PAYE", [
+                ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
+            ]),
+            ("contributions", "NIS (Employee)", [
+                ("social_security", "NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+            ]),
+            ("employer_contributions", "NIS (Employer)", [
+                ("employer_social_security", "NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Guyana GRA Form 5 monthly PAYE return, employer-wide (real per-employee rows computed by generate_gy_form_5)...")
+    _seed_template(
+        db, template_key="GY-FORM-5", name="GRA Form 5 — Monthly PAYE Return", report_type="GY_FORM_5",
+        country="GY", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            # source_column below is a real-column placeholder only (schema requires
+            # one) — actual values are bespoke-computed by generate_gy_form_5, same
+            # convention as US-941's own line1_employee_count field above.
+            ("totals", "Employer Totals (PAYE / NIS)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Guyana NIS Electronic Schedule, employer-wide (real per-employee rows computed by generate_gy_nis_schedule)...")
+    _seed_template(
+        db, template_key="GY-NIS-SCHEDULE", name="NIS Electronic Schedule", report_type="GY_NIS_SCHEDULE",
+        country="GY", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            # source_column below is a real-column placeholder only (schema requires
+            # one) — actual values are bespoke-computed by generate_gy_nis_schedule.
+            ("totals", "Employer Totals (Insurable Earnings / NIS)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_insurable_earnings", "Total Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Guyana GRA Form 2 annual employer return, employer-wide (rows + Form 5 check computed by generate_gy_form_2)...")
+    _seed_template(
+        db, template_key="GY-FORM-2", name="GRA Form 2 — Annual Employer Return", report_type="GY_FORM_2",
+        country="GY", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            # Real-column placeholders only, as for Form 5 above — the values
+            # are computed by generate_gy_form_2.
+            ("totals", "Employer Totals (Year)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Guyana Form 7B annual employee earnings statement, per-employee...")
+    _seed_template(
+        db, template_key="GY-FORM-7B", name="Form 7B — Annual Employee Earnings Statement", report_type="FORM_7B",
+        country="GY", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+            ]),
+            ("earnings", "Earnings (Year-to-Date)", [
+                ("gross_pay_ytd", "Total Salary / Wages (YTD)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+            ]),
+            ("tax", "PAYE (Year-to-Date)", [
+                ("tds_ytd", "PAYE Tax Deducted (YTD)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+            ]),
+            ("contributions", "NIS (Year-to-Date)", [
+                ("nis_employee_ytd", "NIS Employee (YTD)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+            ]),
+        ],
+    )
+
+    # Guyana 2026 filing calendar, as printed in ZP-GY-ENG-001: Form 5
+    # within 14 days after each income-tax month; NIS Electronic Schedule
+    # the 15th of the following month; Form 2 and Form 7B on or before
+    # 28 February of the following year. Seeded as Draft for a Super
+    # Admin to check and activate.
+    print("Seeding Guyana 2026 filing calendar (Form 5, NIS schedule, Form 2, Form 7B)...")
+    for report_type, period_key, period_label, due in gy_filing_calendar_2026():
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="GY", reportType=report_type, reportingYear="2026",
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print("  seeded 26 Guyana due dates (Draft).")
+
+
+def seed_jamaica(db):
+    """Jamaica statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
+    on its own, by the seed button (Caribbean reports 2 P1, 2026-12-28)."""
+    print("Seeding Jamaica payroll statement (PAYE/NIS/NHT/Education Tax/HEART), per-employee...")
+    _seed_template(
+        db, template_key="JM-PAYROLL", name="PAYE + NIS/NHT/Education Tax Statement", report_type="JM_PAYROLL_STATEMENT",
+        country="JM", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+            ]),
+            ("earnings", "Earnings", [
+                ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("tax", "PAYE / Education Tax", [
+                ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
+                ("ni_employee", "Education Tax (Employee)", "currency", "PAYSLIP_ITEM", "ni_employee", None),
+            ]),
+            ("contributions", "NIS / NHT (Employee)", [
+                ("social_security", "NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("employee_pension", "NHT (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+            ]),
+            ("employer_contributions", "NIS / NHT / HEART (Employer)", [
+                ("employer_social_security", "NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ("employer_pension", "NHT (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                ("employer_ni", "Education Tax (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+                ("employer_payroll_tax", "HEART (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Jamaica S01 monthly PAYE/NIS/NHT/Education Tax/HEART return, employer-wide (real per-employee rows computed by generate_jm_s01)...")
+    _seed_template(
+        db, template_key="JM-S01", name="S01 — Monthly Return", report_type="JM_S01",
+        country="JM", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            # source_column below is a real-column placeholder only (schema requires
+            # one) — actual values are bespoke-computed by generate_jm_s01, same
+            # convention as US-941's own line1_employee_count field.
+            ("totals", "Employer Totals (PAYE / NIS / NHT / Education Tax / HEART)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ("total_nht_employee", "Total NHT (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                ("total_nht_employer", "Total NHT (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                ("total_education_tax_employee", "Total Education Tax (Employee)", "currency", "PAYSLIP_ITEM", "ni_employee", None),
+                ("total_education_tax_employer", "Total Education Tax (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+                ("total_heart_employer", "Total HEART (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Jamaica S02 annual employer return, employer-wide (real per-employee rows computed by generate_jm_s02)...")
+    _seed_template(
+        db, template_key="JM-S02", name="S02 — Annual Employer Return", report_type="JM_S02",
+        country="JM", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            ("totals", "Employer Totals (PAYE / NIS / NHT / Education Tax / HEART, Annual)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ("total_nht_employee", "Total NHT (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                ("total_nht_employer", "Total NHT (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                ("total_education_tax_employee", "Total Education Tax (Employee)", "currency", "PAYSLIP_ITEM", "ni_employee", None),
+                ("total_education_tax_employer", "Total Education Tax (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+                ("total_heart_employer", "Total HEART (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
+            ]),
+        ],
+    )
+
+
+def seed_trinidad_and_tobago(db):
+    """Trinidad and Tobago statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
+    on its own, by the seed button (Caribbean reports 2 P1, 2026-12-28)."""
+    print("Seeding Trinidad and Tobago PAYE + Health Surcharge + NIS statement, per-employee...")
+    _seed_template(
+        db, template_key="TT-PAYE-HS-NIS", name="PAYE + Health Surcharge + NIS Statement", report_type="TT_PAYE_HS_NIS",
+        country="TT", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_bir_number", "BIR File Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+            ]),
+            ("earnings", "Earnings", [
+                ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("tax", "PAYE / Health Surcharge", [
+                ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
+                ("professional_tax", "Health Surcharge", "currency", "PAYSLIP_ITEM", "professional_tax", None),
+            ]),
+            ("contributions", "NIS (Employee)", [
+                ("social_security", "NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+            ]),
+            ("employer_contributions", "NIS (Employer)", [
+                ("employer_social_security", "NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Trinidad and Tobago Monthly PAYE/Health Surcharge Return, employer-wide (real per-employee rows computed by generate_tt_monthly_return)...")
+    _seed_template(
+        db, template_key="TT-MONTHLY-RETURN", name="Monthly PAYE / Health Surcharge Return", report_type="TT_MONTHLY_RETURN",
+        country="TT", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_bir_number", "BIR File Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            # source_column below is a real-column placeholder only (schema requires
+            # one) — actual values are bespoke-computed by generate_tt_monthly_return,
+            # same convention as US-941's own line1_employee_count field.
+            ("totals", "Employer Totals (PAYE / Health Surcharge / NIS)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                ("total_health_surcharge", "Total Health Surcharge", "currency", "PAYSLIP_ITEM", "professional_tax", None),
+                ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Trinidad and Tobago NIBTT contribution data, employer-wide (real per-employee rows computed by generate_tt_nibtt_data)...")
+    _seed_template(
+        db, template_key="TT-NIBTT-DATA", name="NIBTT Contribution Data", report_type="TT_NIBTT_DATA",
+        country="TT", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            ("totals", "Employer Totals (Insurable Earnings / NIS)", [
+                ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_insurable_earnings", "Total Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Trinidad and Tobago TD4 annual employee certificate, per-employee...")
+    _seed_template(
+        db, template_key="TT-TD4", name="TD4 — Annual Employee Certificate", report_type="TD4",
+        country="TT", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_bir_number", "BIR File Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+            ]),
+            ("earnings", "Earnings (Year-to-Date)", [
+                ("gross_pay_ytd", "Total Salary / Wages (YTD)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+            ]),
+            ("tax", "PAYE / Health Surcharge (Year-to-Date)", [
+                ("tds_ytd", "PAYE Tax Deducted (YTD)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+                ("professional_tax_ytd", "Health Surcharge (YTD)", "currency", "PAYSLIP_ITEM", "professional_tax", "SUM_YTD"),
+            ]),
+            ("contributions", "NIS (Year-to-Date)", [
+                ("nis_employee_ytd", "NIS Employee (YTD)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+            ]),
+        ],
+    )
+
+    print("Seeding Trinidad and Tobago PAYE annual return, NIS remittance, payslip, bank payment and journal...")
+    for t in _tt_templates():
+        _seed_template(db, country="TT", reporting_year="2026", **t)
+
+    # Bug 18 (2026-12-16): due dates from the TT consolidated catalogue, seeded as Draft for a Super Admin to check
+    # and activate.
+    print("Seeding Trinidad and Tobago 2026 filing calendar (monthly return, NIBTT data, NIS, annual return, TD4)...")
+    tt_rows = tt_filing_calendar_2026()
+    for report_type, period_key, period_label, due in tt_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="TT", reportType=report_type, reportingYear="2026",
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  seeded {len(tt_rows)} Trinidad and Tobago due dates (Draft).")
+
+
+def seed_puerto_rico(db):
+    """Puerto Rico statutory report templates (all Draft) and their 2026 due dates. Called by run() and,
+    on its own, by the seed button (Caribbean reports 2 P1, 2026-12-28)."""
+    print("Seeding Puerto Rico Withholding + Social Security/Medicare + SINOT statement, per-employee...")
+    # Same "generic PER_EMPLOYEE statement, no bespoke generator"
+    # baseline every other Caribbean country got first — the real
+    # named Hacienda/SSA forms (499 R-1B, 499R-2/W-2PR, Form
+    # 940/941-equivalent) are deferred to a follow-up phase, same
+    # sequencing KY's own real-forms commit followed its own base
+    # country build by.
+    _seed_template(
+        db, template_key="PR-WITHHOLDING-STATEMENT", name="Withholding + Social Security/Medicare + SINOT Statement",
+        report_type="PR_WITHHOLDING_STATEMENT",
+        country="PR", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_hacienda_ein", "Hacienda EIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+            ]),
+            ("earnings", "Earnings", [
+                ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("tax", "Hacienda Withholding", [
+                ("tds", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", None),
+            ]),
+            ("contributions", "Social Security / Medicare / SINOT (Employee)", [
+                ("social_security", "Social Security (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                ("medicare", "Medicare (incl. Additional Medicare, Employee)", "currency", "PAYSLIP_ITEM", "medicare", None),
+                ("state_disability_insurance", "SINOT (Employee)", "currency", "PAYSLIP_ITEM", "state_disability_insurance", None),
+            ]),
+            ("employer_contributions", "Social Security / Medicare / FUTA-equivalent / Unemployment / SINOT (Employer)", [
+                ("employer_social_security", "Social Security (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ("employer_medicare", "Medicare (Employer)", "currency", "PAYSLIP_ITEM", "employer_medicare", None),
+                ("employer_futa", "FUTA-equivalent (Employer)", "currency", "PAYSLIP_ITEM", "employer_futa", None),
+                ("employer_sui", "DTRH Unemployment (Employer)", "currency", "PAYSLIP_ITEM", "employer_sui", None),
+                ("employer_state_program_contributions", "SINOT (Employer)", "currency", "PAYSLIP_ITEM", "employer_state_program_contributions", None),
+            ]),
+        ],
+    )
+
+    print("Seeding Puerto Rico Form 499 R-1B (quarterly Hacienda withholding return, aggregate)...")
+    _seed_template(
+        db, template_key="PR-499R1B", name="Form 499 R-1B - Puerto Rico Quarterly Withholding Return", report_type="PR_499R1B",
+        country="PR", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_hacienda_ein", "Hacienda Employer Identification Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                ("employee_count", "Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — bespoke-computed
+            ]),
+            ("withholding", "Wages & Withholding", [
+                ("total_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                ("total_pr_withholding", "Total Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+            ]),
+        ],
+    )
+    # service.generate_pr_499r1b independently sums real committed PR
+    # payslips only (never derives from these mapped source_columns
+    # directly) — see that function's own docstring for disclosed gaps
+    # (no deposit-category classification, no prior-period-correction
+    # deltas reflected yet).
+
+    print("Seeding federal Form 941 for Puerto Rico employers (FICA on PR wages, aggregate)...")
+    _seed_template(
+        db, template_key="PR-941", name="Form 941 - Employer's Quarterly Federal Tax Return (Puerto Rico)", report_type="PR_941",
+        country="PR", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information (Line 1 area)", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                ("line1_employee_count", "Line 1 - Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — bespoke-computed
+            ]),
+            ("wages_tax", "Wages & Federal Tax (Line 2-3)", [
+                ("line2_wages", "Line 2 - Wages, Tips, Other Compensation", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                ("line3_federal_tax_withheld", "Line 3 - Federal Income Tax Withheld", "currency", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — always $0, see generate_pr_941's own docstring
+            ]),
+            ("ss_medicare", "Social Security & Medicare (Line 5a/5c)", [
+                ("line5a_ss_wages", "Line 5a - Taxable Social Security Wages (col. 1)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+                ("line5a_ss_tax", "Line 5a - Social Security Tax (col. 2, both shares)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+                ("line5c_medicare_wages", "Line 5c - Taxable Medicare Wages (col. 1)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                ("line5c_medicare_tax", "Line 5c - Medicare Tax (col. 2, both shares, incl. Additional)", "currency", "PAYSLIP_ITEM", "medicare", "SUM_RUN"),
+            ]),
+            ("totals", "Totals (Line 6/12)", [
+                ("line6_total_taxes_before_adjustments", "Line 6 - Total Taxes Before Adjustments", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+                ("line12_total_taxes_after_adjustments_and_credits", "Line 12 - Total Taxes After Adjustments and Credits", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+            ]),
+        ],
+    )
+    # Independent from US-941/generate_us_941 — see
+    # generate_pr_941's own docstring (Line 3 always $0: PR federal FIT
+    # applicability is a separate, undetermined employee-level fact).
+
+    print("Seeding federal Form 940 (FUTA-equivalent) for Puerto Rico employers, aggregate/annual...")
+    _seed_template(
+        db, template_key="PR-940", name="Form 940 - Employer's Annual Federal Unemployment (FUTA) Tax Return (Puerto Rico)", report_type="PR_940",
+        country="PR", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_ein", "Employer Identification Number (EIN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("futa", "FUTA-equivalent Wages & Tax", [
+                ("total_payments", "Total Payments to All Employees", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                ("futa_taxable_wages", "Total Taxable FUTA-equivalent Wages ($7,000/employee cap)", "currency", "PAYSLIP_ITEM", "employer_futa", "SUM_RUN"),
+                ("futa_tax_due", "FUTA-equivalent Tax (before deposits)", "currency", "PAYSLIP_ITEM", "employer_futa", "SUM_RUN"),
+                ("employee_count", "Number of Employees Paid", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — bespoke-computed
+            ]),
+        ],
+    )
+    # Independent from US-940/generate_us_940 — see generate_pr_940's
+    # own docstring.
+
+    print("Seeding Puerto Rico Form 499R-2/W-2PR (annual employee withholding statement, per-employee)...")
+    _seed_template(
+        db, template_key="PR-W2PR", name="Form 499R-2/W-2PR - Withholding Statement", report_type="PR_W2PR",
+        country="PR", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_hacienda_ein", "Hacienda Employer Identification Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+            ]),
+            ("box_wages", "Wages & PR Tax Withheld", [
+                ("box_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                ("box_pr_tax_withheld", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+            ]),
+            ("box_ss_medicare", "Social Security & Medicare", [
+                ("box_ss_wages", "Social Security Wages (wage-base capped)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+                ("box_ss_tax", "Social Security Tax Withheld", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+                ("box_medicare_wages", "Medicare Wages", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                ("box_medicare_tax", "Medicare Tax Withheld (incl. Additional Medicare)", "currency", "PAYSLIP_ITEM", "medicare", "SUM_YTD"),
+            ]),
+            ("box_sinot", "SINOT", [
+                ("box_sinot", "SINOT Withheld (Employee)", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_YTD"),
+            ]),
+        ],
+    )
+    # Independent from US-W2/generate_us_w2 — see generate_pr_w2pr's
+    # own docstring for disclosed gaps (no Act 60 boxes, dependents/
+    # deduction-allowance detail not broken out).
+
+    print("Seeding Puerto Rico DTRH quarterly wage/contribution return (PR-020, aggregate)...")
+    _seed_template(
+        db, template_key="PR-DTRH-QUARTERLY", name="DTRH Quarterly Wage & Contribution Return", report_type="PR_DTRH_QUARTERLY",
+        country="PR", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_dtrh_account", "DTRH Employer Account Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                ("employee_count", "Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),  # placeholder — bespoke-computed
+            ]),
+            ("unemployment", "Unemployment Wages & Tax", [
+                ("total_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                ("unemployment_taxable_wages", "Taxable Unemployment Wages ($7,000/employee cap)", "currency", "PAYSLIP_ITEM", "employer_sui", "SUM_RUN"),
+                ("unemployment_tax_due", "DTRH Unemployment Tax Due", "currency", "PAYSLIP_ITEM", "employer_sui", "SUM_RUN"),
+            ]),
+            ("sinot", "SINOT Wages & Contributions", [
+                ("sinot_taxable_wages", "Taxable SINOT Wages ($9,000/employee cap)", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_RUN"),
+                ("sinot_employee_contribution", "SINOT Employee Contribution", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_RUN"),
+                ("sinot_employer_contribution", "SINOT Employer Contribution", "currency", "PAYSLIP_ITEM", "employer_state_program_contributions", "SUM_RUN"),
+            ]),
+        ],
+    )
+    # Independent from every US report_type — see
+    # generate_pr_dtrh_quarterly's own docstring for the disclosed
+    # this-quarter-only wage-base-capping simplification.
+
+    print("Seeding Puerto Rico 499 R-4, 499 R-4.1, 499 R-3, W-3(PR) and W-2PR (SSA)...")
+    for t in _pr_templates():
+        _seed_template(db, country="PR", reporting_year="2026", **t)
+
+    # Owner decision 2026-12-15: weekend due dates move to the next
+    # business day; 499 R-3 by 28 February. Seeded as Draft for a Super
+    # Admin to check and activate.
+    print("Seeding Puerto Rico 2026 filing calendar (499 R-1B, 941, DTRH, 940, W-2PR, W-3PR, 499 R-3)...")
+    pr_rows = pr_filing_calendar_2026()
+    for report_type, period_key, period_label, due in pr_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="PR", reportType=report_type, reportingYear="2026",
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  seeded {len(pr_rows)} Puerto Rico due dates (Draft).")
 
 
 def seed_hong_kong(db):
@@ -5435,7 +5460,7 @@ COUNTRY_SEEDERS = {
     "MY": seed_malaysia, "NZ": seed_new_zealand, "PL": seed_poland, "SA": seed_saudi_arabia,
     "AE": seed_united_arab_emirates, "ES": seed_spain, "CH": seed_switzerland, "AU": seed_australia,
     "US": seed_united_states, "BB": seed_barbados, "KY": seed_cayman_islands, "DO": seed_dominican_republic,
-    "BS": seed_bahamas,
+    "BS": seed_bahamas, "PR": seed_puerto_rico, "TT": seed_trinidad_and_tobago, "JM": seed_jamaica, "GY": seed_guyana,
 }
 
 
