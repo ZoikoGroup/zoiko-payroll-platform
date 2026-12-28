@@ -1563,7 +1563,7 @@ def jm_c7_sections(employee: dict, totals: dict, year: int) -> dict:
 
 def jm_nht_sections(rows: list, nht_employer_number, period_label: str) -> dict:
     """NHT contribution report (specimen: employee 2%, employer 3% of gross)."""
-    out = [{"employee": r["employeeName"], "nht": mask_id(r.get("nhtNumber") or r.get("trn")),
+    out = [{"employeeId": r.get("employeeId"), "employee": r["employeeName"], "nht": mask_id(r.get("nhtNumber") or r.get("trn")),
             "pay": money(r["contributionPay"]), "employeeShare": money(r["nhtEmployee"]),
             "employerShare": money(r["nhtEmployer"]), "totalNht": money(r["nhtEmployee"] + r["nhtEmployer"])} for r in rows]
     totals = {k: money(sum(r[k] for r in out)) for k in ("pay", "employeeShare", "employerShare", "totalNht")}
@@ -1592,7 +1592,8 @@ def jm_nis_history_sections(rows: list, year: int) -> dict:
         insurable = money(min(r["pay"], JM_NIS_ANNUAL_CEILING))
         capped = money(insurable * JM_NIS_RATE)
         excess = money(r["nisEmployee"] - capped)
-        out.append({"employee": r["employeeName"], "nis": mask_id(r.get("nisNumber") or r.get("trn")),
+        out.append({"employeeId": r.get("employeeId"), "employee": r["employeeName"],
+                    "nis": mask_id(r.get("nisNumber") or r.get("trn")),
                     "pay": money(r["pay"]), "insurable": insurable, "weeks": r["weeks"],
                     "employeeShare": money(r["nisEmployee"]), "employerShare": money(r["nisEmployer"]),
                     "excess": excess if excess > 0.005 else 0.0})

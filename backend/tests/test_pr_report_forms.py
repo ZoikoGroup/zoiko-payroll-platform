@@ -751,7 +751,8 @@ def test_pr_filing_calendar_2026_moves_weekend_due_dates_to_the_next_business_da
     from scripts.seed_statutory_report_templates import pr_filing_calendar_2026
 
     rows = {(r[0], r[1]): r[3] for r in pr_filing_calendar_2026()}
-    assert len(rows) == 17
+    assert len(rows) == 29                                       # + 499 R-1A each month (Caribbean reports 2 P6)
+    assert rows[("PR_499R1A", "2026-02")] == date(2026, 3, 16)  # 15 Mar 2026 is a Sunday
     for report_type in ("PR_499R1B", "PR_941", "PR_DTRH_QUARTERLY"):
         assert [rows[(report_type, f"Q{q}")] for q in (1, 2, 3, 4)] == [
             date(2026, 4, 30), date(2026, 7, 31), date(2026, 11, 2), date(2027, 2, 1)]   # 31 Oct Sat, 31 Jan Sun
@@ -833,3 +834,7 @@ def test_pr_specimen_forms_show_sections_deposits_and_checks(db, organization):
                                    2026).rendered_data
     assert r3["formSections"][0]["rows"][0]["result"] == "Matches"
     assert not [w for w in r3["validation"] if w["level"] == "WARNING"]
+
+    from tests.test_ky_report_forms import _assert_form_pdfs_print
+
+    _assert_form_pdfs_print(db, organization.id)   # Caribbean reports 2 P6: every form prints as a form-style PDF

@@ -408,11 +408,11 @@ def test_gy_2026_filing_calendar_due_dates():
 
     rows = {(r[0], r[1]): r[3] for r in gy_filing_calendar_2026()}
     assert len(rows) == 50                                       # + F200F6 / F200F3 each month (P5)
-    assert rows[("GY_FORM_5", "2026-01")] == date(2026, 2, 14)   # 14 days after month end
+    assert rows[("GY_FORM_5", "2026-01")] == date(2026, 2, 16)   # 14 Feb 2026 is a Saturday -> Monday, as Form 5 shows
     assert rows[("GY_FORM_5", "2026-12")] == date(2027, 1, 14)
-    assert rows[("GY_NIS_SCHEDULE", "2026-01")] == date(2026, 2, 15)
+    assert rows[("GY_NIS_SCHEDULE", "2026-01")] == date(2026, 2, 16)   # 15 Feb is a Sunday
     assert rows[("GY_NIS_SCHEDULE", "2026-12")] == date(2027, 1, 15)
-    assert rows[("GY_FORM_2", "ANNUAL")] == date(2027, 1, 31)        # 2026 specimen: 31 January
+    assert rows[("GY_FORM_2", "ANNUAL")] == date(2027, 2, 1)         # 31 January 2027 is a Sunday
     assert rows[("GY_NIS_F200F3", "2026-12")] == date(2027, 1, 15)
     assert rows[("FORM_7B", "ANNUAL")] == date(2027, 2, 28)
 
@@ -507,3 +507,25 @@ def test_gy_specimen_form_5_nis_schedules_payments_and_form_2(db, organization):
     check = form2["formSections"][1]["rows"]
     assert check[0]["month"] == "January 2026" and check[0]["result"] == "Matches"
     assert check[1]["result"] == "No payroll"
+
+    from tests.test_ky_report_forms import _assert_form_pdfs_print
+
+    _assert_form_pdfs_print(db, organization.id)   # Caribbean reports 2 P6: every form prints as a form-style PDF
+
+
+def test_pr_tt_jm_gy_forms_have_a_form_style_pdf_on_both_sides():
+    """Caribbean reports 2 P6 (2026-12-28): the PR / TT / JM / GY Category A and B forms are listed for the form-style
+    PDF in the backend and the frontend; on forms where "nis" is an amount it is never swapped for a number."""
+    from pathlib import Path
+
+    from app.modules.payroll import uk_ca_form_pdf
+
+    forms = {t for t, (country, *_rest) in uk_ca_form_pdf.FORMS.items() if country in ("PR", "TT", "JM", "GY")}
+    assert len(forms) == 22
+    renderer = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "modules" / "payroll" / "Reports"
+                / "templateReportRenderer.js").read_text(encoding="utf-8")
+    assert all(f'"{t}"' in renderer for t in forms)
+    for amount_form in ("TT_MONTHLY_RETURN", "JM_S01", "GY_FORM_5"):
+        assert "nis" not in (uk_ca_form_pdf._FORM_ID_KEYS.get(amount_form)
+                             or uk_ca_form_pdf._ID_KEYS[uk_ca_form_pdf.FORMS[amount_form][0]])
+

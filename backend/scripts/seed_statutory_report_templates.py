@@ -208,20 +208,37 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
 
 
 def gy_filing_calendar_2026():
-    """(report_type, period_key, period_label, due_date) for Guyana's 2026
-    filings, per ZP-GY-ENG-001 — see the call site in run()."""
+    """(report_type, period_key, period_label, due_date) for Guyana's 2026 filings, per the 2026 specimen pack
+    (Caribbean reports 2 P6, 2026-12-28): Form 5 on the 14th and the NIS F200F2 / F200F6 / F200F3 on the 15th of
+    the next month, Form 2 by 31 January; weekend dates move to the Monday, the same dates the reports show
+    (service.gy_form5_due_date / gy_nis_due_date / gy_form2_due_date). Form 7B stays 28 February."""
     import calendar as _calendar
-    from datetime import timedelta
 
     rows = []
     for month in range(1, 13):
-        month_end = date(2026, month, _calendar.monthrange(2026, month)[1])
-        label = month_end.strftime("%B 2026")
-        rows.append(("GY_FORM_5", f"2026-{month:02d}", label, month_end + timedelta(days=14)))
-        for report_type in ("GY_NIS_SCHEDULE", "GY_NIS_F200F6", "GY_NIS_F200F3"):   # F200F6/F3: Caribbean reports 2 P5
-            rows.append((report_type, f"2026-{month:02d}", label, date(2026 + (month == 12), month % 12 + 1, 15)))
-    rows.append(("GY_FORM_2", "ANNUAL", "Calendar year 2026", date(2027, 1, 31)))   # 2026 specimen (P5)
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        rows.append(("GY_FORM_5", f"2026-{month:02d}", label, service.gy_form5_due_date(2026, month)))
+        for report_type in ("GY_NIS_SCHEDULE", "GY_NIS_F200F6", "GY_NIS_F200F3"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.gy_nis_due_date(2026, month)))
+    rows.append(("GY_FORM_2", "ANNUAL", "Calendar year 2026", service.gy_form2_due_date(2026)))
     rows.append(("FORM_7B", "ANNUAL", "Calendar year 2026", date(2027, 2, 28)))
+    return rows
+
+
+def jm_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Jamaica's 2026 filings (Caribbean reports 2 P6,
+    2026-12-28): SO1 with NHT and HEART by the 14th of the next month; SO2, NIS contribution history and the C7
+    certificates by 31 March 2027; weekend dates move to the Monday (service.jm_monthly_due_date /
+    jm_annual_due_date)."""
+    import calendar as _calendar
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        for report_type in ("JM_S01", "JM_NHT", "JM_HEART"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.jm_monthly_due_date(2026, month)))
+    for report_type in ("JM_S02", "JM_NIS_HISTORY", "JM_C7"):
+        rows.append((report_type, "ANNUAL", "Calendar year 2026", service.jm_annual_due_date(2026)))
     return rows
 
 
@@ -280,6 +297,10 @@ def pr_filing_calendar_2026():
     for report_type in ("PR_940", "PR_W2PR", "PR_W2PR_SSA", "PR_W3PR"):
         rows.append((report_type, "ANNUAL", "Calendar year 2026", _next_business_day(date(2027, 1, 31))))
     rows.append(("PR_499R3", "ANNUAL", "Calendar year 2026", _next_business_day(date(2027, 2, 28))))
+    # 499 R-1A monthly deposit, the 15th of the next month (Caribbean reports 2 P6, 2026-12-28).
+    for month in range(1, 13):
+        label = date(2026, month, 1).strftime("%B 2026")
+        rows.append(("PR_499R1A", f"2026-{month:02d}", label, service.pr_499r1a_due_date(2026, month)))
     return rows
 
 
@@ -2518,7 +2539,7 @@ def seed_guyana(db):
     # the 15th of the following month; Form 2 and Form 7B on or before
     # 28 February of the following year. Seeded as Draft for a Super
     # Admin to check and activate.
-    print("Seeding Guyana 2026 filing calendar (Form 5, NIS schedule, Form 2, Form 7B)...")
+    print("Seeding Guyana 2026 filing calendar (Form 5, NIS F200F2/F6/F3, Form 2, Form 7B)...")
     for report_type, period_key, period_label, due in gy_filing_calendar_2026():
         service.upsert_filing_calendar_entry(
             db, FilingCalendarUpsert(
@@ -2526,7 +2547,7 @@ def seed_guyana(db):
                 periodKey=period_key, periodLabel=period_label, dueDate=due,
             ), actor_id=None,
         )
-    print("  seeded 26 Guyana due dates (Draft).")
+    print(f"  seeded {len(gy_filing_calendar_2026())} Guyana due dates (Draft).")
 
     print("Seeding Guyana NIS F200F6 and F200F3 (Caribbean reports 2)...")
     for t in _gy_templates():
@@ -2666,6 +2687,17 @@ def seed_jamaica(db):
     print("Seeding Jamaica NHT, HEART, NIS history and C7 (Caribbean reports 2)...")
     for t in _jm_templates():
         _seed_template(db, country="JM", reporting_year="2026", **t)
+
+    print("Seeding Jamaica 2026 filing calendar (SO1, NHT, HEART, SO2, NIS history, C7)...")
+    jm_rows = jm_filing_calendar_2026()
+    for report_type, period_key, period_label, due in jm_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="JM", reportType=report_type, reportingYear="2026",
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  seeded {len(jm_rows)} Jamaica due dates (Draft).")
 
 
 
@@ -2962,7 +2994,7 @@ def seed_puerto_rico(db):
     # Owner decision 2026-12-15: weekend due dates move to the next
     # business day; 499 R-3 by 28 February. Seeded as Draft for a Super
     # Admin to check and activate.
-    print("Seeding Puerto Rico 2026 filing calendar (499 R-1B, 941, DTRH, 940, W-2PR, W-3PR, 499 R-3)...")
+    print("Seeding Puerto Rico 2026 filing calendar (499 R-1A, 499 R-1B, 941, DTRH, 940, W-2PR, W-3PR, 499 R-3)...")
     pr_rows = pr_filing_calendar_2026()
     for report_type, period_key, period_label, due in pr_rows:
         service.upsert_filing_calendar_entry(

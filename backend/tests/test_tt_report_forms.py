@@ -445,3 +445,7 @@ def test_tt_specimen_forms_show_sections_payments_and_the_nis_relief(db, organiz
     boxes = {r["key"]: r["value"] for r in td4.rendered_data["formSections"][0]["rows"]}
     assert boxes["paye"] == 3125.0 and boxes["relief"] == 514.15 and boxes["bir"] == "XXXXX4567"
     assert td4.rendered_data["employees"][0]["values"]["tds_ytd"] == 3125.0
+
+    from tests.test_ky_report_forms import _assert_form_pdfs_print
+
+    _assert_form_pdfs_print(db, organization.id)   # Caribbean reports 2 P6: every form prints as a form-style PDF

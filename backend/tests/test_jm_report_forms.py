@@ -314,3 +314,21 @@ def test_jm_specimen_so1_so2_nht_heart_nis_history_and_c7(db, organization):
     c7 = service.generate_jm_c7(db, organization.id, _seed_jm_template(db, "JM_C7", creator, approver).id, andre.id, "2026")
     boxes = {r["key"]: r["value"] for r in c7.rendered_data["formSections"][0]["rows"]}
     assert boxes["paye"] == 20992.5 and boxes["edTax"] == 5456.25 and boxes["nisNumber"] == "XXXXX6789"
+
+    from tests.test_ky_report_forms import _assert_form_pdfs_print
+
+    _assert_form_pdfs_print(db, organization.id)   # Caribbean reports 2 P6: every form prints as a form-style PDF
+
+
+def test_jm_2026_filing_calendar_due_dates():
+    """Caribbean reports 2 P6 (2026-12-28): SO1 / NHT / HEART by the 14th, SO2 / NIS history / C7 by 31 March;
+    weekend dates move to the Monday, the same dates the reports show."""
+    from datetime import date
+
+    from scripts.seed_statutory_report_templates import jm_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in jm_filing_calendar_2026()}
+    assert len(rows) == 39
+    assert rows[("JM_S01", "2026-01")] == date(2026, 2, 16)      # 14 Feb 2026 is a Saturday
+    assert rows[("JM_HEART", "2026-12")] == date(2027, 1, 14)
+    assert rows[("JM_S02", "ANNUAL")] == rows[("JM_C7", "ANNUAL")] == date(2027, 3, 31)

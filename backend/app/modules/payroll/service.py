@@ -22388,7 +22388,7 @@ def generate_jm_nis_history(db: Session, organization_id: int, report_template_i
     for i in items:
         if (i.social_security or 0) and i.payroll_run and i.payroll_run.pay_date:
             months_paid.setdefault(i.employee_id, set()).add(i.payroll_run.pay_date.month)
-    history = [{"employeeName": r["employeeName"], "nisNumber": r["nisNumber"], "trn": r["trn"],
+    history = [{"employeeId": r["employeeId"], "employeeName": r["employeeName"], "nisNumber": r["nisNumber"], "trn": r["trn"],
                 "pay": r["contributionPay"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
                 "weeks": sum(cr.mondays_in_month(year, m) for m in months_paid.get(r["employeeId"], ()))} for r in rows]
     built = cr.jm_nis_history_sections(history, year)
