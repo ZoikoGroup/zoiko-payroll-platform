@@ -78,12 +78,15 @@ def effective(db: Session, organization_id: Optional[int]) -> dict:
 
 def get_settings(db: Session, organization_id: int) -> dict:
     from app.modules.payroll.mail.service import is_notification_enabled
+    from app.modules.payroll.policy.service import email_channel_enabled
 
     row = db.query(PayslipSetting).filter(PayslipSetting.organization_id == organization_id).first()
     eff = effective(db, organization_id)
     return {
         **{api: eff[col] for api, col in _API.items()},
         "autoEmailOnPublish": bool(is_notification_enabled(db, organization_id, "payslip_ready")),
+        # Policy -> Integrations -> Email (main switch for payroll emails).
+        "emailChannelOn": email_channel_enabled(db, organization_id),
         "limits": {"linkExpiryDays": list(LIMITS["link_expiry_days"]), "maxOpenRequests": list(LIMITS["max_open_requests"])},
         "updatedAt": row.updated_at.isoformat() if row is not None and row.updated_at else None,
         "updatedBy": row.updated_by if row is not None else None,

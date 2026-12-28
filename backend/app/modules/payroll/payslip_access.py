@@ -369,11 +369,14 @@ def email_employee_update(db: Session, organization_id: int, employee_id: int, e
     `related` key, recorded in the email history. Never raises: the action it
     reports is already saved.
 
-    Returns {"emailed": bool, "emailNote": None | "turned_off" | "no_email" |
-    "failed", "recipient": email or None}."""
+    Returns {"emailed": bool, "emailNote": None | "email_off" | "turned_off" |
+    "no_email" | "failed", "recipient": email or None}."""
     from app.modules.payroll.payslip_settings import effective
+    from app.modules.payroll.policy.service import email_channel_enabled
 
     try:
+        if not email_channel_enabled(db, organization_id):
+            return {"emailed": False, "emailNote": "email_off", "recipient": None}
         if not effective(db, organization_id)["email_request_updates"]:
             return {"emailed": False, "emailNote": "turned_off", "recipient": None}
         from app.core.authz.scopes import organization_scoped
@@ -449,8 +452,10 @@ def send_new_link(db: Session, organization_id: int, employee_id: int, actor_id:
     they expire or are revoked). The raw link is never returned to the admin."""
     from app.core.authz.scopes import organization_scoped
     from app.modules.communications.service import idempotency_key, queue_email
+    from app.modules.payroll.policy.service import require_email_channel
     from app.services.email_service import send_payslip_access_link_email
 
+    require_email_channel(db, organization_id)
     employee = organization_scoped(db, PayrollEmployee, organization_id).filter(
         PayrollEmployee.id == employee_id).first()
     if employee is None:

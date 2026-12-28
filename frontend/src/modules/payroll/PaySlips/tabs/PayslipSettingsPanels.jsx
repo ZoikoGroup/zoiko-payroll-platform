@@ -117,6 +117,12 @@ export function GenerationSettingsPanel() {
           <Save size={13} /> {saving ? "Saving…" : "Save"}
         </button>
       </SectionHeader>
+      {state.data?.emailChannelOn === false && (
+        <p role="status" className="rounded-[10px] border border-warning/30 bg-warning/10 px-3 py-2.5 text-[12px] font-semibold text-warning">
+          Email is turned off in Payroll Policy › Integrations › Notifications, so no payroll emails are sent
+          to employees, whatever is set below. Turn it on there to send them.
+        </p>
+      )}
       <div className="divide-y divide-border/50 rounded-[12px] border border-border">
         <Row label="Employee link expiry (days)" hint={`How long a personal payslip link works (${limits.linkExpiryDays?.[0] ?? 1}–${limits.linkExpiryDays?.[1] ?? 90}). Applies to links created from now on.`}>
           <input type="number" min={limits.linkExpiryDays?.[0] ?? 1} max={limits.linkExpiryDays?.[1] ?? 90} value={current.linkExpiryDays}

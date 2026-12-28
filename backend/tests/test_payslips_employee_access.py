@@ -291,6 +291,74 @@ def test_request_emails_follow_the_setting_and_need_an_email(db, world, mailbox)
     assert other["status"] == "open" and answered["emailNote"] == "no_email" and answered["status"] == "resolved"
 
 
+def test_email_switch_off_stops_every_payroll_email(db, world, mailbox):
+    """Policy -> Integrations -> Email is the main switch: off stops automatic,
+    request, link, copy and manual payslip emails; on sends again."""
+    from app.modules.payroll import payslip_settings
+    from app.modules.payroll.mail.service import is_notification_enabled
+    from app.modules.payroll.policy import service as policy_service
+
+    org, june = world["org"].id, world["slips"]["june"].id
+    _l, raw = _link(db, world)
+    assert policy_service.email_channel_enabled(db, org) is True        # no policy yet: shipped default ON
+    policy = policy_service.get_active_policy(db, org)
+    policy_service.set_integration_enabled(db, policy.id, "notifications", "email", False, org)
+
+    assert policy_service.email_channel_enabled(db, org) is False
+    assert not is_notification_enabled(db, org, "payslip_ready") and not is_notification_enabled(db, org, "run_approved")
+    assert payslip_settings.get_settings(db, org)["emailChannelOn"] is False
+    req = access.public_raise_request(db, raw, "duplicate", june, None)
+    assert req["emailed"] is False
+    answered = access.resolve_request(db, org, req["id"], "approved", None, None)
+    assert answered["emailed"] is False and answered["emailNote"] == "email_off"
+    for send in (lambda: service.send_payslip_email(db, org, june, None),
+                 lambda: service.bulk_send_check(db, org, [june]),
+                 lambda: access.send_new_link(db, org, world["e1"].id, None),
+                 lambda: access.send_requested_copy(db, org, req["id"], None)):
+        with pytest.raises(HTTPException) as exc:
+            send()
+        assert exc.value.status_code == 409 and "Email is turned off" in exc.value.detail
+    assert mailbox == []
+    assert access.list_requests(db, org)["items"][0]["status"] == "approved"   # the refused copy changed nothing
+
+    policy_service.set_integration_enabled(db, policy.id, "notifications", "email", True, org)
+    access.send_requested_copy(db, org, req["id"], None)
+    assert [m[1] for m in mailbox if m[0] == "send_payslip_ready_email"] == ["e@example.com"]
+
+
+def test_email_switch_reset_migration_turns_email_on_once():
+    import importlib.util
+    from pathlib import Path
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).resolve().parent.parent / "alembic" / "versions" / "c7e3a9f1d5b8_email_integration_switch_reset.py"
+    spec = importlib.util.spec_from_file_location("email_integration_switch_reset", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.down_revision == "b2f8d4a6c1e9"
+
+    engine = sa.create_engine("sqlite://")
+    with engine.connect() as connection:
+        connection.begin()
+        module.op = Operations(MigrationContext.configure(connection))
+        module.upgrade()                                   # no table yet: nothing to do
+        connection.execute(sa.text("CREATE TABLE payroll_policy_integrations (id INTEGER PRIMARY KEY, policy_id INTEGER, "
+                                   "category VARCHAR(30), provider_key VARCHAR(50), enabled BOOLEAN)"))
+        connection.execute(sa.text("INSERT INTO payroll_policy_integrations (policy_id, category, provider_key, enabled) VALUES "
+                                   "(1, 'notifications', 'email', 0), (2, 'notifications', 'email', 1), "
+                                   "(1, 'notifications', 'sms', 0), (1, 'attendance', 'biometric', 0)"))
+        module.upgrade()
+        module.upgrade()
+        rows = connection.execute(sa.text("SELECT policy_id, category, provider_key, enabled FROM payroll_policy_integrations "
+                                          "ORDER BY id")).all()
+        assert [tuple(r) for r in rows] == [(1, "notifications", "email", 1), (2, "notifications", "email", 1),
+                                            (1, "notifications", "sms", 0), (1, "attendance", "biometric", 0)]
+        module.downgrade()
+
+
 def test_send_copy_emails_the_payslip_and_resolves_the_request(db, world, mailbox):
     from app.modules.payroll import payslip_revisions
 

@@ -168,6 +168,14 @@ check("review & approval points to employee requests", review.includes("<Request
 const settingsPanel = read(`${DIR}tabs/PayslipSettingsPanels.jsx`);
 check("employee update emails can be switched off", settingsPanel.includes('set("emailRequestUpdates")')
   && settingsPanel.includes("emailRequestUpdates: emailRequestUpdates !== false"));
+// Policy → Integrations → Email is the main switch for payroll emails (2026-12-28).
+const policyPage = read("modules/payroll/PayrollPolicy/PayrollPolicyPage.jsx");
+const emailPanel = read("modules/payroll/PayrollPolicy/PayrollEmailSettingsPanel.jsx");
+check("Email switch drives the email settings panel", policyPage.includes('<PayrollEmailSettingsPanel emailOn={items.find((i) => i.providerKey === "email")?.enabled !== false} />')
+  && emailPanel.includes("PayrollEmailSettingsPanel({ emailOn = true })") && emailPanel.includes("Email is off, so no payroll emails are sent")
+  && (emailPanel.match(/ disabled=\{!emailOn\}/g) || []).length === 4 && emailPanel.includes("savingIdentity || !emailOn"));
+check("payslip settings and request answers explain Email off", settingsPanel.includes("state.data?.emailChannelOn === false")
+  && panels.includes('out?.emailNote === "email_off"'));
 const app = read("App.jsx");
 const auth = read("context/AuthContext.jsx");
 check("public route registered outside the login guard", app.includes('<Route path="/payslips/view/:token" element={<PublicPayslipsPage />} />')

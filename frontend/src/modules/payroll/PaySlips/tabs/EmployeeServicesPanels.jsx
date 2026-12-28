@@ -211,6 +211,7 @@ const REQUEST_STYLE = {
 function emailOutcome(out) {
   if (out?.emailed) return out.recipient ? `Emailed to ${out.recipient}.` : "The employee was emailed.";
   if (out?.emailNote === "no_email") return "Not emailed: the employee has no email on file. They see it on their link.";
+  if (out?.emailNote === "email_off") return "Not emailed: Email is turned off in Payroll Policy › Integrations. They see it on their link.";
   if (out?.emailNote === "turned_off") return "Not emailed: request emails are turned off in Payslip settings. They see it on their link.";
   if (out?.emailNote === "failed") return "The email could not be sent. The employee sees it on their link.";
   return "The employee sees it on their link.";
