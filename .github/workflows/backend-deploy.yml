@@ -76,21 +76,21 @@ jobs:
   # environment, which a bare CI runner satisfies because tests/conftest.py
   # sets DEBUG=true for the suite (config.py's own default is false).
   #
-  # Speed: the suite (~9,800 tests) took ~45 min in one process. It now runs as 3
-  # shards at the same time, each on its own runner with 4 pytest-xdist workers
+  # Speed: the suite (~9,800 tests) took ~45 min in one process. It now runs as 4
+  # shards at the same time (3 until 2026-12-28, when shard 1 kept being stopped), each on its own runner with 4 pytest-xdist workers
   # (--dist loadfile keeps every file on one worker, so module-level setup is
   # unchanged). Every tests/**/test_*.py file goes to exactly one shard
   # (round-robin over the sorted list). The `test` job below keeps the old check
-  # name and passes only when all 3 shards passed, so deploy still needs it.
+  # name and passes only when all 4 shards passed, so deploy still needs it.
   test-shard:
-    name: test shard ${{ matrix.shard }}/3
+    name: test shard ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     # A shard normally takes ~10-20 min. Stop a stuck one well before GitHub's own limit.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -106,11 +106,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt -r backend/requirements-dev.txt
-      - name: Run backend test suite (shard ${{ matrix.shard }} of 3, 4 workers)
+      - name: Run backend test suite (shard ${{ matrix.shard }} of 4, 4 workers)
         working-directory: backend
         run: |
           set -o pipefail
-          find tests -name 'test_*.py' | LC_ALL=C sort | awk -v n=${{ matrix.shard }} -v t=3 '(NR-1)%t==n-1' > shard_files.txt
+          find tests -name 'test_*.py' | LC_ALL=C sort | awk -v n=${{ matrix.shard }} -v t=4 '(NR-1)%t==n-1' > shard_files.txt
           echo "$(wc -l < shard_files.txt) test files in this shard"
           python -m pytest -q -n 4 --dist loadfile --durations=25 --timeout=300 -rfE $(cat shard_files.txt) 2>&1 | tee pytest_out.txt
       # Failing test names as annotations: readable on the PR's Checks tab (and the
@@ -119,6 +119,11 @@ jobs:
         if: failure()
         working-directory: backend
         run: grep -E '^(FAILED|ERROR) ' pytest_out.txt | head -50 | sed 's/^/::error title=pytest::/' || true
+      # A shard stopped from outside (exit 143, 2026-12-27/28) names no test: record the runner's memory and
+      # disk so the next one shows whether it ran out of either.
+      - name: Runner memory and disk
+        if: failure() || cancelled()
+        run: free -m; df -h / /tmp; ps aux --sort=-rss | head -8
 
   test:
     needs: test-shard
