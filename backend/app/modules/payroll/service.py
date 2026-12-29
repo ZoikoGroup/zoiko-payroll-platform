@@ -42300,6 +42300,15 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
         target_employee_ids = target_employee_ids - set(already_paid)        # "all employees": only the ones not yet paid
         if not target_employee_ids:
             raise BadRequestException("Payroll for this period is already generated for every active employee.")
+    if not data.auto_generate_payslips:
+        # A bare run (payslips generated later) is still one per period: a second empty run for the same dates has no use.
+        same_period = _apply_org_filter(db.query(PayrollRun).filter(
+            PayrollRun.period_start == data.period_start, PayrollRun.period_end == data.period_end), PayrollRun, organization_id).first()
+        if same_period is not None:
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail=f"Payroll Run for this payroll period already exists. See run '{same_period.period_label}' (ID {same_period.id}).",
+            )
     open_query = db.query(PayrollRun).filter(
         PayrollRun.period_start == data.period_start, PayrollRun.period_end == data.period_end,
         PayrollRun.status.in_([PayrollStatus.DRAFT, PayrollStatus.REVIEW]),

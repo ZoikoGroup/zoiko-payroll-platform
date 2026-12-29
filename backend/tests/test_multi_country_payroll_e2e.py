@@ -425,9 +425,18 @@ def test_11_runs_list_and_preview_report_each_country_in_its_own_currency(client
     for code, item in _STATE["items"].items():
         assert Decimal(str(by_country[code]["totalNet"])) == item.net_pay
 
+    # January is already paid: since 2026-12-29 the preview says so per employee instead of calculating them again.
     r = client.post("/api/payroll/runs/preview", headers=headers, json={
         "employeeIds": list(_STATE["employees"].values()), "country": "IN",
         "periodStart": "2026-01-01", "periodEnd": "2026-01-31", "payDate": "2026-01-31",
+    })
+    assert r.status_code == 200, r.text
+    rows = r.json()["employees"]
+    assert len(rows) == 3 and all(row["alreadyGenerated"] and row["alreadyGeneratedRunId"] == _STATE["run_id"] for row in rows)
+
+    r = client.post("/api/payroll/runs/preview", headers=headers, json={
+        "employeeIds": list(_STATE["employees"].values()), "country": "IN",
+        "periodStart": "2026-02-01", "periodEnd": "2026-02-28", "payDate": "2026-02-28",
     })
     assert r.status_code == 200, r.text
     preview = {row["country"]: row for row in r.json()["totalsByCountry"]}
