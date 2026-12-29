@@ -122,7 +122,11 @@ check("summary never invents values (counts only)", summary.includes("awaiting s
 
 const health = read("components/jurisdiction/PackHealthPanel.jsx");
 const service = read("service/superAdminService.js");
-check("landing page shows the pack health panel", landing.includes("<PackHealthPanel />"));
+const packHealthPage = read("pages/PackHealthPage.jsx");
+check("Pack Health page shows the pack health and completeness panels",
+  packHealthPage.includes("<PackHealthPanel />") && packHealthPage.includes("<PackCompletenessPanel />"));
+check("landing page links to Pack Health instead of showing the panels",
+  landing.includes('to="/super-admin/compliance/pack-health"') && !landing.includes("<PackHealthPanel />"));
 check("pack health calls the read-only endpoint", service.includes("/api/super-admin/compliance/pack-health")
   && health.includes("getCompliancePackHealth()"));
 check("pack health lists all three problem kinds",

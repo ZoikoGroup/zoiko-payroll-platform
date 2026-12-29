@@ -76,6 +76,21 @@ def _refuse_non_local_databases(dialect, conn_rec, cargs, cparams):
 
 
 @pytest.fixture(autouse=True)
+def _reset_jurisdiction_pauses():
+    """Each test starts with no country paused by the Super Admin switch (payroll/jurisdiction_pause keeps a
+    per-process cache). The cache is marked fresh, so no test reloads it from the app's own database."""
+    import time as _time
+
+    from app.modules.payroll import jurisdiction_pause as _jp
+
+    _jp.reset_cache()
+    _jp._cache["at"] = _time.monotonic()
+    yield
+    _jp.reset_cache()
+    _jp._cache["at"] = _time.monotonic()
+
+
+@pytest.fixture(autouse=True)
 def _reset_rollout_switches():
     """Snapshot every per-country rollout switch (the module-level
     `_..._ENABLED_COUNTRIES` sets in engine/countries/shared.py) before

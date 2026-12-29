@@ -2531,6 +2531,12 @@ def get_employee_validation_strategy(country_code: str) -> EmployeeValidationStr
     2-letter code (callers use service._normalize_country() first, exactly
     like every other jurisdiction-aware lookup in service.py)."""
     code = (country_code or "").upper()
+    # A country a Super Admin has paused (jurisdiction_pause, 2026-12-29): no employee of it can be created,
+    # imported or edited. Every employee write path reaches this; read paths that call it catch the error.
+    from app.modules.payroll import jurisdiction_pause
+
+    if jurisdiction_pause.table_paused(code):
+        raise BadRequestException(jurisdiction_pause.paused_message(code))
     strategy = _STRATEGIES.get(code) or _dormant_strategy(code)
     if strategy is None:
         raise BadRequestException(

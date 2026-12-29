@@ -16296,3 +16296,47 @@ class PayrollBeOnssTypeRule(Base):
                            name="ck_be_onss_type_rule_window"),
         Index("ix_be_onss_type_rule_code", "jurisdiction_pack_id", "code"),
     )
+
+
+# ── Jurisdiction pause switch (owner decision 2026-12-29: 22 live, 11 paused) ──
+
+class PayrollJurisdictionPause(Base):
+    """One row per country a Super Admin has paused or scheduled to pause (payroll/jurisdiction_pause.py).
+
+    status SCHEDULED: paused from `effective_from` (the notice period runs until then; organisations see a banner).
+    status PAUSED: paused now. status OPEN: re-opened (the row is kept so the page shows when and why).
+    Italy, Mexico and Brazil stay on their own server settings and never get a row here.
+    Every change also writes a billing_commercial_audit_events row (JURISDICTION_PAUSE_*).
+    Platform configuration: no organisation, no worker data."""
+    __tablename__ = "payroll_jurisdiction_pauses"
+
+    id               = Column(Integer, primary_key=True, index=True)
+    country_code     = Column(String(2), nullable=False)
+    status           = Column(String(10), nullable=False)                    # SCHEDULED / PAUSED / OPEN
+    effective_from   = Column(Date, nullable=False)
+    reason           = Column(String(500), nullable=False)
+    planned_reopen   = Column(Date, nullable=True)
+    changed_by_id    = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at       = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at       = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("status IN ('SCHEDULED', 'PAUSED', 'OPEN')", name="ck_jurisdiction_pause_status"),
+        UniqueConstraint("country_code", name="uq_jurisdiction_pause_country"),
+    )
+
+
+@_sa_event.listens_for(GeneratedReport, "before_insert")
+def _no_new_report_for_a_paused_country(mapper, connection, target):
+    """D4 (2026-12-29): a paused country gets no new report, except year-end forms for 2026 and earlier until
+    jurisdiction_pause.YEAR_END_GRACE_UNTIL. One hook for every generator (37 of them save a GeneratedReport).
+    Reports already generated stay readable and downloadable; Void / supersede are updates and are not affected."""
+    import re as _re
+    from app.modules.payroll import jurisdiction_pause
+
+    match = _re.match(r"\s*(\d{4})", str(target.reporting_year or ""))
+    message = jurisdiction_pause.report_refusal(target.jurisdiction_country, int(match.group(1)) if match else None)
+    if message:
+        from app.core.exceptions import BadRequestException
+
+        raise BadRequestException(message)

@@ -388,15 +388,12 @@ def sign_in_providers():
 
 @router.get("/paused-countries", summary="Registration countries paused on this server (hidden from sign-up)")
 def paused_registration_countries():
-    """Public: sign-up hides these countries. Italy while IT_TENANT_ONBOARDING_ENABLED is off (italy_dormancy);
-    the backend refuses them anyway, this only keeps them out of the dropdown."""
-    from app.modules.payroll import brazil_dormancy, italy_dormancy, mexico_dormancy
+    """Public: sign-up hides these countries: Italy, Mexico and Brazil while their server settings are off, and every
+    country a Super Admin has paused (jurisdiction_pause). The backend refuses them anyway; this only keeps them out
+    of the dropdown."""
+    from app.modules.payroll import jurisdiction_pause
 
-    # Mexico and Brazil paused 2026-12-10 while MX_ / BR_JURISDICTION_ENABLED are off.
-    return {"countries": [name for name, is_paused in (("Italy", italy_dormancy.paused()),
-                                                        ("Mexico", mexico_dormancy.jurisdiction_paused()),
-                                                        ("Brazil", brazil_dormancy.jurisdiction_paused()))
-                          if is_paused]}
+    return {"countries": [jurisdiction_pause.country_name(c) for c in jurisdiction_pause.paused_codes()]}
 
 
 @router.get("/microsoft/login", summary="Start Microsoft sign-in (existing account → session)")

@@ -38,6 +38,8 @@ def test_filler_then_preview_calculates_all_19_with_a_pas_line_and_reconciling_t
     assert after["calculated"] == 19 and after["blocked"] == 0, after["reasons"]
 
     # The REAL run (not only the preview): 19 payslips, none failed, each with its PAS line, and every total reconciles.
+    # Preview before the run: since 2026-12-29 a preview after it shows these employees as "Already generated".
+    totals = service.preview_payroll_run(db, organization.id, [r.id for r in rows], "FR", START, PAY_DATE, pay_date=PAY_DATE)["totals"]
     run = service.create_payroll_run(db, None, PayrollRunCreate(periodStart=START, periodEnd=PAY_DATE, payDate=PAY_DATE, periodLabel="Dec 2026"),
                                      organization.id)
     items = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).all()
@@ -51,5 +53,4 @@ def test_filler_then_preview_calculates_all_19_with_a_pas_line_and_reconciling_t
     assert sum(Decimal(str(i.total_deductions)) for i in items) == Decimal(str(run.total_deductions))
     assert sum(Decimal(str(i.net_pay)) for i in items) == Decimal(str(run.total_net))
     assert Decimal(str(run.total_gross)) - Decimal(str(run.total_deductions)) == Decimal(str(run.total_net))                                 # run reconciles
-    totals = service.preview_payroll_run(db, organization.id, [r.id for r in rows], "FR", START, PAY_DATE, pay_date=PAY_DATE)["totals"]
     assert Decimal(str(totals["totalNet"])) == Decimal(str(run.total_net)) and totals["count"] == 19                                          # preview == run

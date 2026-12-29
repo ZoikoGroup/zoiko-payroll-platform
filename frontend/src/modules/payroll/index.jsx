@@ -1,9 +1,9 @@
 import { Suspense, useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { X } from "lucide-react";
+import { X, PauseCircle } from "lucide-react";
 import { ToastProvider, useToast } from "../../context/ToastContext";
 import { PayrollSetupProvider } from "./PayrollSetupContext";
-import { EntitledCountriesProvider } from "./EntitledCountriesContext";
+import { EntitledCountriesProvider, useEntitledCountries } from "./EntitledCountriesContext";
 
 import { lazyPage, PageLoading } from "../../components/LazyPage";
 
@@ -51,13 +51,49 @@ function NotFoundRedirect() {
   );
 }
 
+const formatDay = (iso) =>
+  iso ? new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : "";
+
+// A country of this organisation that Zoiko has paused, or will pause after the notice period (2026-12-29).
+// History stays readable; 2026 year-end forms stay available until the grace date.
+function JurisdictionPauseBanner() {
+  const { pauseNotices, yearEndGraceUntil } = useEntitledCountries();
+  if (!pauseNotices.length) return null;
+  return (
+    <div role="status" className="mx-4 mt-4 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-[13px] text-foreground">
+      <div className="flex items-start gap-2">
+        <PauseCircle size={18} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+        <ul className="space-y-1">
+          {pauseNotices.map((n) => (
+            <li key={n.code}>
+              {n.status === "SCHEDULED" ? (
+                <>
+                  <strong>{n.name}</strong> will be paused on this platform from {formatDay(n.effectiveFrom)}. Finish any open payroll
+                  runs for {n.name} before then.
+                </>
+              ) : (
+                <>
+                  <strong>{n.name}</strong> is paused on this platform: payroll and employee changes for {n.name} are disabled.
+                  Existing payslips and reports can still be viewed and downloaded
+                  {yearEndGraceUntil ? `, and 2026 year-end forms can be generated until ${formatDay(yearEndGraceUntil)}` : ""}.
+                </>
+              )}
+              {n.plannedReopen ? ` Planned reopening: ${formatDay(n.plannedReopen)}.` : ""}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 function PayrollLayout({ children }) {
   const { toasts, removeToast } = useToast();
 
   return (
     <div className="flex h-full min-h-screen bg-background font-sans relative transition-colors duration-200">
 
-      <div className="flex-1 overflow-auto"><Suspense fallback={<PageLoading />}>{children}</Suspense></div>
+      <div className="flex-1 overflow-auto"><JurisdictionPauseBanner /><Suspense fallback={<PageLoading />}>{children}</Suspense></div>
 
       {/* Always-mounted live region: toasts are announced; errors assertively. */}
       <div className="fixed bottom-5 right-5 z-[9999] flex flex-col gap-2 max-w-sm w-full" aria-live="polite" aria-relevant="additions">

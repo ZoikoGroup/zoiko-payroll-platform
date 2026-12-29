@@ -1523,8 +1523,11 @@ _OWNED_ELSEWHERE = {"SG": {"employment_class": "STANDARD"}}
 def _validator_check(country: str):
     def check(ctx: Ctx):
         from app.core.exceptions import BadRequestException
+        from app.modules.payroll import jurisdiction_pause
         from app.modules.payroll.employee_validation import get_employee_validation_strategy
 
+        if jurisdiction_pause.table_paused(country):
+            return None                    # paused country (2026-12-29): its runs are refused, nothing to fix here
         facts = _facts(ctx.emp)
         for key, filler in _OWNED_ELSEWHERE.get(country, {}).items():
             if facts.get(key) in (None, ""):

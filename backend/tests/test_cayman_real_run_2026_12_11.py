@@ -165,3 +165,67 @@ def test_a_run_with_payslips_keeps_the_draft_or_review_delete_rule(db, ky_org):
     with pytest.raises(HTTPException) as exc:
         service.delete_payroll_run(db, run.id, ky_org.id)
     assert exc.value.status_code == 409 and "Only Draft or Review" in str(exc.value.detail)
+
+
+# ── 2026-12-29: run payroll for any employee on any day, never twice for the same period ──
+
+def _approve(db, run):
+    from app.modules.payroll.models import PayrollStatus
+
+    run.status = PayrollStatus.APPROVED
+    db.commit()
+
+
+def test_five_employees_paid_on_different_days_each_exactly_once(db, ky_org):
+    """5 employees: A today; the run is approved; B + C another day -> a second run; D while it is still Draft -> added to it;
+    E after both are approved -> a third run. Each employee has one payslip for November."""
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayslipItem
+
+    a, b, c, d, e = _employees(db, ky_org.id)
+    r1 = service.create_payroll_run(db, None, _create([a.id]), ky_org.id)
+    _approve(db, r1)
+    r2 = service.create_payroll_run(db, None, _create([b.id, c.id]), ky_org.id)
+    assert r2.id != r1.id and r2.period_label == "Nov 1-30, 2026 (2)"
+    assert service.create_payroll_run(db, None, _create([d.id]), ky_org.id).id == r2.id       # open run of the period: extended
+    _approve(db, r2)
+    r3 = service.create_payroll_run(db, None, _create([e.id]), ky_org.id)
+    assert r3.period_label == "Nov 1-30, 2026 (3)"
+    paid = {}
+    for item in db.query(PayslipItem).all():
+        paid.setdefault(item.employee_id, []).append(item.payroll_run_id)
+    assert paid == {a.id: [r1.id], b.id: [r2.id], c.id: [r2.id], d.id: [r2.id], e.id: [r3.id]}
+
+    with pytest.raises(BadRequestException) as err:                                          # A again: refused by name
+        service.create_payroll_run(db, None, _create([a.id]), ky_org.id)
+    assert "already generated for Synthetic KY 1" in str(err.value.detail) and f"ID {r1.id}" in str(err.value.detail)
+    with pytest.raises(BadRequestException) as err:                                          # "all employees": nobody left
+        service.create_payroll_run(db, None, _create(None), ky_org.id)
+    assert "every active employee" in str(err.value.detail)
+
+
+def test_all_employees_after_a_partial_run_pays_only_the_rest(db, ky_org):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayslipItem
+
+    emps = _employees(db, ky_org.id)
+    r1 = service.create_payroll_run(db, None, _create([emps[0].id]), ky_org.id)
+    _approve(db, r1)
+    r2 = service.create_payroll_run(db, None, _create(None), ky_org.id)
+    assert sorted(i.employee_id for i in db.query(PayslipItem).filter(PayslipItem.payroll_run_id == r2.id)) == sorted(
+        e.id for e in emps[1:])
+
+
+def test_the_preview_marks_an_already_generated_employee(db, ky_org):
+    from app.modules.payroll import service
+
+    emps = _employees(db, ky_org.id)
+    r1 = service.create_payroll_run(db, None, _create([emps[0].id]), ky_org.id)
+    rows = {r["employeeId"]: r for r in service.preview_payroll_run(
+        db, ky_org.id, [emps[0].id, emps[1].id], "KY", START, END, pay_date=PAY, mark_already_generated=True)["employees"]}
+    assert not service.preview_payroll_run(db, ky_org.id, [emps[0].id], "KY", START, END,      # internal callers still calculate
+                                           pay_date=PAY)["employees"][0].get("alreadyGenerated")
+    assert rows[emps[0].id]["alreadyGenerated"] and rows[emps[0].id]["alreadyGeneratedRunId"] == r1.id
+    assert rows[emps[0].id]["blockedReasonCode"] == "PAYROLL_ALREADY_GENERATED"
+    assert not rows[emps[1].id].get("alreadyGenerated") and not rows[emps[1].id].get("blocked")

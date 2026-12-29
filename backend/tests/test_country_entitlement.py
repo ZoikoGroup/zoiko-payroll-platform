@@ -846,3 +846,29 @@ def test_plan_change_impact_reports_a_blocked_downgrade():
     assert impact["message"] == ("Your organization has 3 countries; the Core plan allows 1. "
                                  "Remove 2 countries under Compliance > Countries to downgrade.")
     assert je.plan_change_impact(_db, org.id, "PROFESSIONAL")["blocked"] is False
+
+
+def test_super_admin_jurisdiction_status_pause_and_reopen(client):
+    """The Jurisdiction status page through the real access guard (its GET counts employees: aggregate class).
+    Leaves nothing paused: this module shares one database."""
+    login = mfa_login(client, json={"email": "country-super-admin@example.com", "password": "strong-password"})
+    assert login.status_code == 200, login.text
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    r = client.get("/api/super-admin/compliance/jurisdiction-status", headers=headers)
+    assert r.status_code == 200, r.text
+    de = next(c for c in r.json()["countries"] if c["code"] == "DE")
+    assert de["status"] == "LIVE" and de["canPause"]
+    r = client.post("/api/super-admin/compliance/jurisdiction-status/DE/pause", headers=headers,
+                    json={"reason": "Quality first: German 2027 pack not ready"})
+    assert r.status_code == 200 and r.json()["status"] == "PAUSED", r.text
+    r = client.post("/api/super-admin/compliance/jurisdiction-status/DE/reopen", headers=headers,
+                    json={"reason": "German 2027 pack activated"})
+    assert r.status_code == 400 and "golden tests" in r.text, r.text
+    r = client.post("/api/super-admin/compliance/jurisdiction-status/DE/reopen", headers=headers,
+                    json={"reason": "German 2027 pack activated", "goldenTestsConfirmed": True, "pilotConfirmed": True})
+    assert r.status_code == 200 and r.json()["status"] == "OPEN", r.text
+    r = client.post("/api/super-admin/compliance/jurisdiction-status/BE/pause", headers=headers,
+                    json={"reason": "Belgium must never be paused"})
+    assert r.status_code == 400 and "always stays live" in r.text, r.text
+    org_headers = _headers(client, _core_api)
+    assert client.get("/api/super-admin/compliance/jurisdiction-status", headers=org_headers).status_code == 403

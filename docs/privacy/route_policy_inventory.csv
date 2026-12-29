@@ -1669,6 +1669,9 @@ PUT,/api/super-admin/compliance/japan/scalars/{row_id},platform,update,scalars,s
 GET,/api/super-admin/compliance/japan/tables,platform,read,tables,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/japan/test-pack,platform,read,test-pack,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/japan/test-pack/load,platform,create,load,super_admin,platform,,,,no,
+GET,/api/super-admin/compliance/jurisdiction-status,aggregate,read,jurisdiction-status,super_admin,platform,,,payroll_employees,yes,per-country organisation list with employee COUNTS only (who a pause affects); no worker row
+POST,/api/super-admin/compliance/jurisdiction-status/{country_code}/pause,platform,create,pause,super_admin,platform,,,,no,
+POST,/api/super-admin/compliance/jurisdiction-status/{country_code}/reopen,platform,create,reopen,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/jurisdiction-summary,platform,read,jurisdiction-summary,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/jurisdictions,platform,read,jurisdictions,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/jurisdictions/{country}/service-registry,platform,create,service-registry,super_admin,platform,,,payroll_employees|payslip_items,yes,verified metadata: returns country/availability/updatedAt only
