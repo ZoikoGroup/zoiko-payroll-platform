@@ -28486,7 +28486,7 @@ def _preview_blocked_summary(results: list) -> list:
 
 def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[int], country: str,
                          period_start=None, period_end=None, calculation_mode: str = None,
-                         pay_date=None, schedule: Optional[str] = None) -> dict:
+                         pay_date=None, schedule: Optional[str] = None, mark_already_generated: bool = False) -> dict:
     """Dry-run payroll calculation: returns per-employee breakdowns without
     writing anything to the database. Uses the strategy-based payroll engine,
     so preview == persisted by construction.
@@ -28618,8 +28618,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     _ctc_includes_employer = _ctc_includes_employer_contributions(db, organization_id) if country != "MX" else False
     # 2026-12-29: an employee whose payroll for this period is already generated (a payslip in any run overlapping it) is not
     # calculated again - the row says where, and the wizard leaves it unticked; the others can be run on any day.
-    _already_paid = employees_already_paid_for_period(db, organization_id, period_start, period_end,
-                                                      [e.id for e in employees]) if period_start and period_end else {}
+    # Only the run wizard asks for this (router: mark_already_generated=True); internal callers - correction probes,
+    # preview-vs-payslip checks - still get the calculation.
+    _already_paid = (employees_already_paid_for_period(db, organization_id, period_start, period_end, [e.id for e in employees])
+                     if mark_already_generated and period_start and period_end else {})
     for emp in employees:
         if emp.id in _already_paid:
             _paid = _already_paid[emp.id]

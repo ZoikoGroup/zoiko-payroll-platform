@@ -223,7 +223,9 @@ def test_the_preview_marks_an_already_generated_employee(db, ky_org):
     emps = _employees(db, ky_org.id)
     r1 = service.create_payroll_run(db, None, _create([emps[0].id]), ky_org.id)
     rows = {r["employeeId"]: r for r in service.preview_payroll_run(
-        db, ky_org.id, [emps[0].id, emps[1].id], "KY", START, END, pay_date=PAY)["employees"]}
+        db, ky_org.id, [emps[0].id, emps[1].id], "KY", START, END, pay_date=PAY, mark_already_generated=True)["employees"]}
+    assert not service.preview_payroll_run(db, ky_org.id, [emps[0].id], "KY", START, END,      # internal callers still calculate
+                                           pay_date=PAY)["employees"][0].get("alreadyGenerated")
     assert rows[emps[0].id]["alreadyGenerated"] and rows[emps[0].id]["alreadyGeneratedRunId"] == r1.id
     assert rows[emps[0].id]["blockedReasonCode"] == "PAYROLL_ALREADY_GENERATED"
     assert not rows[emps[1].id].get("alreadyGenerated") and not rows[emps[1].id].get("blocked")
