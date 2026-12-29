@@ -182,7 +182,7 @@ def test_employee_email_subjects_have_no_sensitive_identifiers():
 
 # ── Trigger wiring: employee lifecycle (real service functions) ──────────
 
-def test_create_employee_notifies_onboarded_email(db, organization, caplog):
+def test_create_employee_sends_no_welcome_email(db, organization, caplog):
     from app.modules.payroll.schemas import EmployeeCreate
     with caplog.at_level(logging.INFO):
         emp = payroll_service.create_employee(
@@ -194,7 +194,7 @@ def test_create_employee_notifies_onboarded_email(db, organization, caplog):
             organization.id,
         )
     sent = _mock_send_templates(caplog)
-    assert "employee_created.html" in sent, sent
+    assert "employee_created.html" not in sent, sent          # no "Welcome to Zoiko Payroll" email (2026-12-29)
     assert emp.email == "jane@example.com"
 
 

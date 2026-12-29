@@ -274,21 +274,18 @@ def test_organizations_reactivate_after_suspend_is_a_distinct_notice(db, organiz
     assert [r.outcome for r in rows] == ["not_delivered", "not_delivered"]
 
 
-def test_payroll_duplicate_employee_created_event_sends_once(db, organization, monkeypatch):
+def test_payroll_duplicate_employee_deleted_event_sends_once(db, organization, monkeypatch):
+    # Was the employee-created event, which no longer sends anything (2026-12-29); same idempotency contract.
     from app.modules.payroll import service as payroll_service
     from app.services import email_service
 
     sent = []
-    monkeypatch.setattr(email_service, "send_employee_created_email", lambda *a, **kw: sent.append(a[0]) or True)
-    employee = SimpleNamespace(
-        id=501, email="jane@testorg.test", name="Jane", employee_code="EMP-501",
-        department="Ops", designation="Analyst", date_of_joining=None,
-    )
-    payroll_service._notify_employee_created(db, employee, organization.id)
-    payroll_service._notify_employee_created(db, employee, organization.id)
+    monkeypatch.setattr(email_service, "send_employee_deleted_email", lambda *a, **kw: sent.append(a[0]) or True)
+    payroll_service._notify_employee_deleted(db, "jane@testorg.test", "Jane", "EMP-501", organization.id, employee_id=501)
+    payroll_service._notify_employee_deleted(db, "jane@testorg.test", "Jane", "EMP-501", organization.id, employee_id=501)
 
     assert sent == ["jane@testorg.test"]
-    rows = _rows(db, event_type="payroll.employee_created")
+    rows = _rows(db, event_type="payroll.employee_deleted")
     assert [r.outcome for r in rows] == ["sent", "skipped_duplicate"]
     assert rows[0].module == "payroll"
     assert "obj:employee:501" in rows[0].idempotency_key

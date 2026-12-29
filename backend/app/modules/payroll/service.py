@@ -41135,7 +41135,8 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
         except Exception:
             pass
 
-    _notify_employee_created(db, employee, organization_id)
+    # No "Welcome to Zoiko Payroll" email on creating an employee (owner decision 2026-12-29): an employee hears from
+    # payroll when there is something to act on (their payslip), as bulk import already did.
 
     return employee
 
@@ -42771,29 +42772,6 @@ def _run_notifications_in_background(run_id: int, organization_id: int, kind: st
 # payroll action that triggered it — same discipline as the leave-review
 # status email below. Admin-facing sends go to the org's own contact address
 # (Organization.email); employee-facing sends to the employee's own address.
-
-def _notify_employee_created(db: Session, employee, organization_id: int) -> None:
-    import logging
-    logger = logging.getLogger("zoiko")
-    try:
-        if not employee or not employee.email:
-            return
-        from app.modules.communications.service import idempotency_key, queue_email
-        from app.services.email_service import send_employee_created_email
-        queue_email(
-            "payroll", "payroll.employee_created", None, employee.email,
-            idempotency_key(organization_id, "payroll.employee_created", employee.email, None, f"employee:{employee.id}"),
-            send_employee_created_email, employee.email, employee.name, employee.employee_code or "",
-            send_kwargs=dict(
-                department=employee.department or "", designation=employee.designation or "",
-                date_of_joining=str(employee.date_of_joining) if employee.date_of_joining else "",
-                organization_id=organization_id,
-            ),
-            organization_id=organization_id, db=db,
-        )
-    except Exception as exc:
-        logger.warning(f"[payroll-mail] employee-created email failed for org {organization_id}: {exc}")
-
 
 def _notify_employee_deleted(db: Session, employee_email: str, employee_name: str,
                              employee_code: str, organization_id: int, employee_id: int = None) -> None:
