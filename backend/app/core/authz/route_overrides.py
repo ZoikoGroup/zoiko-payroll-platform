@@ -507,3 +507,10 @@ _set("GET", f"{_MX}/readiness", data_class="platform",
 # or code is returned. Reviewed: keep its pre-existing class.
 _set("GET", "/api/auth/me", data_class="self",
      note="support_session adds only recordsInScope (a count of the live grant's employees); no worker rows")
+
+# ── Jurisdiction status (2026-12-29, payroll/jurisdiction_pause) ────────────
+# The Super Admin page reaches payroll_employees only to COUNT employees per organisation and country (who a
+# pause affects); organisation names, plan and commercial status are org-level. No worker row is returned.
+_set("GET", "/api/super-admin/compliance/jurisdiction-status", data_class="aggregate",
+     principals={"super_admin"},
+     note="per-country organisation list with employee COUNTS only (who a pause affects); no worker row")

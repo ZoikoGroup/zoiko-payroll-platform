@@ -6008,3 +6008,70 @@ def get_pack_windows(
     raw = [r[0] for r in db.query(CompanyComplianceDetails.jurisdiction_country).distinct().all() if r[0]]
     people = {(c.upper() if len(c) == 2 else COUNTRY_NAME_TO_CODE.get(c, c)).upper() for c in raw}
     return {"asOf": on.isoformat(), "horizonDays": horizon_days, "packs": pw.pack_windows(db, on, horizon_days, people_countries=people)}
+
+
+# ── Jurisdiction status: pause / re-open countries (owner decision 2026-12-29, payroll/jurisdiction_pause) ──
+
+class JurisdictionPauseRequest(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
+    effective_from: Optional[date] = Field(None, alias="effectiveFrom")
+    planned_reopen: Optional[date] = Field(None, alias="plannedReopen")
+
+    model_config = {"populate_by_name": True}
+
+
+class JurisdictionReopenRequest(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
+    golden_tests_confirmed: bool = Field(False, alias="goldenTestsConfirmed")
+    pilot_confirmed: bool = Field(False, alias="pilotConfirmed")
+
+    model_config = {"populate_by_name": True}
+
+
+@router.get(
+    "/compliance/jurisdiction-status",
+    summary="Every payroll country: live, scheduled to pause or paused, the organisations each affects, reopening checks",
+)
+def get_jurisdiction_status(
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Organisation names, plan and commercial status, and per-country employee COUNTS (never an employee row)."""
+    from app.modules.payroll import jurisdiction_pause
+
+    return jurisdiction_pause.status_overview(db)
+
+
+@router.post(
+    "/compliance/jurisdiction-status/{country_code}/pause",
+    summary="Pause a country now, or schedule its pause for a later date (notice period)",
+)
+def pause_jurisdiction(
+    country_code: str,
+    data: JurisdictionPauseRequest,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    from app.modules.payroll import jurisdiction_pause
+
+    # Returns only the change (no organisation or employee counts): the page reloads GET .../jurisdiction-status.
+    return jurisdiction_pause.schedule_pause(db, country_code, data.reason, data.effective_from, data.planned_reopen,
+                                             actor_id=getattr(current_user, "id", None))
+
+
+@router.post(
+    "/compliance/jurisdiction-status/{country_code}/reopen",
+    summary="Re-open a paused country, or cancel a scheduled pause",
+)
+def reopen_jurisdiction(
+    country_code: str,
+    data: JurisdictionReopenRequest,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import jurisdiction_pause
+
+    if jurisdiction_pause.table_paused(country_code) and not (data.golden_tests_confirmed and data.pilot_confirmed):
+        raise BadRequestException("Confirm the golden tests and the pilot customer's 2 payroll cycles before re-opening.")
+    return jurisdiction_pause.reopen(db, country_code, data.reason, actor_id=getattr(current_user, "id", None))

@@ -155,6 +155,16 @@ def _rows(db: Session, organization_id: int, include_removed: bool = False) -> l
     ).all()
 
 
+def _counts_toward_limit(row) -> bool:
+    """An ACTIVE country uses a plan country slot unless it is paused on the platform (owner decision D5,
+    2026-12-29): the customer can't use it, so it must not stop them adding a live country."""
+    if row.status != ACTIVE:
+        return False
+    from app.modules.payroll import jurisdiction_pause
+
+    return not jurisdiction_pause.is_paused(row.country_code)
+
+
 def resolve_country_limit(db: Session, organization_id: int) -> Optional[int]:
     """The org's max_jurisdictions; None = unlimited.
 
@@ -240,7 +250,7 @@ def plan_change_impact(db: Session, organization_id: int, plan_code: str) -> dic
     rows = ensure_ledger(db, organization_id)
     version = get_published_plan_version(db, plan_code)
     new_limit = limit_for_plan_version(db, version)
-    countries = [r.country_code for r in rows if r.status == ACTIVE]
+    countries = [r.country_code for r in rows if _counts_toward_limit(r)]
     remove = 0 if new_limit is None else max(len(countries) - new_limit, 0)
     plan = db.query(BillingPlan).filter(BillingPlan.code == plan_code).first()
     plan_name = plan.name if plan else plan_code
@@ -286,7 +296,7 @@ def guard_country_downgrade(db: Session, organization_id: int, new_limit: Option
     # backfill (it reads worker tables a platform principal may not touch).
     # An org with no ledger yet has nothing to exceed.
     rows = _rows(db, organization_id)
-    active = [r.country_code for r in rows if r.status == ACTIVE]
+    active = [r.country_code for r in rows if _counts_toward_limit(r)]
     if len(active) <= new_limit:
         return
     if override:
@@ -517,7 +527,7 @@ def reconcile_jurisdiction_limit(db: Session, organization_id: int, actor_user_i
     Returns {"limit_value", "over_limit_by", "flagged"}."""
     rows = _rows(db, organization_id)
     limit_value = resolve_country_limit(db, organization_id)
-    active = [r.country_code for r in rows if r.status == ACTIVE]
+    active = [r.country_code for r in rows if _counts_toward_limit(r)]
     over_limit_by = 0 if limit_value is None else max(len(active) - limit_value, 0)
     flagged = False
     if over_limit_by:
@@ -722,7 +732,7 @@ def _country_catalog(db: Session, organization_id: int, taken: set) -> list[dict
 
     result = []
     for code in sorted(ALL_CODE_TO_COUNTRY_NAME, key=lambda c: ALL_CODE_TO_COUNTRY_NAME[c]):
-        if code in taken or not is_supported_employee_country(code):
+        if code in taken or not is_supported_employee_country(code) or _paused_refusal(code):
             continue
         note = _onboarding_block_reason(db, organization_id, code)
         result.append({"code": code, "name": ALL_CODE_TO_COUNTRY_NAME[code],
@@ -731,21 +741,34 @@ def _country_catalog(db: Session, organization_id: int, taken: set) -> list[dict
 
 
 def _any_country_paused() -> bool:
-    from app.modules.payroll import brazil_dormancy, italy_dormancy, mexico_dormancy
+    from app.modules.payroll import jurisdiction_pause
 
-    return italy_dormancy.paused() or mexico_dormancy.jurisdiction_paused() or brazil_dormancy.jurisdiction_paused()
+    return jurisdiction_pause.any_paused()
 
 
 def _paused_refusal(code: Optional[str]) -> Optional[str]:
-    """The pause message for a paused country (Italy 2026-12-08, Mexico and Brazil 2026-12-10); None otherwise."""
-    from app.modules.payroll import brazil_dormancy, italy_dormancy, mexico_dormancy
+    """The pause message for a paused country (Italy 2026-12-08, Mexico and Brazil 2026-12-10, and every country a
+    Super Admin pauses, jurisdiction_pause); None otherwise."""
+    from app.modules.payroll import jurisdiction_pause
 
-    return italy_dormancy.refusal(code) or mexico_dormancy.pause_refusal(code) or brazil_dormancy.pause_refusal(code)
+    return jurisdiction_pause.refusal(code)
 
 
 def _italy_paused(code: str) -> bool:
     """Any paused country (the name predates the Mexico pause)."""
     return _paused_refusal(code) is not None
+
+
+def _pause_notices(codes: list) -> list:
+    from app.modules.payroll import jurisdiction_pause
+
+    return jurisdiction_pause.org_notices(codes)
+
+
+def _year_end_grace() -> str:
+    from app.modules.payroll import jurisdiction_pause
+
+    return jurisdiction_pause.YEAR_END_GRACE_UNTIL.isoformat()
 
 
 def entitlement_summary(db: Session, organization_id: int) -> dict:
@@ -754,7 +777,7 @@ def entitlement_summary(db: Session, organization_id: int) -> dict:
     rows = ensure_ledger(db, organization_id)
     subscription = get_active_subscription(db, organization_id)
     limit_value = resolve_country_limit(db, organization_id)
-    used = sum(1 for r in rows if r.status == ACTIVE)
+    used = sum(1 for r in rows if _counts_toward_limit(r))
     counts = employee_country_counts(db, organization_id)
     taken = {r.country_code for r in rows if r.status == ACTIVE}
     catalog = _country_catalog(db, organization_id, taken)
@@ -787,6 +810,9 @@ def entitlement_summary(db: Session, organization_id: int) -> dict:
         "countryLimitEnforced": True,
         "upgradePath": UPGRADE_PATH,
         "enforcementMode": _enforcement_mode(),
+        # Paused countries of this organisation, and pauses announced for a later date (notice banner).
+        "pauseNotices": _pause_notices([r.country_code for r in rows if r.status == ACTIVE]),
+        "yearEndGraceUntil": _year_end_grace(),
     }
 
 
@@ -865,7 +891,7 @@ def _require_country_slot(db: Session, organization_id: int, country_code: Optio
     """Raise unless the org can take one more country. Independent of
     BILLING_ENFORCEMENT_MODE: the country limit is always enforced on add."""
     limit_value = resolve_country_limit(db, organization_id)
-    used = sum(1 for r in rows if r.status == ACTIVE)
+    used = sum(1 for r in rows if _counts_toward_limit(r))
     if limit_value is not None and used >= limit_value:
         _audit(db, organization_id, None, "JURISDICTION_ADD_REFUSED", {
             "country_code": country_code, "used": used, "limit_value": limit_value,
@@ -891,9 +917,11 @@ def add_entitled_country(db: Session, current_user, country_code) -> dict:
         return entitlement_summary(db, organization_id)
 
     _require_payroll_country(code)
+    if _paused_refusal(code):                    # a paused country can't be added (jurisdiction_pause)
+        raise BadRequestException(_paused_refusal(code))
     setup_note = _onboarding_block_reason(db, organization_id, code)
 
-    used = sum(1 for r in rows if r.status == ACTIVE)
+    used = sum(1 for r in rows if _counts_toward_limit(r))
     _require_country_slot(db, organization_id, code, rows)
 
     has_primary = any(r.is_primary for r in rows)
@@ -1047,7 +1075,7 @@ def sync_primary_with_default_country(db: Session, organization_id: int, raw_cou
     row = _get_row(db, organization_id, code)
     if row is None or row.status != ACTIVE:
         limit_value = resolve_country_limit(db, organization_id)
-        used = sum(1 for r in rows if r.status == ACTIVE)
+        used = sum(1 for r in rows if _counts_toward_limit(r))
         if limit_value is not None and used >= limit_value:
             raise country_limit_error(db, organization_id, code, used, limit_value)
         row = ensure_country_row(db, organization_id, code, actor_user_id=actor_user_id)
@@ -1094,7 +1122,7 @@ def org_country_usage(db: Session, organization_id: int) -> dict:
     """Read-only (never seeds): used/limit/over-limit counts for the
     Subscriptions & Billing table."""
     rows = _rows(db, organization_id)
-    used = sum(1 for r in rows if r.status == ACTIVE)
+    used = sum(1 for r in rows if _counts_toward_limit(r))
     limit_value = resolve_country_limit(db, organization_id)
     paused = sum(1 for r in rows if r.status == OVER_LIMIT)
     return {
@@ -1207,7 +1235,7 @@ def bulk_org_country_usage(db: Session, subscriptions_by_org: dict) -> dict:
             else:
                 limit_value = max(int(raw_limit), 1)
         rows = ledger.get(org_id, [])
-        used = sum(1 for r in rows if r.status == ACTIVE)
+        used = sum(1 for r in rows if _counts_toward_limit(r))
         paused = sum(1 for r in rows if r.status == OVER_LIMIT)
         result[org_id] = {
             "countries_used": used,

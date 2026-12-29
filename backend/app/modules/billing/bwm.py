@@ -25,6 +25,7 @@ from app.modules.billing.models import BillingWorkerMonthRecord
 # Exclusion vocabulary from blueprint §4, sourced from payroll/models.py's
 # PayrollScopeStatus so the two modules can never silently drift apart.
 _ARCHIVE_NO_ACTIVITY_REASON = "TERMINATED_ARCHIVE_NO_ACTIVITY"
+JURISDICTION_PAUSED_REASON = "JURISDICTION_PAUSED"
 
 
 def _excluded_scope_statuses() -> set:
@@ -92,6 +93,15 @@ def _resolve_inclusion(db: Session, employee, month_start: date, month_end: date
         if _has_production_activity(db, employee.id, month_start, month_end):
             return True, None
         return False, _ARCHIVE_NO_ACTIVITY_REASON
+
+    # A paused country (payroll/jurisdiction_pause, owner decision D6 2026-12-29): its employees can't be paid, so
+    # they are not billable workers - unless they were paid in this month before the pause took effect.
+    from app.modules.payroll import jurisdiction_pause
+
+    if jurisdiction_pause.is_paused(getattr(employee, "country_code", None)):
+        if _has_production_activity(db, employee.id, month_start, month_end):
+            return True, None
+        return False, JURISDICTION_PAUSED_REASON
 
     # No exclusion state configured (or scope_status not recognized) —
     # counted, same as every ordinary active employment relationship.

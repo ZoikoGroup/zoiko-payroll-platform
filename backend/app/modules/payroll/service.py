@@ -28513,18 +28513,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     _preview_started = _time.monotonic()
 
     country = _normalize_country(country)
-    # Italy paused (2026-12-08, italy_dormancy): no Italian calculation at all.
-    from app.modules.payroll.italy_dormancy import refusal as _italy_refusal
-    if _italy_refusal(country):
-        raise BadRequestException(_italy_refusal(country))
-    # Mexico paused (2026-12-10, mexico_dormancy): the same.
-    from app.modules.payroll.mexico_dormancy import pause_refusal as _mexico_refusal
-    if _mexico_refusal(country):
-        raise BadRequestException(_mexico_refusal(country))
-    # Brazil paused (2026-12-10, brazil_dormancy): the same.
-    from app.modules.payroll.brazil_dormancy import pause_refusal as _brazil_refusal
-    if _brazil_refusal(country):
-        raise BadRequestException(_brazil_refusal(country))
+    # A paused country (Italy 2026-12-08, Mexico / Brazil 2026-12-10, and every country a Super Admin pauses,
+    # jurisdiction_pause): no calculation at all.
+    from app.modules.payroll.jurisdiction_pause import refusal as _paused_refusal
+    if _paused_refusal(country):
+        raise BadRequestException(_paused_refusal(country))
     # Pay schedule (venu 2026-12-03): a non-monthly preview pays CTC / periods
     # per year with the frequency passed to the calculator, exactly like a run
     # created with that schedule (see _compute_payslip_values).
@@ -49830,6 +49823,10 @@ def get_company_details(db: Session, organization_id: int) -> CompanyComplianceD
             from app.modules.payroll.italy_dormancy import entering_italy_refusal
             if code and entering_italy_refusal(row.jurisdiction_country, code):
                 code = None
+            # Nor INTO a country a Super Admin has paused (jurisdiction_pause).
+            from app.modules.payroll.jurisdiction_pause import entering_refusal as _entering_paused
+            if code and _entering_paused(row.jurisdiction_country, code):
+                code = None
             # JP, NZ, PL, MY, BE have no dormancy switch (gate removal 2026-11-25).
             # Only a country that is still UNSET (blank, or the legacy "India" placeholder) is filled. A blank STATE also
             # triggers this block (to back-fill the state), and it used to overwrite a country the admin had chosen.
@@ -49940,6 +49937,11 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
     it_refusal = entering_italy_refusal(row.jurisdiction_country, incoming_country)
     if it_refusal:
         raise BadRequestException(it_refusal)
+    # Nor a country a Super Admin has paused (jurisdiction_pause).
+    from app.modules.payroll.jurisdiction_pause import entering_refusal as _entering_paused
+    paused_refusal = _entering_paused(row.jurisdiction_country, incoming_country)
+    if paused_refusal:
+        raise BadRequestException(paused_refusal)
     # JP, NZ, PL, MY, BE have no dormancy switch (gate removal 2026-11-25).
 
     field_map = {

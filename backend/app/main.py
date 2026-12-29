@@ -338,6 +338,22 @@ async def support_access_projection_middleware(request: Request, call_next):
     response = await call_next(request)
     return await project_support_response(request, response)
 
+@app.middleware("http")
+async def jurisdiction_pause_middleware(request: Request, call_next):
+    """A write to a paused country's own screens (/api/payroll/germany/... and the like) is refused once the
+    year-end grace is over (payroll/jurisdiction_pause.write_refusal). Reads always pass."""
+    from app.modules.payroll.jurisdiction_pause import write_refusal
+
+    message = write_refusal(request.method, request.url.path)
+    if message:
+        from app.core.exceptions import _cors_headers
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(status_code=403, content={"success": False, "error": "JURISDICTION_PAUSED",
+                                                      "message": message, "detail": message},
+                            headers=_cors_headers(request))
+    return await call_next(request)
+
 # ── Correlation id (ZP-PRIV E01) ────────────────────────────────────────────
 # Registered first = innermost: it wraps the application itself, so every
 # handler, the PDP, audit rows, security events and log lines see the id (the

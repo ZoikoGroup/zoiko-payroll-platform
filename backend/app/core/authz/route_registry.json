@@ -31678,6 +31678,56 @@
   },
   {
    "method": "GET",
+   "path": "/api/super-admin/compliance/jurisdiction-status",
+   "data_class": "aggregate",
+   "action": "read",
+   "resource": "jurisdiction-status",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-country organisation list with employee COUNTS only (who a pause affects); no worker row",
+   "scan_worker_tables": [
+    "payroll_employees"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/compliance/jurisdiction-status/{country_code}/pause",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "pause",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/compliance/jurisdiction-status/{country_code}/reopen",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "reopen",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/super-admin/compliance/jurisdiction-summary",
    "data_class": "platform",
    "action": "read",
