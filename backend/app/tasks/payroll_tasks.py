@@ -196,7 +196,7 @@ def _pending_employees(db: Session, run: PayrollRun, organization_id: int,
     Duplicated rather than extracted from generate_payslips_for_run only
     in the sense that this function must NOT share its mutations (the
     batch path deletes stale FAILED sentinels as part of its loop); the
-    selector itself — Active, in-org, joined on or before period start,
+    selector itself — Active, in-org, joined on or before the period end,
     optionally restricted to employee_ids, excluding anyone who already
     has a non-FAILED payslip — is copied so the chord can never pay out
     to a different set of people than the sequential path would have.
@@ -218,7 +218,7 @@ def _pending_employees(db: Session, run: PayrollRun, organization_id: int,
     employees_query = employees_query.filter(
         or_(
             PayrollEmployee.date_of_joining == None,
-            PayrollEmployee.date_of_joining <= run.period_start,
+            PayrollEmployee.date_of_joining <= (run.period_end or run.period_start),   # mid-period joiners are paid (2026-12-29)
         )
     )
     employees = employees_query.all()

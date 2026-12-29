@@ -1297,6 +1297,8 @@ class PayrollRunPreviewEmployee(BaseModel):
     # 2026-12-29: payroll for this period is already generated for the employee (a payslip in run alreadyGeneratedRunId).
     alreadyGenerated: bool = False
     alreadyGeneratedRunId: Optional[int] = None
+    # 2026-12-29: a mid-period joiner - {joiningDate, daysBefore, employedDays, calendarDays, unpaidDays, realUnpaidDays, amount}.
+    joining: Optional[dict] = None
     blockedReasonCode: Optional[str] = None
     blockedReasonMessage: Optional[str] = None
     calculationTrace: Optional[dict] = None

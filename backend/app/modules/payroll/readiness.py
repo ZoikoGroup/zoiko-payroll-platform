@@ -1427,7 +1427,7 @@ def _za_sunday_hours_warning(ctx: Ctx):
         q = q.filter(E.id.in_(ctx.employee_ids))
     names = []
     for e in q.order_by(E.id).all():
-        if e.date_of_joining and e.date_of_joining > ctx.period_start:
+        if e.date_of_joining and e.date_of_joining > ctx.period_end:
             continue
         try:
             hours = za_hours(ctx.db, e, ctx.period_start, ctx.period_end)       # the same figures the run reads
@@ -1720,7 +1720,8 @@ def _finding(req: Requirement, reason: str, emp=None) -> dict:
     return out
 
 
-def _excluded(db: Session, org_id: int, country: str, period_start: date, employee_ids: Optional[List[int]]) -> List[dict]:
+def _excluded(db: Session, org_id: int, country: str, period_start: date, employee_ids: Optional[List[int]],
+              period_end: Optional[date] = None) -> List[dict]:
     """Employees the run silently leaves out, with the reason, so nobody is dropped without a word."""
     from app.modules.payroll.models import PayrollEmployee as E
 
@@ -1732,9 +1733,11 @@ def _excluded(db: Session, org_id: int, country: str, period_start: date, employ
         if e.status != "Active":
             out.append({"employeeId": e.id, "employeeName": e.name, "employeeCode": e.employee_code, "reason": "NOT_ACTIVE",
                         "message": f"Status is {e.status}: only Active employees are included in a run."})
-        elif e.date_of_joining and e.date_of_joining > period_start:
-            out.append({"employeeId": e.id, "employeeName": e.name, "employeeCode": e.employee_code, "reason": "JOINS_AFTER_PERIOD_START",
-                        "message": f"Date of joining {e.date_of_joining.isoformat()} is after the period start {period_start.isoformat()}."})
+        elif e.date_of_joining and e.date_of_joining > (period_end or period_start):
+            # A joiner within the period is paid from the joining date (2026-12-29); only one joining after it is left out.
+            out.append({"employeeId": e.id, "employeeName": e.name, "employeeCode": e.employee_code, "reason": "JOINS_AFTER_PERIOD_END",
+                        "message": f"Date of joining {e.date_of_joining.isoformat()} is after the period end "
+                                   f"{(period_end or period_start).isoformat()}: pay them in the next period."})
     return out
 
 
@@ -1753,7 +1756,7 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
     ctx = Ctx(db=db, org_id=organization_id, country=country, period_start=start, period_end=end, pay_date=pay_date or end,
               employee_ids=employee_ids)
     out = {"country": country, "period": [start.isoformat(), end.isoformat()], "payDate": ctx.pay_date.isoformat(),
-           "pack": [], "org": [], "warnings": [], "employees": [], "excluded": _excluded(db, organization_id, country, start, employee_ids)}
+           "pack": [], "org": [], "warnings": [], "employees": [], "excluded": _excluded(db, organization_id, country, start, employee_ids, end)}
     # Japan TEST mode: a test organization resolved onto the synthetic test pack is not "waiting on Zoiko compliance" for the
     # statutory pack data; it is told the TEST pack is in use. Organization and employee requirements still apply.
     test_pack = _test_pack_in_use(ctx)
@@ -1780,7 +1783,7 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
         q = q.filter(E.id.in_(employee_ids))
     emp_reqs = requirements_for(country, "employee")
     for emp in q.order_by(E.id).all():
-        if emp.date_of_joining and emp.date_of_joining > start:
+        if emp.date_of_joining and emp.date_of_joining > end:
             continue                                                        # reported under `excluded`
         ctx.emp = emp
         for req in emp_reqs:
