@@ -163,7 +163,7 @@ ORG_LOGO_MAX_WIDTH_PX = 220    # display width cap (wide wordmarks)
 _ORG_LOGO_EMAIL_EXT = (".jpg", ".jpeg")
 _ORG_LOGO_CACHE: dict = {}
 _ORG_LOGO_CACHE_MAX = 64
-POWERED_BY_LOGO_HEIGHT_PX = 14
+POWERED_BY_LOGO_HEIGHT_PX = 24   # was 14 (too small to read beside "Powered by", 2026-12-29); asset is 72px high
 POWERED_BY_LOGO_WIDTH_PX = round(LOGO_WIDTH_PX * POWERED_BY_LOGO_HEIGHT_PX / LOGO_HEIGHT_PX)
 
 
