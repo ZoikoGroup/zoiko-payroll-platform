@@ -139,6 +139,21 @@ check("no separate Payslip Templates sidebar item; Payslips stays highlighted on
   && shell.includes('{ label: "Payslips", href: "/payroll/payslips", icon: FileText }'));
 check("templates tab still in Payslips", read("modules/payroll/PaySlips/PayslipsPage.jsx").includes('{ id: "templates", label: "Templates & Compliance"'));
 
+// 2026-12-29: previews are drawn at the PDF page's own width and scaled to fit, so a label wraps where the PDF wraps it.
+{
+  const page = read(`${DIR}PagePreview.jsx`);
+  const preview = read(`${DIR}PayslipTemplatePreviewModal.jsx`);
+  const { pageContentPx } = await import(new URL(`../src/${DIR}templatePage.js`, import.meta.url));
+  check("A4 with 10 mm margins is 718 px wide", pageContentPx({}).width === 718 && pageContentPx(null).height === 1047);
+  check("Letter landscape and margins are followed",
+    pageContentPx({ layout: { page: { size: "Letter", orientation: "landscape", marginMm: 15 } } }).width === Math.round((279.4 - 30) * 96 / 25.4));
+  check("preview iframe is page-width and scaled", page.includes("style={{ width, height: tall, transform: `scale(${scale})` }}")
+    && page.includes("room / width") && page.includes("ResizeObserver"));
+  check("editor live preview uses the page-width preview", editor.includes("<PagePreview doc={doc} config={config}") && !editor.includes('h-[1000px]'));
+  check("preview window uses it too", preview.includes("<PagePreview") && !preview.includes("w-[820px]"));
+  check("dashboard thumbnail is page-width", dashboard.includes("pageContentPx(version?.configurationJson).width") && !dashboard.includes("width: 800"));
+}
+
 if (failures.length) {
   console.error(`payslip-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

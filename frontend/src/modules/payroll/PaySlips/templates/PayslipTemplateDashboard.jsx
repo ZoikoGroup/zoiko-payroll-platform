@@ -16,6 +16,7 @@ import PayslipTemplateImportModal from "./PayslipTemplateImportModal";
 import PayslipTemplatePdfImportModal from "./PayslipTemplatePdfImportModal";
 import PayslipTemplatePreviewModal from "./PayslipTemplatePreviewModal";
 import PayslipTemplateAssignmentModal from "./PayslipTemplateAssignmentModal";
+import { pageContentPx } from "./templatePage";
 
 const btn =
   "flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-[12px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
@@ -64,10 +65,11 @@ function TemplateThumbnail({ template }) {
     <div ref={ref} aria-hidden="true"
       className="relative h-36 overflow-hidden rounded-[10px] border border-border bg-white">
       {doc ? (
-        // 800px-wide document scaled to the card; sandboxed like every template preview.
+        // The PDF page's own width scaled to the card (so it wraps like the PDF); sandboxed like every template preview.
         <iframe srcDoc={doc} title="" sandbox="" tabIndex={-1} referrerPolicy="no-referrer"
           className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
-          style={{ width: 800, height: 1100, transform: "scale(0.36)" }} />
+          style={{ width: pageContentPx(version?.configurationJson).width, height: 1100,
+                   transform: `scale(${(288 / pageContentPx(version?.configurationJson).width).toFixed(3)})` }} />
       ) : (
         <div className="h-full w-full animate-pulse bg-surface-muted/40" />
       )}

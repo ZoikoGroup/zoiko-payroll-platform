@@ -17,6 +17,7 @@ FROM python:3.12-slim AS backend
 # System deps: tesseract-ocr (pytesseract), libgl1/libglib2.0 (Pillow), libpq-dev (psycopg),
 # fonts-dejavu-core (Unicode TTF for generated PDFs: Polish letters, PL-023),
 # fonts-dejavu-extra (italic / bold-italic faces for payslip-template PDFs)
+# fonts-liberation (same letter widths as Helvetica/Arial and Times: imported payslip grids keep their line breaks)
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         tesseract-ocr \
@@ -25,6 +26,7 @@ RUN apt-get update && \
         libpq-dev \
         fonts-dejavu-core \
         fonts-dejavu-extra \
+        fonts-liberation \
         gcc && \
     rm -rf /var/lib/apt/lists/*
 

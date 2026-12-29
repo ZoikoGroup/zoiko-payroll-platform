@@ -25,6 +25,7 @@ import os
 import os as _os
 import re
 import copy
+import functools
 import json
 import hashlib
 import logging
@@ -45420,13 +45421,20 @@ def pdf_font_faces():
     letters). The first family whose regular face exists wins; a missing
     style falls back to the nearest one that exists (bold-italic -> bold or
     italic -> regular). A family with no files at all is omitted; when no
-    serif exists, serif text uses the sans faces. Read-only file checks."""
+    serif exists, serif text uses the sans faces. Read-only file checks.
+
+    Liberation Sans / Serif come first (2026-12-29): they have the same letter widths as Helvetica / Arial and Times, so a grid
+    imported from a PDF keeps its line breaks (DejaVu is wider, so a label that fitted its column could wrap). They are used only
+    when their regular face has the rupee sign and Polish letters; otherwise DejaVu is used as before."""
     import os
 
     win = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
     dejavu = "/usr/share/fonts/truetype/dejavu"
+    liberation = "/usr/share/fonts/truetype/liberation"
+    liberation2 = "/usr/share/fonts/truetype/liberation2"
     families = {
         "sans": [
+            *(tuple(f"{d}/LiberationSans-{s}.ttf" for s in ("Regular", "Bold", "Italic", "BoldItalic")) for d in (liberation2, liberation)),
             (f"{dejavu}/DejaVuSans.ttf", f"{dejavu}/DejaVuSans-Bold.ttf",
              f"{dejavu}/DejaVuSans-Oblique.ttf", f"{dejavu}/DejaVuSans-BoldOblique.ttf"),
             ("/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
@@ -45436,6 +45444,7 @@ def pdf_font_faces():
             tuple(os.path.join(win, n) for n in ("arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf")),
         ],
         "serif": [
+            *(tuple(f"{d}/LiberationSerif-{s}.ttf" for s in ("Regular", "Bold", "Italic", "BoldItalic")) for d in (liberation2, liberation)),
             (f"{dejavu}/DejaVuSerif.ttf", f"{dejavu}/DejaVuSerif-Bold.ttf",
              f"{dejavu}/DejaVuSerif-Italic.ttf", f"{dejavu}/DejaVuSerif-BoldItalic.ttf"),
             ("/usr/share/fonts/TTF/DejaVuSerif.ttf", "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf",
@@ -45452,6 +45461,8 @@ def pdf_font_faces():
             paths = tuple(paths)
             if not os.path.isfile(paths[0]):
                 continue
+            if "Liberation" in paths[0] and not _font_has_glyphs(paths[0]):
+                continue
             faces = {style: path for style, path in zip(_FONT_STYLES, paths) if os.path.isfile(path)}
             for style in _FONT_STYLES[1:]:
                 if style not in faces:
@@ -45461,6 +45472,20 @@ def pdf_font_faces():
     if "sans" in out and "serif" not in out:
         out["serif"] = dict(out["sans"])
     return out
+
+
+_REQUIRED_GLYPHS = (0x20B9, 0x0142, 0x0105, 0x017C)     # ₹ ł ą ż
+
+
+@functools.lru_cache(maxsize=32)
+def _font_has_glyphs(path: str) -> bool:
+    """True when the TTF at `path` draws the rupee sign and Polish letters (read once per file)."""
+    try:
+        from reportlab.pdfbase.ttfonts import TTFontFile
+        cmap = TTFontFile(path).charToGlyph
+        return all(cp in cmap for cp in _REQUIRED_GLYPHS)
+    except Exception:  # noqa: BLE001 - unreadable font: not used
+        return False
 
 
 def _register_rupee_font(c):
