@@ -115,6 +115,7 @@ const EngineFallbackDefaultsPage = lazyPage(() => import("./pages/EngineFallback
 const RtiFormsPage = lazyPage(() => import("./pages/RtiFormsPage"));
 const TestCertificationPage = lazyPage(() => import("./pages/TestCertificationPage"));
 const HotfixActivationsPage = lazyPage(() => import("./pages/HotfixActivationsPage"));
+const PackHealthPage = lazyPage(() => import("./pages/PackHealthPage"));
 const CaribbeanCompliancePage = lazyPage(() => import("./pages/CaribbeanCompliancePage"));
 const StatutoryRatesPage = lazyPage(() => import("./pages/StatutoryRatesPage"));
 const ReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplatesPage"));
@@ -270,6 +271,14 @@ export default function App() {
           element={
             <SuperAdminShell>
               <HotfixActivationsPage />
+            </SuperAdminShell>
+          }
+        />
+        <Route
+          path="/super-admin/compliance/pack-health"
+          element={
+            <SuperAdminShell>
+              <PackHealthPage />
             </SuperAdminShell>
           }
         />

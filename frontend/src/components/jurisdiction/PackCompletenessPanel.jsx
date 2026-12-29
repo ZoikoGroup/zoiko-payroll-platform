@@ -3,14 +3,17 @@ import { Link } from "react-router-dom";
 import { CalendarClock, CircleAlert, CheckCircle2 } from "lucide-react";
 import { getPackCompleteness, getPackWindows } from "../../service/superAdminService";
 
-// Super Admin > Compliance landing page: read-only "Pack completeness". For one country it lists the statutory content payroll still
+// Super Admin > Compliance > Pack Health page (moved off the landing page 2026-12-29): read-only "Pack completeness". For one country it lists the statutory content payroll still
 // needs from the pack (each item says where it is entered and by whom), the Active packs that end before 2027-01-31 (so the next
 // year's pack can be prepared) and, for the UAE, rate rows whose value looks like a percentage stored where a fraction belongs.
 // Platform content only: no organization, employee or worker data. Changes nothing.
 
-// Every country the engine gates on pack content (backend readiness._gated_countries()).
+// Every country the engine gates on pack content (backend readiness._gated_countries()), plus Australia, whose pack has its own
+// content check (PAYG withholding bands, readiness au.pack.payg_bands). Other countries have only the year-end pack window check,
+// which the "Pack windows" list below already shows for every country.
 const COUNTRIES = [
-  { code: "AE", name: "United Arab Emirates" }, { code: "BE", name: "Belgium" }, { code: "BR", name: "Brazil" },
+  { code: "AE", name: "United Arab Emirates" }, { code: "AU", name: "Australia" }, { code: "BE", name: "Belgium" },
+  { code: "BR", name: "Brazil" },
   { code: "CH", name: "Switzerland" }, { code: "ES", name: "Spain" }, { code: "FR", name: "France" },
   { code: "HK", name: "Hong Kong" }, { code: "IE", name: "Ireland" }, { code: "IT", name: "Italy" },
   { code: "JP", name: "Japan" }, { code: "MX", name: "Mexico" }, { code: "MY", name: "Malaysia" },
@@ -68,6 +71,10 @@ export default function PackCompletenessPanel() {
           </select>
         </label>
       </div>
+      <p className="mt-1 text-[11px] text-foreground-muted">
+        Only countries whose payroll needs specific content from the pack are listed. Every country's year-end window is in
+        "Pack windows" below.
+      </p>
       {error ? <p className="mt-2 text-xs text-error">{error}</p> : null}
       <div className="mt-3 space-y-2">
         {!current ? <p className="text-xs text-foreground-muted">Checking…</p> : current.complete ? (

@@ -1,11 +1,9 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { Globe2, ChevronRight, Eye, FileText, ShieldCheck, Zap, Palmtree } from "lucide-react";
-import { getComplianceJurisdictions, getCompliancePolicies } from "../service/superAdminService";
+import { Globe2, ChevronRight, Eye, FileText, ShieldCheck, Zap, Palmtree, Activity } from "lucide-react";
+import { getComplianceJurisdictions, getCompliancePolicies, getPackWindows } from "../service/superAdminService";
 import { COUNTRY_CODE_TO_ROUTE } from "./JurisdictionCompliance";
 import CountryFlag from "../components/jurisdiction/CountryFlag";
-import PackHealthPanel from "../components/jurisdiction/PackHealthPanel";
-import PackCompletenessPanel from "../components/jurisdiction/PackCompletenessPanel";
 
 // Super Admin > Compliance — Jurisdiction Compliance entry point
 // -----------------------------------------------------------------
@@ -22,6 +20,8 @@ export default function CompliancePage() {
   const [jurisdictions, setJurisdictions] = useState([]);
   const [taxPacks, setTaxPacks] = useState(null);
   const [loading, setLoading] = useState(true);
+  // Countries whose pack window needs action (blocked, successor needed, gap, ...), shown on the Pack Health button.
+  const [packAlerts, setPackAlerts] = useState(null);
 
   useEffect(() => {
     getComplianceJurisdictions()
@@ -32,6 +32,9 @@ export default function CompliancePage() {
     getCompliancePolicies({ packType: "tax" })
       .then((rows) => setTaxPacks((rows || []).filter((p) => !p.jurisdictionState)))
       .catch(() => setTaxPacks(null));
+    getPackWindows()
+      .then((d) => setPackAlerts((d?.packs || []).filter((w) => w.status !== "OK" && w.status !== "NO_END_DATE").length))
+      .catch(() => setPackAlerts(null));
   }, []);
 
   function packStatus(code) {
@@ -84,11 +87,19 @@ export default function CompliancePage() {
           >
             <Zap size={14} /> Hotfix Activations
           </Link>
+          <Link
+            to="/super-admin/compliance/pack-health"
+            className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-semibold text-foreground-secondary hover:border-primary/40 hover:text-primary transition-colors"
+            aria-label={packAlerts ? `Pack Health: ${packAlerts} countries need action` : "Pack Health"}
+          >
+            <Activity size={14} aria-hidden="true" /> Pack Health
+            {packAlerts > 0 && (
+              <span className="rounded-full bg-warning/15 px-1.5 text-[11px] font-bold text-warning">{packAlerts}</span>
+            )}
+          </Link>
         </div>
       </div>
 
-      <PackHealthPanel />
-      <PackCompletenessPanel />
 
       {loading ? (
         <p className="py-12 text-center text-sm text-foreground-disabled">Loading…</p>
