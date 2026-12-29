@@ -42,7 +42,7 @@ export function workingDaysMismatch(cat, weeklyOffDays) {
   const custom = Array.isArray(weeklyOffDays);
   const open = custom ? 7 - weeklyOffDays.length : 5;
   if (days === open) return null;
-  const where = custom ? "the weekly off days in General › Attendance" : "each country's weekend (for example Sat & Sun, or Fri & Sat in Saudi Arabia)";
+  const where = custom ? "the weekly off days in Integrations › Attendance" : "each country's weekend (for example Sat & Sun, or Fri & Sat in Saudi Arabia)";
   return `${trim(days)} working day${days === 1 ? "" : "s"} a week here, but ${where} leave${custom ? "" : "s"} ${open}. `
     + `Attendance, uploads and the payroll check expect ${open} days; this number is used only for weekly overtime. Change one of them so they agree.`;
 }
@@ -147,16 +147,48 @@ export const money = (n) => Number(n).toLocaleString("en-US", { minimumFractionD
 const DRAFT_SECTIONS = {
   name: [0, "Policy name"], description: [0, "Description"], status: [0, "Status"], effectiveDate: [0, "Effective date"],
   basicPct: [0, "Basic %"], hraPct: [0, "HRA %"], allowanceComponents: [0, "Allowances"],
-  overtimeRule: [2, "Overtime rules"], standardDayMinutes: [2, "Standard working day"],
+  overtimeRule: [2, "Overtime rules"], standardDayMinutes: [1, "Standard working day"],
+  standardMinimumMinutes: [1, "Standard minimum hours"], standardGraceMinutes: [1, "Standard grace"],
 };
 
 // [{tab, label}] for the drafted sections. Hours and paid leave are saved together but edited on two tabs, so they are listed apart.
 export function draftChanges(draft, policy) {
   return Object.keys(draft).flatMap((key) => {
+    if (key === "overtimeRule") {
+      // The Working hours switch is saved on the overtime rule but edited on Employee Categories: list the two apart.
+      const before = policy?.overtimeRule || {};
+      const after = draft[key] || {};
+      const source = (r) => (r.thresholdSource === "category_hours" ? "category_hours" : "standard_day");
+      const switched = source(before) !== source(after);
+      const others = Object.keys(after).some((k) => k !== "thresholdSource" && JSON.stringify(after[k] ?? null) !== JSON.stringify(before[k] ?? null));
+      return [switched && { tab: 1, label: "Working hours come from" }, (others || !switched) && { tab: 2, label: "Overtime rules" }].filter(Boolean);
+    }
     if (key !== "employeeCategories") return [{ tab: DRAFT_SECTIONS[key]?.[0] ?? 0, label: DRAFT_SECTIONS[key]?.[1] || key }];
     const saved = new Map((policy?.employeeCategories || []).map((c) => [c.category, c]));
     const paidLeave = draft[key].some((c) => !!c.paidLeaveEligible !== !!saved.get(c.category)?.paidLeaveEligible);
     const hours = changedCategories(draft[key], policy?.employeeCategories).length > 0;
     return [hours && { tab: 1, label: "Employee categories" }, paidLeave && { tab: 2, label: "Paid leave" }].filter(Boolean);
+  });
+}
+
+// ── Working hours come from (Plan C, 2026-12-29): overtimeRule.thresholdSource ──
+export const HOURS_SOURCES = [
+  { value: "standard_day", title: "Standard working day" },
+  { value: "category_hours", title: "Employee categories" },
+];
+
+export const fmtDay = (minutes) => {
+  const h = Math.floor(Number(minutes || 0) / 60);
+  const m = Number(minutes || 0) % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+};
+
+export const hoursSourceOf = (view) => (view?.overtimeRule?.thresholdSource === "category_hours" ? "category_hours" : "standard_day");
+
+// Categories that expect fewer hours than the standard day: on "Standard working day" their employees would show short marks.
+export function shorterCategories(categories, standardMinutes) {
+  return (categories || []).filter((c) => {
+    const h = Number(c.expectedHours || 0);
+    return h > 0 && h * 60 < Number(standardMinutes || 0);
   });
 }

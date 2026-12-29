@@ -692,3 +692,64 @@ def test_short_day_choices_lock_with_the_run_and_can_be_required_before_approval
     assert items and items[0]["locked"] is True and locked.id
     with pytest.raises(BadRequestException):
         S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-02-02", "choice": "full"}])
+
+
+
+# ── Working hours come from (Plan C, 2026-12-29) ──
+
+def _part_time(db, org, expected=4, minimum=2):
+    import pytest
+    from app.modules.payroll.policy.service import get_active_policy
+    p = get_active_policy(db, org.id)
+    pt = next((c for c in p.employee_categories if c.category == "part_time"), None)
+    if pt is None:
+        pytest.skip("no Part Time category on the default policy")
+    pt.expected_hours, pt.minimum_hours = expected, minimum
+    db.commit()
+    db.info.pop("_short_day_policy", None)
+
+
+def test_working_hours_switch_decides_short_days(db, organization):
+    """A Part Time employee (4 h day, 2 h minimum) works 3 h. On Standard working day (8 h, minimum half = 4 h) it is a short day; on
+    Employee categories it is not. The standard minimum is the organisation's to set."""
+    from app.modules.payroll import short_days as S
+    from app.modules.payroll.policy.schemas import PayrollPolicyUpdate
+    from app.modules.payroll.policy.service import get_active_policy, update_policy
+    _part_time(db, organization)
+    e = _employee(db, organization, employment_type="part_time"); _attend(db, organization, e, [(date(2026, 1, 5), 3)])
+    items = S.list_short_days(db, organization.id, PS, PE)["items"]
+    assert [(i["date"], i["minimumMinutes"]) for i in items] == [("2026-01-05", 240)]
+    _policy(db, organization, thresholdSource="category_hours")
+    assert S.list_short_days(db, organization.id, PS, PE)["items"] == []
+    assert _preview(db, organization, e)["shortDaysNote"] is None
+    _policy(db, organization, thresholdSource="standard_day")
+    update_policy(db, get_active_policy(db, organization.id).id, PayrollPolicyUpdate(standardMinimumMinutes=150), organization.id)
+    assert S.list_short_days(db, organization.id, PS, PE)["items"] == [], "3 h is above a 2 h 30 min standard minimum"
+
+
+def test_run_preview_shows_hours_short_of_expected_and_never_deducts(db, organization):
+    """7 h on an 8 h standard day (above the 4 h minimum, beyond the 10 min grace) is 1 h short: shown on the preview, nothing deducted.
+    On Employee categories a Part Time employee working their own 4 h is not short."""
+    e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 7), (date(2026, 1, 6), "7.5"), (date(2026, 1, 7), 8)])
+    before = _preview(db, organization, e)
+    assert before["hoursShortfall"]["days"] == 2 and before["hoursShortfall"]["minutes"] == 90
+    assert before["hoursShortfall"]["source"] == "standard" and "not deducted" in before["hoursShortfall"]["note"]
+    assert before["unpaidLeaveDays"] == 0 and not before.get("attendanceDeduction")
+    _part_time(db, organization)
+    p = _employee(db, organization, code="O2", employment_type="part_time"); _attend(db, organization, p, [(date(2026, 1, 5), 4)])
+    assert _preview(db, organization, p)["hoursShortfall"] is not None                 # 4 h against the 8 h standard day
+    _policy(db, organization, thresholdSource="category_hours")
+    assert _preview(db, organization, p)["hoursShortfall"] is None
+    row = _preview(db, organization, e)
+    assert row["hoursShortfall"]["source"] == "categories" and row["monthlyNet"] == before["monthlyNet"], "the switch never changes pay"
+
+
+def test_weekly_overtime_on_the_standard_day_ignores_category_weekly_hours():
+    from types import SimpleNamespace as NS
+    from app.modules.payroll.overtime_service import _thresholds
+    cat = NS(category="part_time", expected_hours=4, expected_weekly_hours=20, working_days=5)
+    ctx = lambda source: {"_rule_row": NS(threshold_source=source, weekly_overtime_enabled=True), "_policy": NS(employee_categories=[cat]),
+                          "standardDayMinutes": 480}
+    assert _thresholds(ctx("standard_day"), "part_time")["weekly_threshold_minutes"] == 480 * 5
+    assert _thresholds(ctx("category_hours"), "part_time")["weekly_threshold_minutes"] == 20 * 60
+    assert _thresholds(ctx("category_hours"), "part_time")["threshold_day_minutes"] == 240

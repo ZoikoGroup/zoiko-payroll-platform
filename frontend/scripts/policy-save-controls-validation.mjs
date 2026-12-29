@@ -52,4 +52,9 @@ const saved = { employeeCategories: [full, free] };
 assert.deepEqual(draftChanges({ employeeCategories: [full, { ...free, paidLeaveEligible: false }] }, saved), [{ tab: 2, label: "Paid leave" }]);
 assert.deepEqual(draftChanges({ employeeCategories: [{ ...full, workingDays: 6 }, free], name: "x" }, saved), [{ tab: 1, label: "Employee categories" }, { tab: 0, label: "Policy name" }]);
 assert.deepEqual(["leave-overtime", "INTEGRATIONS", "nope", null].map(policyTabIndex), [2, 3, 0, 0]);
+// Plan C: the Working hours switch is saved on the overtime rule but listed under Employee Categories.
+const ot = { overtimeRule: { enabled: true, thresholdSource: "standard_day", minimumOvertimeMinutes: 30 } };
+assert.deepEqual(draftChanges({ overtimeRule: { ...ot.overtimeRule, thresholdSource: "category_hours" } }, ot), [{ tab: 1, label: "Working hours come from" }]);
+assert.deepEqual(draftChanges({ overtimeRule: { ...ot.overtimeRule, minimumOvertimeMinutes: 15 } }, ot), [{ tab: 2, label: "Overtime rules" }]);
+assert.deepEqual(draftChanges({ standardMinimumMinutes: 180, standardGraceMinutes: 5 }, ot), [{ tab: 1, label: "Standard minimum hours" }, { tab: 1, label: "Standard grace" }]);
 console.log("policy save-controls validation passed");

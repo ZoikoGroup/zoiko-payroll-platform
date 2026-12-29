@@ -65,10 +65,18 @@ def _setting(category, field: str) -> int:
     return int(getattr(category, field, None) or 0)
 
 
+def category_hours(category) -> dict:
+    """{expectedMinutes, minimumMinutes, graceMinutes} straight from a policy category (zeros when there is none)."""
+    return {"expectedMinutes": _setting(category, "expected_hours") * 60, "minimumMinutes": _setting(category, "minimum_hours") * 60,
+            "graceMinutes": _setting(category, "grace_time_minutes")}
+
+
 def day_cell(record, day: date, *, category=None, weekly_off: Iterable[int] = (5, 6), holiday: bool = False,
-             today: Optional[date] = None, employed: bool = True) -> dict:
+             today: Optional[date] = None, employed: bool = True, hours: Optional[dict] = None) -> dict:
     """{code, workedMinutes, shortMinutes, halfDay, leaveType, onHoliday, onWeeklyOff}. A saved record always wins over a holiday or weekly off,
-    so work on such a day still shows as worked (the two flags say which kind of day it was)."""
+    so work on such a day still shows as worked (the two flags say which kind of day it was). `hours` is the employee's working hours
+    from standard_hours.working_hours_for (the Working hours switch); without it the category's own hours are used."""
+    hours = hours or category_hours(category)
     weekly = day.weekday() in set(weekly_off)
     cell = {"code": "", "workedMinutes": 0, "shortMinutes": 0, "halfDay": False, "leaveType": None, "onHoliday": holiday, "onWeeklyOff": weekly}
     if today is not None and day > today:
@@ -88,10 +96,10 @@ def day_cell(record, day: date, *, category=None, weekly_off: Iterable[int] = (5
         worked = hours_to_minutes(getattr(record, "hours", None))
         cell["workedMinutes"] = worked or 0
         # A present day saved without hours stays P: there is nothing to compare with the minimum.
-        below_minimum = worked is not None and worked < _setting(category, "minimum_hours") * 60
+        below_minimum = worked is not None and worked < int(hours.get("minimumMinutes") or 0)
         cell["code"] = "HD" if cell["halfDay"] or below_minimum else "P"
-        expected = _setting(category, "expected_hours") * 60
-        if worked is not None and worked < expected - _setting(category, "grace_time_minutes"):
+        expected = int(hours.get("expectedMinutes") or 0)
+        if worked is not None and worked < expected - int(hours.get("graceMinutes") or 0):
             cell["shortMinutes"] = expected - worked
     return cell
 

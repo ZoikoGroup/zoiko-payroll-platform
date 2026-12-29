@@ -600,6 +600,21 @@ def test_day_codes_match_what_payroll_counts():
     assert C.day_cell(rec(hours="1"), mon, category=None)["code"] == "P"
 
 
+def test_day_codes_follow_the_working_hours_given():
+    """Plan C (2026-12-29): with `hours` (the Working hours switch) the day is judged against those minutes, not the category's."""
+    from types import SimpleNamespace as NS
+    from app.modules.payroll import attendance_calc as C
+    mon = date(2026, 1, 5)
+    part = NS(expected_hours=4, minimum_hours=2, grace_time_minutes=10)
+    rec = lambda h: NS(status="present", hours=h, leave_type=None, is_half_day=False)
+    standard = {"expectedMinutes": 480, "minimumMinutes": 240, "graceMinutes": 10}
+    assert C.day_cell(rec("3"), mon, category=part)["code"] == "P"                      # the category's 2 h minimum
+    assert C.day_cell(rec("3"), mon, category=part, hours=standard)["code"] == "HD"     # the standard day's 4 h minimum
+    assert C.day_cell(rec("7"), mon, category=part, hours=standard)["shortMinutes"] == 60
+    assert C.day_cell(rec("7.9"), mon, category=part, hours=standard)["shortMinutes"] == 0, "within the standard grace"
+    assert C.category_hours(part) == {"expectedMinutes": 240, "minimumMinutes": 120, "graceMinutes": 10}
+
+
 def test_row_day_and_grand_totals_reconcile():
     from app.modules.payroll import attendance_calc as C
     grid = [["P", "A", "L", ""], ["HD", "P", "UL", "WO"], ["H", "P", "P", "P"]]

@@ -459,6 +459,9 @@ def _attach_standard_day(db: Session, policy: PayrollPolicy, organization_id: in
     policy.standard_day_source = info["source"]
     policy.standard_day_pack_default_minutes = info["packDefaultMinutes"]
     policy.standard_day_pack_key = info["packKey"]
+    from app.modules.payroll.standard_hours import standard_grace_minutes, standard_minimum_minutes
+    policy.standard_minimum_effective_minutes = standard_minimum_minutes(policy, info["minutes"])
+    policy.standard_grace_effective_minutes = standard_grace_minutes(policy)
     from app.modules.payroll.pay_period_rules import organization_timezone
     policy.organization_timezone = organization_timezone(db, organization_id).key
     name = (policy.name or "").strip()
@@ -563,6 +566,14 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
     for field, value in updates.items():
         if hasattr(policy, field):
             setattr(policy, field, value)
+    if {"standard_minimum_minutes", "standard_day_minutes"} & set(updates) and policy.standard_minimum_minutes is not None:
+        from app.modules.payroll.standard_hours import resolve_standard_day, country_pack_rate_map
+        from app.modules.payroll import service as payroll_service
+        country = payroll_service._resolve_org_country(db, organization_id)
+        std = resolve_standard_day(policy.standard_day_minutes, country, country_pack_rate_map(db, country))["minutes"]
+        if policy.standard_minimum_minutes > std:
+            db.rollback()
+            raise BadRequestException("Standard working day: minimum hours cannot be more than the daily hours.")
 
     if category_updates:
         for cat_data in category_updates:
@@ -626,6 +637,7 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
     db.commit()
     db.info.pop("_overtime_ctx", None)      # overtime policy facts cached on this session are stale now
     db.info.pop("_short_day_policy", None)  # and the category minimums the short days review reads
+    db.info.pop("_standard_day_by_country", None)
     db.refresh(policy)
     log_activity(db, organization_id, f"Payroll policy '{policy.name}' updated.", ActivityStatus.SUCCESS)
     policy.policy_locks = locks
@@ -673,6 +685,7 @@ _POLICY_CURATED_FIELDS = (
     "name", "description", "status", "effective_date", "calculation_mode",
     "basic_pct", "hra_pct", "bank_export_format", "attendance_required",
     "ctc_includes_employer_contributions", "pf_on_full_basic", "standard_day_minutes", "short_day_choice_required",
+    "standard_minimum_minutes", "standard_grace_minutes",
 )
 
 
@@ -695,7 +708,7 @@ def _policy_overtime_snapshot(policy: PayrollPolicy) -> dict:
     }
 
 
-_THRESHOLD_TEXT = {"standard_day": "Standard working day", "category_hours": "Each category's expected hours"}
+_THRESHOLD_TEXT = {"standard_day": "Standard working day", "category_hours": "Employee categories"}
 
 
 def _rates_text(rates) -> str | None:

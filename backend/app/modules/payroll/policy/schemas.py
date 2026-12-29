@@ -139,6 +139,11 @@ class PayrollPolicyResponse(BaseModel):
     allow_payroll_before_period_end: bool = Field(False, alias="allowPayrollBeforePeriodEnd")
     standard_day_minutes: Optional[int] = Field(None, alias="standardDayMinutes")
     standard_day_effective_minutes: int = Field(480, alias="standardDayEffectiveMinutes")
+    # Working hours on "Standard working day": stored values (null = default) and what attendance uses.
+    standard_minimum_minutes: Optional[int] = Field(None, alias="standardMinimumMinutes")
+    standard_grace_minutes: Optional[int] = Field(None, alias="standardGraceMinutes")
+    standard_minimum_effective_minutes: int = Field(240, alias="standardMinimumEffectiveMinutes")
+    standard_grace_effective_minutes: int = Field(10, alias="standardGraceEffectiveMinutes")
     # The zone that decides "today" for pay-period rules (pay_period_rules.organization_today), so the run wizard agrees with the server.
     organization_timezone: str = Field("UTC", alias="organizationTimezone")
     standard_day_source: str = Field("default", alias="standardDaySource")
@@ -226,6 +231,9 @@ class PayrollPolicyUpdate(BaseModel):
     attendance_weekly_off_days: Optional[List[int]] = Field(None, alias="attendanceWeeklyOffDays")
     # Standard working day in minutes (1..1440); null clears it back to the pack/8 h default.
     standard_day_minutes: Optional[int] = Field(None, alias="standardDayMinutes", ge=1, le=1440)
+    # Standard working day minimum hours / grace in minutes; null = half the day / 10 min.
+    standard_minimum_minutes: Optional[int] = Field(None, alias="standardMinimumMinutes", ge=0, le=1440)
+    standard_grace_minutes: Optional[int] = Field(None, alias="standardGraceMinutes", ge=0, le=240)
     allow_payroll_before_period_end: Optional[bool] = Field(None, alias="allowPayrollBeforePeriodEnd")
     # India CTC convention: true = monthly gross is solved so gross + employer
     # PF + ESI + EDLI = CTC / 12; false (default) = gross = CTC / 12.

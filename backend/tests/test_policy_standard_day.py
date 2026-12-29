@@ -95,3 +95,42 @@ def test_super_admin_pack_never_controls_categories_or_overtime(db, organization
     assert _cat(p, "intern").paid_leave_eligible is True and p.overtime_rule.minimum_overtime_minutes == 15 and p.overtime_rule.enabled is False
     with pytest.raises(BadRequestException):
         update_policy(db, p.id, PayrollPolicyUpdate(basicPct=55), organization.id)
+
+
+
+# ── Working hours come from (Plan C, 2026-12-29) ──
+
+def test_working_hours_follow_the_switch():
+    from types import SimpleNamespace as NS
+    from app.modules.payroll import standard_hours as S
+    part = NS(expected_hours=4, minimum_hours=2, grace_time_minutes=5)
+    standard = NS(overtime_rule=NS(threshold_source="standard_day"), standard_minimum_minutes=None, standard_grace_minutes=None)
+    assert S.working_hours_for(standard, part, 480) == {"source": "standard", "expectedMinutes": 480, "minimumMinutes": 240, "graceMinutes": 10}
+    assert S.working_hours_for(standard, part, 450)["minimumMinutes"] == 225, "default minimum = half the day"
+    own = NS(overtime_rule=NS(threshold_source="standard_day"), standard_minimum_minutes=180, standard_grace_minutes=0)
+    assert S.working_hours_for(own, part, 480) == {"source": "standard", "expectedMinutes": 480, "minimumMinutes": 180, "graceMinutes": 0}
+    cats = NS(overtime_rule=NS(threshold_source="category_hours"), standard_minimum_minutes=180, standard_grace_minutes=0)
+    assert S.working_hours_for(cats, part, 480) == {"source": "categories", "expectedMinutes": 240, "minimumMinutes": 120, "graceMinutes": 5}
+    assert S.working_hours_for(cats, None, 480)["expectedMinutes"] == 0, "no category: nothing expected, as before"
+    assert S.hours_source(NS(overtime_rule=None)) == "standard", "no overtime rule = standard working day"
+
+
+def test_standard_minimum_and_grace_are_saved_defaulted_and_validated(db, organization):
+    from pydantic import ValidationError
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.policy.schemas import PayrollPolicyResponse, PayrollPolicyUpdate
+    from app.modules.payroll.policy.service import get_active_policy, update_policy
+    p = get_active_policy(db, organization.id)
+    out = PayrollPolicyResponse.model_validate(update_policy(db, p.id, PayrollPolicyUpdate(standardDayMinutes=480), organization.id)).model_dump(by_alias=True)
+    assert (out["standardMinimumMinutes"], out["standardMinimumEffectiveMinutes"], out["standardGraceEffectiveMinutes"]) == (None, 240, 10)
+    p = update_policy(db, p.id, PayrollPolicyUpdate(standardMinimumMinutes=180, standardGraceMinutes=5), organization.id)
+    assert (p.standard_minimum_minutes, p.standard_grace_minutes, p.standard_minimum_effective_minutes) == (180, 5, 180)
+    with pytest.raises(BadRequestException):
+        update_policy(db, p.id, PayrollPolicyUpdate(standardMinimumMinutes=500), organization.id)
+    with pytest.raises(BadRequestException):
+        update_policy(db, p.id, PayrollPolicyUpdate(standardDayMinutes=120), organization.id)    # the saved 3 h minimum would exceed a 2 h day
+    assert get_active_policy(db, organization.id).standard_minimum_minutes == 180
+    with pytest.raises(ValidationError):
+        PayrollPolicyUpdate(standardGraceMinutes=300)
+    p = update_policy(db, p.id, PayrollPolicyUpdate(standardMinimumMinutes=None, standardGraceMinutes=None), organization.id)
+    assert (p.standard_minimum_effective_minutes, p.standard_grace_effective_minutes) == (240, 10)

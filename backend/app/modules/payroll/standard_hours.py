@@ -53,3 +53,58 @@ def country_pack_rate_map(db, country: Optional[str], on_date=None) -> dict:
     except Exception:
         return {}
     return {r.component_key: (r.flat_amount if getattr(r, "flat_amount", None) is not None else r.total) for r in rates}
+
+
+# ── Working hours: one switch (Plan C, 2026-12-29) ──────────────────────────────────────────────────────────
+# Policy > Employee Categories "Working hours come from" = the overtime rule's threshold_source:
+#   "standard_day" (default)  -> the standard working day, the policy's standard minimum and grace, for everyone;
+#   "category_hours"          -> each employee's category expected hours, minimum hours and grace.
+# Attendance marks (P / HD / short), the Summary's expected hours, the short days review and overtime thresholds all read it here.
+DEFAULT_GRACE_MINUTES = 10
+SOURCE_STANDARD, SOURCE_CATEGORIES = "standard", "categories"
+
+
+def hours_source(policy) -> str:
+    rule = getattr(policy, "overtime_rule", None)
+    return SOURCE_CATEGORIES if getattr(rule, "threshold_source", None) == "category_hours" else SOURCE_STANDARD
+
+
+def standard_minimum_minutes(policy, standard_day_minutes: int) -> int:
+    """The standard day's minimum hours in minutes: the policy's value, else half the standard day."""
+    value = getattr(policy, "standard_minimum_minutes", None)
+    return int(value) if value is not None else int(standard_day_minutes or DEFAULT_STANDARD_DAY_MINUTES) // 2
+
+
+def standard_grace_minutes(policy) -> int:
+    value = getattr(policy, "standard_grace_minutes", None)
+    return int(value) if value is not None else DEFAULT_GRACE_MINUTES
+
+
+def _category_minutes(category, field: str, per_hour: int = 60) -> int:
+    try:
+        return int(round(float(getattr(category, field, None) or 0) * per_hour))
+    except (TypeError, ValueError):
+        return 0
+
+
+def working_hours_for(policy, category, standard_day_minutes: int) -> dict:
+    """{source, expectedMinutes, minimumMinutes, graceMinutes} for one employee. On Employee categories a missing category gives
+    zeros (nothing is short, as before); on Standard working day every employee gets the same day."""
+    if hours_source(policy) == SOURCE_CATEGORIES:
+        return {"source": SOURCE_CATEGORIES, "expectedMinutes": _category_minutes(category, "expected_hours"),
+                "minimumMinutes": _category_minutes(category, "minimum_hours"),
+                "graceMinutes": _category_minutes(category, "grace_time_minutes", 1)}
+    std = int(standard_day_minutes or DEFAULT_STANDARD_DAY_MINUTES)
+    return {"source": SOURCE_STANDARD, "expectedMinutes": std, "minimumMinutes": standard_minimum_minutes(policy, std),
+            "graceMinutes": standard_grace_minutes(policy)}
+
+
+def standard_day_for(db, policy, country: Optional[str]) -> int:
+    """The standard day in minutes for one country (policy value, else that country's pack day, else 8 h), cached on the session
+    for one request (a policy save clears it)."""
+    cache = db.info.setdefault("_standard_day_by_country", {})
+    key = (getattr(policy, "standard_day_minutes", None), (country or "").upper())
+    if key not in cache:
+        from app.modules.payroll import overtime as O
+        cache[key] = resolve_standard_day(key[0], key[1], O.pack_values(country_pack_rate_map(db, key[1])) if key[1] else {})["minutes"]
+    return cache[key]

@@ -1,64 +1,12 @@
-// Policy > Leave & Overtime: standard working day, paid leave per employee category, overtime rules.
-import { useState } from "react";
+// Policy > Leave & Overtime: paid leave per employee category, overtime rules. The standard working day and where overtime starts are on
+// Employee Categories ("Working hours come from", Plan C 2026-12-29).
 import { Link } from "react-router-dom";
-import { AlertTriangle, CalendarDays, Clock, Info, Timer } from "lucide-react";
+import { AlertTriangle, CalendarDays, Info, Timer } from "lucide-react";
 import { EMPLOYEE_CATEGORY_LABELS } from "../../../service/payrollService";
 import { getCurrencySymbol } from "../../../utils/currency";
-import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, overtimeExample, overtimeMissing, ratePlaces } from "./policyMath";
+import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, fmtDay, overtimeExample, overtimeMissing, ratePlaces } from "./policyMath";
 import { inputClass } from "./policyStyles";
-import { Card, CardTitle, Field, FieldError, HelpTip, NumberField, Toggle } from "./policyUi";
-
-// Standard working day editor. Hours and minutes are typed into local text state so a field can be emptied while typing (the old controlled-from-total
-// inputs snapped back to the pack default the moment a field was cleared, which made the value look read-only). A valid total (1-1440 min) goes to the
-// draft; "Use default" clears the override (null) so the country default applies again.
-const fmtDay = (minutes) => `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-function StandardDayEditor({ stored, effective, packDefaultMinutes, countryCodes, error, onChange }) {
-  const [hours, setHours] = useState(String(Math.floor(effective / 60)));
-  const [minutes, setMinutes] = useState(String(effective % 60));
-  const [seen, setSeen] = useState(stored);
-  if (seen !== stored) { // saved / discarded / "Use default" from outside: show that value
-    setSeen(stored);
-    setHours(String(Math.floor(effective / 60)));
-    setMinutes(String(effective % 60));
-  }
-  const commit = (h, m) => {
-    const total = Number(h || 0) * 60 + Number(m || 0);
-    if (Number.isFinite(total) && total >= 1 && total <= 1440) { setSeen(total); onChange(total); }
-  };
-  const typedTotal = Number(hours || 0) * 60 + Number(minutes || 0);
-  const invalid = !(typedTotal >= 1 && typedTotal <= 1440);
-  const codes = (countryCodes || []).filter(Boolean).join(", ");
-  const defaultText = packDefaultMinutes ? `Default from country: ${fmtDay(packDefaultMinutes)}${codes ? ` (${codes})` : ""}` : "Default: 8h 0m (no country value)";
-  return (
-    <div className="space-y-3" data-testid="standard-day">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        <p className="rounded-[10px] bg-error/10 px-3 py-2 text-[13px] text-foreground">1 working day = <strong>{fmtDay(effective)}</strong></p>
-        <div className="flex items-center gap-2">
-          <input type="number" min="0" max="24" step="1" aria-label="Standard day hours" data-testid="standard-day-hours" className={inputClass + " !w-16"} value={hours}
-            onChange={(e) => { setHours(e.target.value); commit(e.target.value, minutes); }} />
-          <span className="text-[12px] text-foreground-muted">h</span>
-          <input type="number" min="0" max="59" step="1" aria-label="Standard day minutes" data-testid="standard-day-minutes" className={inputClass + " !w-16"} value={minutes}
-            onChange={(e) => { setMinutes(e.target.value); commit(hours, e.target.value); }} />
-          <span className="text-[12px] text-foreground-muted">min</span>
-        </div>
-      </div>
-      {invalid && <p className="text-[11px] font-medium text-error">Enter at least 1 minute (at most 24 hours).</p>}
-      <FieldError message={error} />
-      <p className="text-[11px] text-foreground-muted" data-testid="standard-day-default">
-        {defaultText}. {stored ? "Set by your organisation." : "Using the default."}
-        {stored ? (
-          <button type="button" data-testid="standard-day-use-default" className="ml-2 font-semibold text-primary" onClick={() => onChange(null)}>Use default</button>
-        ) : null}
-      </p>
-    </div>
-  );
-}
-
-// Where overtime starts (attendance phase 2). Saved as overtimeRule.thresholdSource.
-export const THRESHOLD_CHOICES = [
-  { value: "standard_day", title: "Standard working day", text: "Everyone: time beyond the standard working day set on the left." },
-  { value: "category_hours", title: "Each category's expected hours", text: "Full Time after its hours, Part Time after its own (for example 4 h)." },
-];
+import { Card, CardTitle, FieldError, HelpTip, NumberField, Toggle } from "./policyUi";
 
 function ToggleRow({ title, text, ...toggle }) {
   return (
@@ -143,7 +91,7 @@ function RateRow({ currency, countries, value, error, disabled, onChange }) {
   );
 }
 
-function OvertimeRules({ rule, currencies, errors, entitled, onChange }) {
+function OvertimeRules({ rule, currencies, errors, entitled, standardMinutes, onChange, onOpenCategories }) {
   if (!rule) {
     return (
       <Card>
@@ -175,24 +123,19 @@ function OvertimeRules({ rule, currencies, errors, entitled, onChange }) {
           onChange={(v) => onChange({ minimumOvertimeMinutes: v })} help="Extra time shorter than this is not counted at all." />
 
         <div className="space-y-2 border-t border-border pt-4" data-testid="overtime-threshold">
-          <div className="flex items-center gap-1">
-            <h3 className="text-[13px] font-bold text-foreground">Overtime starts after</h3>
-            <HelpTip text="Countries whose law sets its own overtime hours keep those hours whatever you choose here." />
-          </div>
-          <div role="radiogroup" aria-label="Overtime starts after" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {THRESHOLD_CHOICES.map((c) => {
-              const on = (rule.thresholdSource || "standard_day") === c.value;
-              return (
-                <button key={c.value} type="button" role="radio" aria-checked={on} disabled={off} data-testid={`overtime-threshold-${c.value}`}
-                  onClick={() => onChange({ thresholdSource: c.value })}
-                  className={`rounded-[10px] border px-3 py-2 text-left text-[12px] ${on ? "border-primary bg-primary/5 text-foreground" : "border-border text-foreground-muted"} disabled:opacity-60`}>
-                  <span className="block font-semibold text-foreground">{c.title}</span>{c.text}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-foreground-muted">Overtime starts after</span>
+            <strong className="text-[13px] text-foreground" data-testid="overtime-starts-after">
+              {rule.thresholdSource === "category_hours" ? "Each category's daily hours" : `Standard working day (${fmtDay(standardMinutes)})`}
+            </strong>
+            <button type="button" data-testid="overtime-starts-after-change" onClick={onOpenCategories}
+              className="text-[12px] font-semibold text-primary underline underline-offset-2">Change it in Employee Categories</button>
+            <HelpTip text="It follows Employee Categories › Working hours come from. Countries whose law sets its own overtime hours keep those hours." />
           </div>
           <ToggleRow title="Also count weekly overtime"
-            text="Hours above the category's weekly hours (for example 40 h) are overtime too. Hours already counted as daily overtime are never paid twice."
+            text={rule.thresholdSource === "category_hours"
+              ? "Hours above each category's weekly hours (for example 40 h) are overtime too. Hours already counted as daily overtime are never paid twice."
+              : "Hours above the standard working day × each category's working days are overtime too. Hours already counted as daily overtime are never paid twice."}
             checked={rule.weeklyOvertimeEnabled === true} disabled={off} onChange={(v) => onChange({ weeklyOvertimeEnabled: v })} />
         </div>
 
@@ -267,27 +210,15 @@ function OvertimeRules({ rule, currencies, errors, entitled, onChange }) {
   );
 }
 
-export default function LeaveOvertimeTab({ view, policy, errors, entitled, onField, onOvertime, onCategory }) {
+export default function LeaveOvertimeTab({ view, policy, errors, entitled, onOvertime, onCategory, onOpenCategories }) {
   // With the organization's own value cleared but not saved yet, the server's effective value is still the old one.
   const fallback = policy.standardDayMinutes ? policy.standardDayPackDefaultMinutes : policy.standardDayEffectiveMinutes;
-  const effective = view.standardDayMinutes || fallback || 480;
+  const standard = view.standardDayMinutes || fallback || 480;
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-      <div className="space-y-4">
-        <Card>
-          <CardTitle icon={Clock} help="Attendance, overtime and leave conversions all use this one value.">Standard working day</CardTitle>
-          <StandardDayEditor
-            stored={view.standardDayMinutes ?? null}
-            effective={effective}
-            packDefaultMinutes={policy.standardDayPackDefaultMinutes}
-            countryCodes={entitled}
-            error={errors.standardDay}
-            onChange={(minutes) => onField("standardDayMinutes", minutes)}
-          />
-        </Card>
-        <LeaveRules categories={view.employeeCategories} onChange={onCategory} />
-      </div>
-      <OvertimeRules rule={view.overtimeRule} currencies={policy.overtimeRateCurrencies} errors={errors} entitled={entitled} onChange={onOvertime} />
+      <LeaveRules categories={view.employeeCategories} onChange={onCategory} />
+      <OvertimeRules rule={view.overtimeRule} currencies={policy.overtimeRateCurrencies} errors={errors} entitled={entitled}
+        standardMinutes={standard} onChange={onOvertime} onOpenCategories={onOpenCategories} />
     </div>
   );
 }

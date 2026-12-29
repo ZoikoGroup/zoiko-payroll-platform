@@ -494,6 +494,8 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
         overtimeNote: e.overtimeNote || null,
         // Short days review: days below the category minimum hours with no choice yet (paid as full days).
         shortDaysNote: e.shortDaysNote || null,
+        // Plan C: hours worked under the expected day (standard day or category hours). Shown only, never deducted.
+        hoursShortNote: e.hoursShortfall?.note || null,
         monthlyTax: e.monthlyTax,
         federalIncomeTax: e.federalIncomeTax,
         stateIncomeTax: e.stateIncomeTax,

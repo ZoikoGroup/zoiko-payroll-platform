@@ -27,16 +27,70 @@ def _category_key(employment_type: Optional[str]) -> str:
     return (employment_type or "full_time").strip().lower().replace("-", "_").replace(" ", "_")
 
 
-def minimum_minutes(policy, employment_type: Optional[str]) -> Optional[int]:
-    """The employee's category minimum hours in minutes, or None when the category sets none (0 or missing)."""
+def minimum_minutes(policy, employment_type: Optional[str], standard_day_minutes: Optional[int] = None) -> Optional[int]:
+    """The employee's minimum hours in minutes, or None when there is none (0 or missing). Follows the Working hours switch
+    (standard_hours.working_hours_for): the standard day's minimum on "Standard working day", the category's on "Employee categories"."""
+    from app.modules.payroll.standard_hours import working_hours_for
     key = _category_key(employment_type)
     cat = next((c for c in (getattr(policy, "employee_categories", None) or []) if c.category == key), None)
-    hours = getattr(cat, "minimum_hours", None) if cat is not None else None
-    try:
-        minutes = int(round(float(hours) * 60)) if hours is not None else 0
-    except (TypeError, ValueError):
-        minutes = 0
+    minutes = working_hours_for(policy, cat, standard_day_minutes)["minimumMinutes"]
     return minutes if minutes > 0 else None
+
+
+def _standard_day(db: Session, organization_id: int, policy, employee) -> Optional[int]:
+    """The standard day of the employee's country, only when the Working hours switch is on "Standard working day"."""
+    from app.modules.payroll.standard_hours import SOURCE_STANDARD, hours_source, standard_day_for
+    if hours_source(policy) != SOURCE_STANDARD:
+        return None
+    country = (getattr(employee, "country_code", None) or "").strip().upper()
+    if not country:
+        from app.modules.payroll.service import _resolve_org_country
+        country = (_resolve_org_country(db, organization_id) or "").strip().upper()
+    return standard_day_for(db, policy, country)
+
+
+def employee_minimum(db: Session, organization_id: int, policy, employee) -> Optional[int]:
+    """minimum_minutes for one employee, with the standard day of the employee's country when the switch needs it."""
+    return minimum_minutes(policy, getattr(employee, "employment_type", None), _standard_day(db, organization_id, policy, employee))
+
+
+def employee_hours(db: Session, organization_id: int, policy, employee) -> dict:
+    """{source, expectedMinutes, minimumMinutes, graceMinutes} for one employee (standard_hours.working_hours_for)."""
+    from app.modules.payroll.standard_hours import working_hours_for
+    key = _category_key(getattr(employee, "employment_type", None))
+    cat = next((c for c in (getattr(policy, "employee_categories", None) or []) if c.category == key), None)
+    return working_hours_for(policy, cat, _standard_day(db, organization_id, policy, employee))
+
+
+def _hm(minutes: int) -> str:
+    h, m = divmod(int(minutes), 60)
+    return f"{h} h {m} min" if h and m else f"{h} h" if h else f"{m} min"
+
+
+def hours_shortfall(db: Session, organization_id: int, employee, records: Iterable, start: date, end: date) -> Optional[dict]:
+    """Present days worked under the expected hours (less grace) but not below the minimum, in [start, end]: {days, minutes,
+    expectedMinutes, source, note}, or None when there are none. Shown on the run preview only: a shortfall is NEVER deducted
+    (24 Dec decision). Days below the minimum are short days and stay in the Short days review."""
+    from app.modules.payroll import attendance_calc as calc
+    policy = _policy(db, organization_id)
+    if policy is None:
+        return None
+    hours = employee_hours(db, organization_id, policy, employee)
+    if not hours["expectedMinutes"]:
+        return None
+    days = minutes = 0
+    for r in records or []:
+        if not (start <= r.date <= end):
+            continue
+        cell = calc.day_cell(r, r.date, hours=hours)
+        if cell["code"] == "P" and cell["shortMinutes"] > 0:
+            days, minutes = days + 1, minutes + cell["shortMinutes"]
+    if not days:
+        return None
+    against = "the standard working day" if hours["source"] == "standard" else "the category's expected hours"
+    return {"days": days, "minutes": minutes, "expectedMinutes": hours["expectedMinutes"], "source": hours["source"],
+            "note": f"Hours short of expected: {_hm(minutes)} over {days} day{'s' if days != 1 else ''} "
+                    f"(against {against}, {_hm(hours['expectedMinutes'])}) - not deducted."}
 
 
 def short_records(records: Iterable, minimum: Optional[int]) -> list:
@@ -95,7 +149,7 @@ def unpaid_halves(db: Session, organization_id: int, employee, records: Iterable
     """Extra unpaid half days from the choices on this employee's short days in [start, end]: half = 1, unpaid = 2, full or no
     choice = 0. `decisions` may be pre-fetched for many employees ({(employee_id, date): row})."""
     policy = _policy(db, organization_id)
-    short = short_records(records, minimum_minutes(policy, getattr(employee, "employment_type", None)))
+    short = short_records(records, employee_minimum(db, organization_id, policy, employee))
     if not short:
         return 0
     if decisions is None:
@@ -111,7 +165,7 @@ def pending_count(db: Session, organization_id: int, employee, records: Iterable
                   decisions: Optional[dict] = None) -> tuple:
     """(short days, short days without a choice) for one employee in [start, end]."""
     policy = _policy(db, organization_id)
-    short = short_records(records, minimum_minutes(policy, getattr(employee, "employment_type", None)))
+    short = short_records(records, employee_minimum(db, organization_id, policy, employee))
     if not short:
         return 0, 0
     if decisions is None:
@@ -124,7 +178,7 @@ def run_note(total: int, pending: int) -> Optional[str]:
     if not total:
         return None
     if pending:
-        return (f"{pending} short day{'s' if pending != 1 else ''} below the category minimum hours have no choice yet "
+        return (f"{pending} short day{'s' if pending != 1 else ''} below the minimum hours have no choice yet "
                 "and are paid as full days. Review them in Attendance > Review short days.")
     return None
 
@@ -169,7 +223,7 @@ def list_short_days(db: Session, organization_id: int, start: date, end: date, e
     short_ids = []
     items = []
     for emp in employees:
-        minimum = minimum_minutes(policy, emp.employment_type)
+        minimum = employee_minimum(db, organization_id, policy, emp)
         for r in sorted(short_records(records.get(emp.id, []), minimum), key=lambda x: x.date):
             from app.modules.payroll.overtime import worked_minutes
             row = decisions.get((emp.id, r.date))

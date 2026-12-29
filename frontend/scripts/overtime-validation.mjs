@@ -22,7 +22,14 @@ assert.ok(pol.includes("policy.overtimeRateCurrencies") && pol.includes("getCurr
 assert.ok(pol.includes('data-testid="overtime-law-countries"'), "countries paid at their legal multiplier are named");
 assert.ok(pol.includes("overtimeIncomeTax: overtimeIncomeTax !== false"), "the switch is saved");
 assert.ok(pol.includes('data-testid="overtime-income-tax"') && pol.includes("rule.overtimeIncomeTax !== false") && pol.includes("onChange({ overtimeIncomeTax: v })"), "income tax on overtime switch, on by default");
-assert.ok(pol.includes('data-testid="overtime-threshold"') && pol.includes("THRESHOLD_CHOICES") && pol.includes('"category_hours"') && pol.includes("onChange({ thresholdSource: c.value })"), "overtime starts after: standard day or each category's hours");
+{
+  // Plan C (2026-12-29): one switch on Employee Categories ("Working hours come from"); Leave & Overtime only says where overtime starts.
+  const hours = read("../src/modules/payroll/PayrollPolicy/WorkingHoursCard.jsx") + read("../src/modules/payroll/PayrollPolicy/policyMath.js");
+  assert.ok(hours.includes("HOURS_SOURCES") && hours.includes('"category_hours"') && hours.includes("onOvertime({ thresholdSource: s.value })"), "working hours: standard day or employee categories");
+  assert.ok(hours.includes('data-testid="hours-source-notice"') && hours.includes("shorterCategories("), "notice when a category runs shorter than the standard day");
+  assert.ok(pol.includes('data-testid="overtime-threshold"') && pol.includes('data-testid="overtime-starts-after"') && pol.includes("Change it in Employee Categories")
+    && !pol.includes("THRESHOLD_CHOICES") && !pol.includes("<StandardDayEditor"), "Leave & Overtime: one line, no picker, no standard day card");
+}
 assert.ok(pol.includes("Also count weekly overtime") && pol.includes("onChange({ weeklyOvertimeEnabled: v })") && pol.includes("never paid twice"), "weekly overtime switch, off by default");
 assert.ok(pol.includes('thresholdSource: thresholdSource === "category_hours" ? "category_hours" : "standard_day"') && pol.includes("weeklyOvertimeEnabled: weeklyOvertimeEnabled === true"), "both settings are saved");
 {
@@ -33,6 +40,7 @@ assert.ok(pol.includes('thresholdSource: thresholdSource === "category_hours" ? 
   assert.ok(sd.includes("i.locked") && sd.includes("Reason (optional"), "locked days cannot change; the reason is optional");
   assert.ok(sum.includes('data-testid="summary-review-short-days"') && att.includes("<ShortDaysReview"), "opened from Summary");
   assert.ok(runs.includes('data-testid="short-days-note"') && runs.includes("shortDaysNote: e.shortDaysNote"), "the run review warns about short days without a choice");
+  assert.ok(runs.includes('data-testid="hours-short-note"') && runs.includes("hoursShortNote: e.hoursShortfall?.note"), "the run review shows hours short of expected (never deducted)");
   assert.ok(pol.includes('data-testid="short-day-choice-required"') && pol.includes("shortDayChoiceRequired: policy.shortDayChoiceRequired !== true"), "policy switch: a choice required before approval");
   assert.ok(svc.includes("/api/payroll/attendance/short-days") && svc.includes("/api/payroll/attendance/short-days/decisions"));
 }
@@ -83,13 +91,14 @@ assert.deepEqual(JSON.parse(totals), DEFAULT_LEAVE_DAYS);
 assert.equal(workingDaysMismatch({ workingDays: 5 }, null), null, "5 days and each country's 2-day weekend agree");
 assert.equal(workingDaysMismatch({ workingDays: 5 }, [5, 6]), null);
 assert.ok(workingDaysMismatch({ workingDays: 6 }, null).includes("leaves 5"), "6 days against a 2-day weekend is pointed out");
-assert.ok(workingDaysMismatch({ workingDays: 5 }, [6]).includes("leave 6") && workingDaysMismatch({ workingDays: 5 }, [6]).includes("General › Attendance"));
+assert.ok(workingDaysMismatch({ workingDays: 5 }, [6]).includes("leave 6") && workingDaysMismatch({ workingDays: 5 }, [6]).includes("Integrations › Attendance"));
 assert.equal(workingDaysMismatch({ workingDays: 0 }, [5, 6]), null, "no fixed schedule: nothing to compare");
 {
   const cats = read("../src/modules/payroll/PayrollPolicy/EmployeeCategoriesTab.jsx");
   const upl = read("../src/modules/payroll/Attendance/UploadSheet.jsx");
   assert.ok(cats.includes("category-days-mismatch-") && pol.includes("weeklyOffDays={Array.isArray(view.attendanceWeeklyOffDays)"), "the warning sits on each category card");
-  assert.ok(cats.includes("Review short days") && cats.includes("weekly overtime is switched on") && !cats.includes("payroll does not use it"), "help text says what each number now does");
+  assert.ok(cats.includes("Review short days") && cats.includes("weekly overtime is on") && !cats.includes("payroll does not use it"), "help text says what each number now does");
+  assert.ok(cats.includes("<WorkingHoursCard") && cats.includes("category-daily-locked-") && cats.includes('data-testid="weekly-off-location"'), "switch on top, daily hours greyed on the standard day");
   assert.ok(upl.includes('data-testid="template-hint-clock"') && upl.includes('data-testid="template-hint-summary"') && upl.includes("Instructions sheet"));
 }
 

@@ -28738,6 +28738,13 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 from app.modules.payroll import short_days as _short_days
                 _short_note = _short_days.run_note(*_short_days.pending_count(
                     db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end))
+            # Plan C (2026-12-29): hours worked under the expected day (standard day or category hours, per the Working hours switch).
+            # Information only: a shortfall is never deducted.
+            _hours_short = None
+            if is_active and period_start and period_end:
+                from app.modules.payroll import short_days as _short_days
+                _hours_short = _short_days.hours_shortfall(
+                    db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end)
 
             work_state = getattr(emp, "work_state", None)
             # Phase 7 fix (Germany) + Canada filing-status caching (main) both
@@ -29231,6 +29238,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                              for w in (getattr(calc, attr, None) or [])],
                 "overtimeNote": _ot_note,
                 "shortDaysNote": _short_note,
+                "hoursShortfall": _hours_short,
                 # Components skipped and set to 0 (EMPLOYER_ONLY / OPTIONAL / CHECK), each with its reason.
                 "skippedComponents": list(getattr(calc, "skipped_components", None) or []),
                 # Japan TEST mode: set only when this result came from the synthetic JP-TEST-SYNTHETIC pack (test organizations).
@@ -43169,7 +43177,7 @@ def advance_payroll_run_status(
                 listed = "; ".join(f"{name}: {n}" for name, n in waiting[:10])
                 raise HTTPException(
                     http_status.HTTP_409_CONFLICT,
-                    detail=f"{sum(n for _, n in waiting)} short day(s) below the category minimum hours need a choice before approval - {listed}. "
+                    detail=f"{sum(n for _, n in waiting)} short day(s) below the minimum hours need a choice before approval - {listed}. "
                            "Choose full day, half day or unpaid leave in Attendance > Review short days, then Recalculate the run.",
                 )
     # Approval history (Payslips › Review & Approval): written in the same

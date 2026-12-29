@@ -100,9 +100,14 @@ class _Rules:
         country = self.country(employee)
         return resolve_standard_day(self.policy.standard_day_minutes, country, O.pack_values(self._pack(country) if country else {}))["minutes"]
 
+    def hours(self, employee) -> dict:
+        """{source, expectedMinutes, minimumMinutes, graceMinutes}: the Working hours switch (standard day or the category's hours)."""
+        from app.modules.payroll.standard_hours import working_hours_for
+        return working_hours_for(self.policy, self.category(employee), self.standard_day_minutes(employee))
+
     def describe(self, employee) -> dict:
         """The rule applied to this employee, for the screen."""
-        cat, ot = self.category(employee), self.overtime(employee)
+        ot = self.overtime(employee)
         overtime = {"state": ot["state"], "reason": ot["reason"]}
         if ot["state"] == "ON":
             rule, context = ot["rule"], ot["context"]
@@ -113,9 +118,10 @@ class _Rules:
                 "rateSource": "country law" if rule["mode"] == "statutory" else "organisation", "currency": rule.get("currency"),
                 **({"multiplier": str(rule["tier1Multiplier"])} if rule["mode"] == "statutory"
                    else {"hourlyRate": str(rule["hourlyRate"])})})
+        hours = self.hours(employee)
         return {"country": self.country(employee) or None, "category": calc.category_key(employee.employment_type),
-                "standardDayMinutes": self.standard_day_minutes(employee), "expectedMinutes": calc._setting(cat, "expected_hours") * 60,
-                "minimumMinutes": calc._setting(cat, "minimum_hours") * 60, "graceMinutes": calc._setting(cat, "grace_time_minutes"),
+                "standardDayMinutes": self.standard_day_minutes(employee), "hoursSource": hours["source"],
+                "expectedMinutes": hours["expectedMinutes"], "minimumMinutes": hours["minimumMinutes"], "graceMinutes": hours["graceMinutes"],
                 "overtime": overtime}
 
     def overtime_by_day(self, employee, records: Iterable, start: date, end: date, show_on: set) -> Dict[date, dict]:
@@ -259,11 +265,12 @@ def preview_attendance(db: Session, data, organization_id: int) -> dict:
                     error(plan["row"], "date", service._locked_run_message([{**run, "employeeIds": [emp.id]}]), blocking=True)
             overtime = rules.overtime_by_day(emp, after.values(), week_start, week_end, set(plans))
             emp_totals, country, category = calc.empty_totals(), rules.country(emp), rules.category(emp)
+            hours = rules.hours(emp)
             needs_approval = bool((rules.overtime(emp)["context"] or {}).get("approvalRequired"))
             for day, plan in sorted(plans.items()):
                 record, extra = after[day], overtime.get(day) or {}
                 cell = calc.day_cell(record, day, category=category, weekly_off=rules.off_days(emp),
-                                     holiday=calc.is_holiday(day, country, rules.holidays), today=today)
+                                     holiday=calc.is_holiday(day, country, rules.holidays), today=today, hours=hours)
                 cell["overtimeMinutes"] = extra.get("minutes", 0)
                 calc.add_cell(emp_totals, cell)
                 calc.add_cell(totals, cell)
@@ -347,6 +354,7 @@ def _build_grid(db: Session, organization_id: int, start: date, end: date, *, st
     rows = []
     for emp in employees:
         country, category = rules.country(emp), rules.category(emp)
+        hours = rules.hours(emp)
         records = fetched.get(emp.id, [])
         by_day = {r.date: r for r in records}
         overtime = rules.overtime_by_day(emp, records, start, end, past)
@@ -355,7 +363,7 @@ def _build_grid(db: Session, organization_id: int, start: date, end: date, *, st
         for day in days:
             record, employed, extra = by_day.get(day), rules.employed(emp, day), overtime.get(day)
             cell = calc.day_cell(record, day, category=category, weekly_off=rules.off_days(emp), holiday=calc.is_holiday(day, country, rules.holidays),
-                                 today=rules.today, employed=employed)
+                                 today=rules.today, employed=employed, hours=hours)
             cell["overtimeMinutes"] = extra["minutes"] if extra else 0
             cell["notRecorded"] = not cell["code"] and employed and day in past
             if extra:
@@ -375,7 +383,7 @@ def _build_grid(db: Session, organization_id: int, start: date, end: date, *, st
             _add(day_totals[day], cell)
             _add(grand, cell)
         working = rules.working_days(emp, start, end)
-        expected = working * calc._setting(category, "expected_hours") * 60
+        expected = working * hours["expectedMinutes"]
         grand["workingDays"] += working
         grand["expectedMinutes"] += expected
         rows.append({"employee": emp, "totals": totals, "cells": cells, "working": working, "expected": expected})

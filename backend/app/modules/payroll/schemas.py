@@ -1299,6 +1299,8 @@ class PayrollRunPreviewEmployee(BaseModel):
     alreadyGeneratedRunId: Optional[int] = None
     # 2026-12-29: a mid-period joiner - {joiningDate, daysBefore, employedDays, calendarDays, unpaidDays, realUnpaidDays, amount}.
     joining: Optional[dict] = None
+    # Plan C: hours worked under the expected day, shown only (never deducted): {days, minutes, expectedMinutes, source, note}.
+    hoursShortfall: Optional[dict] = None
     blockedReasonCode: Optional[str] = None
     blockedReasonMessage: Optional[str] = None
     calculationTrace: Optional[dict] = None
