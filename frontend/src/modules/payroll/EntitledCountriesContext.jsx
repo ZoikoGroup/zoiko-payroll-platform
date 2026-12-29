@@ -63,6 +63,11 @@ export function EntitledCountriesProvider({ children }) {
       // none can be added until this is 0.
       overLimitBy: data?.overLimitBy ?? 0,
       enforcementMode: data?.enforcementMode || "off",
+      // The org's countries that are paused on the platform, or scheduled to pause (notice period):
+      // [{code, name, status: "PAUSED" | "SCHEDULED", effectiveFrom, plannedReopen}].
+      pauseNotices: data?.pauseNotices || [],
+      // Until this date a paused country's 2026 year-end forms can still be generated.
+      yearEndGraceUntil: data?.yearEndGraceUntil || null,
       // true once a payload has arrived — consumers fall back to their
       // pre-entitlement behaviour (every country) until then or on error.
       loaded: Boolean(data),

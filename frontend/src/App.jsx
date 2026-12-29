@@ -116,6 +116,7 @@ const RtiFormsPage = lazyPage(() => import("./pages/RtiFormsPage"));
 const TestCertificationPage = lazyPage(() => import("./pages/TestCertificationPage"));
 const HotfixActivationsPage = lazyPage(() => import("./pages/HotfixActivationsPage"));
 const PackHealthPage = lazyPage(() => import("./pages/PackHealthPage"));
+const JurisdictionStatusPage = lazyPage(() => import("./pages/JurisdictionStatusPage"));
 const CaribbeanCompliancePage = lazyPage(() => import("./pages/CaribbeanCompliancePage"));
 const StatutoryRatesPage = lazyPage(() => import("./pages/StatutoryRatesPage"));
 const ReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplatesPage"));
@@ -279,6 +280,14 @@ export default function App() {
           element={
             <SuperAdminShell>
               <PackHealthPage />
+            </SuperAdminShell>
+          }
+        />
+        <Route
+          path="/super-admin/compliance/jurisdiction-status"
+          element={
+            <SuperAdminShell>
+              <JurisdictionStatusPage />
             </SuperAdminShell>
           }
         />

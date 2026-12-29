@@ -37,6 +37,13 @@ export const getPackCompleteness = (country) => apiFetch(`/api/super-admin/compl
 export const getPackWindows = () => apiFetch("/api/super-admin/compliance/pack-windows");
 export const getCompliancePackHealth = () => apiFetch("/api/super-admin/compliance/pack-health");
 
+// Jurisdiction status (2026-12-29): which countries are live, scheduled to pause or paused, who each affects.
+export const getJurisdictionStatus = () => apiFetch("/api/super-admin/compliance/jurisdiction-status");
+export const pauseJurisdiction = (code, body) =>
+  apiFetch(`/api/super-admin/compliance/jurisdiction-status/${encodeURIComponent(code)}/pause`, { method: "POST", body });
+export const reopenJurisdiction = (code, body) =>
+  apiFetch(`/api/super-admin/compliance/jurisdiction-status/${encodeURIComponent(code)}/reopen`, { method: "POST", body });
+
 export const getCompliancePolicyOverview = (id) =>
   apiFetch(`/api/super-admin/compliance/policies/${id}/overview`);
 

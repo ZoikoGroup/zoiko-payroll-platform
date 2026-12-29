@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { Globe2, ChevronRight, Eye, FileText, ShieldCheck, Zap, Palmtree, Activity } from "lucide-react";
+import { Globe2, ChevronRight, Eye, FileText, ShieldCheck, Zap, Palmtree, Activity, PauseCircle } from "lucide-react";
 import { getComplianceJurisdictions, getCompliancePolicies, getPackWindows } from "../service/superAdminService";
 import { COUNTRY_CODE_TO_ROUTE } from "./JurisdictionCompliance";
 import CountryFlag from "../components/jurisdiction/CountryFlag";
@@ -96,6 +96,12 @@ export default function CompliancePage() {
             {packAlerts > 0 && (
               <span className="rounded-full bg-warning/15 px-1.5 text-[11px] font-bold text-warning">{packAlerts}</span>
             )}
+          </Link>
+          <Link
+            to="/super-admin/compliance/jurisdiction-status"
+            className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-semibold text-foreground-secondary hover:border-primary/40 hover:text-primary transition-colors"
+          >
+            <PauseCircle size={14} aria-hidden="true" /> Jurisdiction Status
           </Link>
         </div>
       </div>
