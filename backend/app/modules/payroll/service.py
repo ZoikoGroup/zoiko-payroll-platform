@@ -28616,7 +28616,27 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
 
     # Policy switch read once for the batch (India CTC convention).
     _ctc_includes_employer = _ctc_includes_employer_contributions(db, organization_id) if country != "MX" else False
+    # 2026-12-29: an employee whose payroll for this period is already generated (a payslip in any run overlapping it) is not
+    # calculated again - the row says where, and the wizard leaves it unticked; the others can be run on any day.
+    _already_paid = employees_already_paid_for_period(db, organization_id, period_start, period_end,
+                                                      [e.id for e in employees]) if period_start and period_end else {}
     for emp in employees:
+        if emp.id in _already_paid:
+            _paid = _already_paid[emp.id]
+            results.append({
+                "employeeId": emp.id,
+                "country": _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country,
+                "employeeName": getattr(emp, "name", None) or _paid["name"],
+                "department": getattr(emp, "department", None),
+                "blocked": True,
+                "alreadyGenerated": True,
+                "blockedReasonCode": "PAYROLL_ALREADY_GENERATED",
+                "blockedReasonMessage": (f"Payroll for this period is already generated in run '{_paid['runLabel']}' "
+                                         f"(ID {_paid['runId']}, {_paid['runStatus']})."),
+                "alreadyGeneratedRunId": _paid["runId"],
+                "calculationTrace": None,
+            })
+            continue
         # QA BUG-10: one employee that fails for ANY reason must not abort the whole preview (it used to surface
         # as HTTP 500 "Something went wrong" for every employee). Intentional refusals (an org-level statutory
         # block, a 4xx) still propagate with their own status and message.
@@ -42199,6 +42219,37 @@ def enforce_existing_run_period(db: Session, run: PayrollRun, organization_id: i
     enforce_pay_date_in_period(run.period_start, run.period_end, run.pay_date)      # off-cycle runs returned above
 
 
+def employees_already_paid_for_period(db: Session, organization_id: int, period_start: date, period_end: date,
+                                      employee_ids=None) -> dict:
+    """{employee_id: {employeeId, name, runId, runLabel, runStatus}} for the employees that already have a payslip (any status but
+    Failed) in a run overlapping [period_start, period_end]. `employee_ids` None = every employee. One query; used by run
+    creation (never pay twice) and by the wizard's "Already generated" tag."""
+    if not period_start or not period_end:
+        return {}
+    query = (db.query(PayslipItem.employee_id, PayslipItem.employee_name, PayrollRun.id, PayrollRun.period_label, PayrollRun.status)
+             .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+             .filter(PayrollRun.period_start <= period_end, PayrollRun.period_end >= period_start,
+                     PayslipItem.status != PayslipStatus.FAILED))
+    query = _apply_org_filter(query, PayrollRun, organization_id)
+    if employee_ids is not None:
+        ids = [int(i) for i in employee_ids]
+        if not ids:
+            return {}
+        query = query.filter(PayslipItem.employee_id.in_(ids))
+    found: dict = {}
+    for emp_id, name, run_id, label, status in query.order_by(PayrollRun.id).all():
+        found.setdefault(emp_id, {"employeeId": emp_id, "name": name or f"Employee {emp_id}", "runId": run_id,
+                                  "runLabel": label, "runStatus": getattr(status, "value", status)})
+    return found
+
+
+def _numbered_period_label(db: Session, organization_id: int, label: str, period_start: date, period_end: date) -> str:
+    """The label of a new run: unchanged for the period's first run, "<label> (2)", "(3)" ... for the next ones (2026-12-29)."""
+    query = db.query(PayrollRun.id).filter(PayrollRun.period_start == period_start, PayrollRun.period_end == period_end)
+    count = _apply_org_filter(query, PayrollRun, organization_id).count()
+    return f"{label} ({count + 1})" if count and label else label
+
+
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
     enforce_run_period_not_future(db, organization_id, data.period_start, data.period_end)
     # Resolve and store the calculation mode on the run for auditing
@@ -42230,44 +42281,34 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     enforce_pay_date_in_period(data.period_start, data.period_end, data.pay_date,
                                off_cycle=is_off_cycle_run(_types.SimpleNamespace(mx_run_type=None, nz_payment_kind=data.nz_payment_kind)))
 
-    # ── Existing-run guard: only one PayrollRun per org+period. If one
-    # already exists, extend it with whichever requested employees aren't
-    # already in it (covers running payroll for one employee today and a
-    # different employee in the same period later), rather than blocking
-    # outright — that only happens when every requested employee is already
-    # covered, which is a genuine duplicate request. ──
-    duplicate_query = db.query(PayrollRun).filter(
-        PayrollRun.period_start <= data.period_end,
-        PayrollRun.period_end >= data.period_start,
+    # ── Per-employee period guard (2026-12-29): an organization can run payroll for any employee, for any period, on any day
+    # (one employee today, the others another day). What it can never do is pay an employee twice for the same period: an
+    # employee who already has a payslip (other than a Failed one) in ANY run overlapping this period is refused by name. The
+    # others go into the open (Draft / Review) run of exactly this period and schedule if there is one - as before - and
+    # otherwise into a new run for the period, e.g. "Nov 1-30, 2026 (2)" after the first run was approved. It used to
+    # allow one run per period only, so after approval nobody else could be paid for that month. ──
+    already_paid = employees_already_paid_for_period(db, organization_id, data.period_start, data.period_end, target_employee_ids)
+    if already_paid:
+        if data.employeeIds:
+            shown = list(already_paid.values())[:5]
+            more = len(already_paid) - len(shown)
+            raise BadRequestException(
+                "Payroll for this period is already generated for "
+                + "; ".join(f"{x['name']} (run '{x['runLabel']}', ID {x['runId']})" for x in shown)
+                + (f" and {more} more" if more > 0 else "")
+                + ". Untick them and run payroll for the remaining employees.")
+        target_employee_ids = target_employee_ids - set(already_paid)        # "all employees": only the ones not yet paid
+        if not target_employee_ids:
+            raise BadRequestException("Payroll for this period is already generated for every active employee.")
+    open_query = db.query(PayrollRun).filter(
+        PayrollRun.period_start == data.period_start, PayrollRun.period_end == data.period_end,
+        PayrollRun.status.in_([PayrollStatus.DRAFT, PayrollStatus.REVIEW]),
     )
-    duplicate_query = _apply_org_filter(duplicate_query, PayrollRun, organization_id)
-    existing_run = duplicate_query.first()
+    existing_run = next((r for r in _apply_org_filter(open_query, PayrollRun, organization_id).order_by(PayrollRun.id).all()
+                         if (r.pay_schedule or "Monthly") == pay_schedule), None) if data.auto_generate_payslips else None
 
     if existing_run is not None:
-        # A FAILED row is not "covered": running payroll again for the period retries that employee (the generator
-        # replaces the old FAILED row), the same rule generate_payslips_for_run already applies. It used to count as
-        # covered, so a fixed employee stayed Failed for good while the preview said Ready.
-        covered_ids = {
-            row.employee_id for row in db.query(PayslipItem.employee_id).filter(
-                PayslipItem.payroll_run_id == existing_run.id, PayslipItem.status != PayslipStatus.FAILED,
-            ).all()
-        }
-        new_employee_ids = target_employee_ids - covered_ids
-        # Once a run has moved past Review (Approved/Authorized/Paid/Closed),
-        # treat it as locked — don't silently add payslips into an
-        # already-approved run. Direct the user to the existing run instead.
-        is_editable = existing_run.status in (PayrollStatus.DRAFT, PayrollStatus.REVIEW)
-        if not new_employee_ids or not data.auto_generate_payslips or not is_editable:
-            raise HTTPException(
-                status_code=http_status.HTTP_400_BAD_REQUEST,
-                detail=f"Payroll Run for this payroll period already exists. See run '{existing_run.period_label}' (ID {existing_run.id}).",
-            )
-        existing_schedule = existing_run.pay_schedule or "Monthly"
-        if existing_schedule != pay_schedule:
-            raise BadRequestException(
-                f"Run '{existing_run.period_label}' for this period is {_RUN_SCHEDULE_LABELS[existing_schedule]}; "
-                f"employees can't be added to it on a {_RUN_SCHEDULE_LABELS[pay_schedule]} schedule."
-            )
+        new_employee_ids = set(target_employee_ids)
 
         # Per-employee attendance gate (replaces the old "any record at all
         # across every selected employee" count, which let one employee's
@@ -42307,7 +42348,7 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
         _refuse_if_selected_employees_blocked(db, organization_id, _keep, data)
         override = enforce_attendance_readiness(
             db, organization_id, data.period_start, data.period_end,
-            list(data.employeeIds) if data.employeeIds else None,
+            sorted(target_employee_ids) if (data.employeeIds or already_paid) else None,
             override_reason=data.attendance_override_reason,
         )
 
@@ -42345,6 +42386,7 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     payload = data.model_dump(exclude={"auto_generate_payslips", "schedule", "employeeIds", "totals", "calculation_mode",
                                        "attendance_override_reason"})
     run = PayrollRun(created_by=created_by, calculation_mode=calculation_mode, pay_schedule=pay_schedule, **payload)
+    run.period_label = _numbered_period_label(db, organization_id, run.period_label, data.period_start, data.period_end)
     if organization_id is not None:
         run.organization_id = organization_id
         from app.core.code_generation import generate_business_code
@@ -42357,7 +42399,9 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
 
     if data.auto_generate_payslips:
         try:
-            run = generate_payslips_for_run(db, run, organization_id, employee_ids=data.employeeIds)
+            # Not-yet-paid employees only: with "all employees" the ones already paid for the period are left out above.
+            run = generate_payslips_for_run(db, run, organization_id,
+                                            employee_ids=sorted(target_employee_ids) if (data.employeeIds or already_paid) else None)
         except Exception:
             # The run row is already saved; a generation failure used to leave it behind as an empty Draft
             # (listed with 0 employees / $0, and approvable). Remove it when it holds no payslips, then re-raise.

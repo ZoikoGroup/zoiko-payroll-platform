@@ -247,6 +247,9 @@ export default function PayrollRunsPage() {
       );
       if (stale()) return;
       setPreviewData(data);
+      // 2026-12-29: employees whose payroll for this period is already generated are unticked; the rest can be run.
+      const alreadyGenerated = new Set((data?.employees || []).filter((e) => e.alreadyGenerated).map((e) => e.employeeId));
+      if (alreadyGenerated.size) setSelectedEmployees((prev) => prev.filter((id) => !alreadyGenerated.has(id)));
       if (data?.calculationMode) setCalculationModeOverride(data.calculationMode);
       if (data?.failedBatches?.length) {
         const missed = data.failedBatches.reduce((n, b) => n + b.ids.length, 0);
@@ -270,7 +273,7 @@ export default function PayrollRunsPage() {
         setPreviewProgress(null);
       }
     }
-  }, [jurisdictionCountry, wizardConfig.periodStart, wizardConfig.periodEnd, wizardConfig.payDate, wizardConfig.schedule, calculationMode, addToast]);
+  }, [jurisdictionCountry, wizardConfig.periodStart, wizardConfig.periodEnd, wizardConfig.payDate, wizardConfig.schedule, calculationMode, addToast, setSelectedEmployees]);
 
   const loadReadiness = useCallback(async (empIds) => {
     if (!wizardConfig.periodStart || !wizardConfig.periodEnd || !empIds?.length) return;

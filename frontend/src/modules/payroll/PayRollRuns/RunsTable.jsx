@@ -362,7 +362,14 @@ export default function RunsTable({
                             {fmtCurrencyLocal(emp.monthlyNet, empFmt)}
                           </td>
                           <td className="px-3 py-2.5 text-center">
-                            {emp.blocked || emp.notCalculated ? (
+                            {emp.alreadyGenerated ? (
+                              <span title={emp.blockedReasonMessage || "Payroll for this period is already generated"}
+                                    data-testid="already-generated"
+                                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-info/10 text-info cursor-help whitespace-nowrap">
+                                <span className="h-1.5 w-1.5 rounded-full bg-info" />
+                                Already generated
+                              </span>
+                            ) : emp.blocked || emp.notCalculated ? (
                               <span
                                 title={emp.blocked ? shortBlockedReason(emp) : (emp.blockedReasonMessage || emp.blockedReasonCode || "No calculation result")}
                                 className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-error/10 text-error cursor-help"

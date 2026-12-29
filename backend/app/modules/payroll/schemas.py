@@ -1294,6 +1294,9 @@ class PayrollRunPreviewEmployee(BaseModel):
     # no blocked fields, so one blocked employee failed response validation and the whole preview returned HTTP 500
     # (QA BUG-10); the blocked fields were also silently stripped from the response.
     blocked: bool = False
+    # 2026-12-29: payroll for this period is already generated for the employee (a payslip in run alreadyGeneratedRunId).
+    alreadyGenerated: bool = False
+    alreadyGeneratedRunId: Optional[int] = None
     blockedReasonCode: Optional[str] = None
     blockedReasonMessage: Optional[str] = None
     calculationTrace: Optional[dict] = None

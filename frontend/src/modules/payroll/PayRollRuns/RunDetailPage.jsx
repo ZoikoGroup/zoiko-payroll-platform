@@ -457,6 +457,9 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
         monthlyNet: e.monthlyNet,
         taxSlabRate: e.taxSlabRate,
         blocked: Boolean(e.blocked),
+        // 2026-12-29: payroll for this period is already generated for this employee (in run alreadyGeneratedRunId).
+        alreadyGenerated: Boolean(e.alreadyGenerated),
+        alreadyGeneratedRunId: e.alreadyGeneratedRunId,
         blockedReasonCode: e.blockedReasonCode,
         blockedReasonMessage: e.blockedReasonMessage,
         // Calculated, but with values derived because the employee record had none (e.g. Ireland's
