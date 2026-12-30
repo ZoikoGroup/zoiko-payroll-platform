@@ -17,9 +17,6 @@ Every Belgian payslip PDF (download, run ZIP, payslip e-mail) goes through the c
   * a DEMO payslip (DEMO pack version, or an organisation on BE_DEMO_ORG_IDS) carries the
     "DEMO — NOT FOR PAYROLL" watermark on every page (free-trial workspaces carry no watermark);
   * a Belgian payslip without a snapshot is refused with a clear message — never a generic layout.
-
-Payslip templates (main's PR #158) never apply to Belgium: payslip_template_service refuses a BE scope and
-refuses to render a Belgian payslip, so the template / xhtml2pdf path cannot emit an unmarked Belgian PDF.
 """
 from __future__ import annotations
 
@@ -32,8 +29,6 @@ from fastapi import HTTPException, status
 from app.modules.payroll import belgium_demo
 
 BE_PAYSLIP_PDF_NO_SNAPSHOT = "BE_PAYSLIP_NO_SNAPSHOT"
-BE_TEMPLATE_REFUSAL = ("Belgian payslips use the Belgian statutory payslip layout (spec §11: masked NISS, "
-                       "DEMO watermark); organisation payslip templates do not apply to Belgium.")
 _DIGIT = re.compile(r"\d")
 _CENT = Decimal("0.01")
 _HALF_CENT = Decimal("0.005")

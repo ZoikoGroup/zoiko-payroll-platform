@@ -1,6 +1,6 @@
 import {
-  Activity, Archive, BadgeCheck, BarChart3, ClipboardCheck, Eye, FileText, GitCompare, Globe2, Inbox, KeyRound,
-  LayoutTemplate, Lock, Mail, MailCheck, Paintbrush, PlayCircle, Send, Settings2, ShieldCheck, SlidersHorizontal,
+  Activity, Archive, BadgeCheck, BarChart3, ClipboardCheck, FileText, GitCompare, Inbox, KeyRound,
+  Lock, Mail, MailCheck, PlayCircle, Send, Settings2, SlidersHorizontal,
 } from "lucide-react";
 
 // Sub-sections of each Payslips main tab. `phase` marks a section whose
@@ -20,14 +20,6 @@ export const DISTRIBUTION_SUBS = [
   { id: "requests", label: "Employee Requests", icon: Inbox },
   { id: "access", label: "Employee Access", icon: KeyRound },
   { id: "acknowledgements", label: "Acknowledgements", icon: BadgeCheck },
-];
-
-export const TEMPLATE_SUBS = [
-  { id: "management", label: "Template Management", icon: LayoutTemplate },
-  { id: "designer", label: "Template Designer", icon: Paintbrush },
-  { id: "preview", label: "Preview", icon: Eye },
-  { id: "jurisdiction", label: "Jurisdiction Mapping", icon: Globe2 },
-  { id: "compliance", label: "Compliance Validation", icon: ShieldCheck },
 ];
 
 export const REPORT_SUBS = [

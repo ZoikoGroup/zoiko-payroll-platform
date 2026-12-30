@@ -397,17 +397,11 @@ def test_money_is_written_the_same_way_on_the_pdf_the_payslip_screen_and_the_run
         assert format_money(amount, country) == expected, (country, amount)
 
 
-def test_payslip_templates_and_belgium_france_pdfs_use_the_country_way():
+def test_belgium_france_pdfs_use_the_country_way():
     from decimal import Decimal
 
-    from app.modules.payroll import belgium_payslip_pdf, france_payslip_pdf, payslip_template_service as pts
-    from app.modules.payroll.money_format import MoneySymbol
-    import copy
+    from app.modules.payroll import belgium_payslip_pdf, france_payslip_pdf
 
-    assert pts._money(MoneySymbol("NL", "€"), 1583.33) == "€ 1.583,33"         # was "€ 1,583.33"
-    assert pts._money(MoneySymbol("IN", "₹"), 123456.78) == "₹1,23,456.78"
-    assert pts._money(copy.deepcopy(MoneySymbol("DE", "€")), 1583.33) == "1.583,33 €"
-    assert pts._money("₹", 1500) == "₹ 1,500.00"                                # a plain symbol is unchanged
     assert belgium_payslip_pdf._eur(Decimal("110.54")) == "€ 110,54"             # was "EUR 110.54"
     assert france_payslip_pdf.fmt_eur(Decimal("4333.33")) == "4 333,33 €"        # ordinary space, as on screen
     assert service_code("AT") == "EUR" and service_code("PT") == "EUR"           # their PDF printed "$"

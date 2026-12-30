@@ -60,7 +60,6 @@ _PREFIX_MODULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("/api/payroll/runs", ("payroll_runs",)),
     ("/api/payroll/payslips", ("payslips",)),
     ("/api/payroll/payslip-settings", ("payslips",)),
-    ("/api/payroll/payslip-templates", ("payslips",)),
     ("/api/payroll/payslip-access", ("payslips",)),
     ("/api/payroll/payslip-acknowledgements", ("payslips",)),
     ("/api/payroll/payslip-audit", ("payslips",)),

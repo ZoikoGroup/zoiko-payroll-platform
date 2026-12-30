@@ -87,7 +87,6 @@ function buildNavGroups(role) {
       items: [
         { label: "Policy", href: "/payroll/policy", icon: Settings },
         { label: "Payroll Runs", href: "/payroll/payroll-runs", icon: PlayCircle },
-        // Payslip templates live in Payslips → Templates & Compliance (one place, no separate sidebar item).
         { label: "Payslips", href: "/payroll/payslips", icon: FileText },
       ],
     },
