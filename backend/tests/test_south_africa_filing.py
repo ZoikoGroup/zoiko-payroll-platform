@@ -25,7 +25,7 @@ from app.modules.payroll.models import (
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "za_golden"
 PREPARER, APPROVER = 501, 502
 # South Africa statutory forms (Categories A and B of the 2026/27 specimen pack).
-ZA_FORM_TYPES = ("ZA_EMP201", "ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL")
+ZA_FORM_TYPES = ("ZA_EMP201", "ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL", "ZA_IRP5", "ZA_EMP601_701")
 
 
 def _calc(fixture: str, **overrides):
@@ -527,3 +527,59 @@ def test_emp501_interim_covers_march_to_august_only(db, organization, september)
     assert report.rendered_data["dueDate"] == "2026-10-31" and "YEAR_NOT_CLOSED" not in _codes(report)
     with pytest.raises(BadRequestException):
         service.generate_za_emp501(db, organization.id, _active_za_form(db, "ZA_EMP201").id, 2027)
+
+
+def test_irp5_certificate_for_one_employee(db, organization, september):
+    from app.modules.payroll import service, uk_ca_form_pdf
+
+    _run_, e1, _e2 = september
+    template = _active_za_form(db, "ZA_IRP5")
+    report = service.generate_za_irp5(db, organization.id, template.id, e1.id, "2027")
+    details = {r["key"]: r["value"] for r in _section(report, "details")["rows"]}
+    assert details["certificate"] == "IRP5" and details["taxNumber"].endswith("6789")
+    assert details["taxNumber"].startswith("X")
+    income = _section(report, "income")["rows"]
+    assert income[-1]["description"] == "Total remuneration" and income[-1]["amount"] == 50000.0
+    assert income[0]["code"] == "3601 (to confirm)"
+    taxes = {r["description"]: r["amount"] for r in _section(report, "taxes")["rows"]}
+    assert taxes["PAYE deducted"] == 11075.58 and taxes["UIF (employee + employer)"] == 354.24
+    assert taxes["SDL (employer)"] == 500.0
+    assert "SOURCE_CODES_TO_CONFIRM" in _codes(report) and report.rendered_data["dueDate"] == "2027-05-31"
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
+    assert pdf[:4] == b"%PDF"
+    with pytest.raises(BadRequestException):
+        service.generate_za_irp5(db, organization.id, template.id, e1.id, "27")
+
+
+def test_irp5_is_it3a_without_paye_and_refuses_other_countries(db, organization):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_IRP5")
+    nobody = _employee(db, organization, "ZA-NOPAY", tax_number=None)
+    report = service.generate_za_irp5(db, organization.id, template.id, nobody.id, "2027")
+    assert report.rendered_data["certificateType"] == "IT3(a)"
+    assert {"TAX_NUMBER_MISSING", "NO_ZA_PAY"} <= _codes(report)
+    other = PayrollEmployee(organization_id=organization.id, employee_code="GB-1", name="UK person",
+                            date_of_joining=date(2020, 1, 1), basic=Decimal("1000"), country_code="GB")
+    db.add(other)
+    db.flush()
+    with pytest.raises(BadRequestException, match="South Africa"):
+        service.generate_za_irp5(db, organization.id, template.id, other.id, "2027")
+
+
+def test_emp601_701_register_lists_replaced_declarations(db, organization, september):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_EMP601_701")
+    empty = service.generate_za_emp601_701(db, organization.id, template.id, 2027)
+    assert "NO_CORRECTIONS" in _codes(empty)
+    first = _emp201_artifact(db, organization)
+    run = _run(db, organization, date(2026, 9, 15))
+    _payslip(db, organization, run, _employee(db, organization, "ZA-LATE"), _calc("uif_below_ceiling_band_1"))
+    second = _emp201_artifact(db, organization)
+    report = service.generate_za_emp601_701(db, organization.id, template.id, 2027)
+    emp701 = _section(report, "emp701")["rows"]
+    assert [(r["document"], r["version"], r["status"]) for r in emp701] == [
+        ("EMP201", 1, "Superseded"), ("EMP201", 2, "Validated")]
+    assert emp701[1]["replaces"] == f"#{first.id}" and second.supersedes_id == first.id
+    assert _section(report, "emp601")["rows"] == [] and "NO_CORRECTIONS" not in _codes(report)

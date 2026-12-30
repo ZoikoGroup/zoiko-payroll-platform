@@ -8550,3 +8550,25 @@ def generate_za_emp501(data: GYAnnualReportGenerateRequest, db: Session = Depend
                        current_user=Depends(get_current_user)):
     return service.generate_za_emp501(db, current_user.organization_id, data.report_template_id, data.year,
                                       actor_id=current_user.id)
+
+
+@payroll_router.post(
+    "/south-africa/reports/irp5", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a South Africa IRP5 / IT3(a) certificate for one employee and SARS tax year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_za_irp5(data: AUEmployeeReportGenerateRequest, db: Session = Depends(get_db),
+                     current_user=Depends(get_current_user)):
+    return service.generate_za_irp5(db, current_user.organization_id, data.report_template_id, data.employee_id,
+                                    data.financial_year or "", actor_id=current_user.id)
+
+
+@payroll_router.post(
+    "/south-africa/reports/emp601-701", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the South Africa EMP601 / EMP701 register (cancelled and replaced SARS documents) for a tax year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_za_emp601_701(data: GYAnnualReportGenerateRequest, db: Session = Depends(get_db),
+                           current_user=Depends(get_current_user)):
+    return service.generate_za_emp601_701(db, current_user.organization_id, data.report_template_id, data.year,
+                                          actor_id=current_user.id)

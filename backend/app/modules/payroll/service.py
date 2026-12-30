@@ -12399,6 +12399,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "ZA_EMP201": [("employer_info", "Employer Information"), ("totals", "EMP201 Totals for the Month")],
     "ZA_EMP501_INTERIM": [("employer_info", "Employer Information"), ("totals", "EMP501 Totals (March - August)")],
     "ZA_EMP501_ANNUAL": [("employer_info", "Employer Information"), ("totals", "EMP501 Totals for the Tax Year")],
+    "ZA_IRP5": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+                ("earnings", "Remuneration (Tax Year)"), ("tax", "PAYE (Tax Year)")],
+    "ZA_EMP601_701": [("employer_info", "Employer Information"), ("totals", "Cancellations and Changes")],
     "BB_TAMIS_MONTHLY_PAYE": [
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (PAYE / NIS / R&R Levy)"),
@@ -14093,7 +14096,8 @@ _CATALOG_GENERATORS = {
     ("US", "W2"): "us_w2", ("US", "W2C"): "us_w2c", ("US", "W4"): "us_w4",
     # South Africa reports: months of the SARS tax year (March - February).
     ("ZA", "ZA_EMP201"): "za_month",
-    **{("ZA", t): "za_year" for t in ("ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL")},
+    **{("ZA", t): "za_year" for t in ("ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL", "ZA_EMP601_701")},
+    ("ZA", "ZA_IRP5"): "za_employee_year",
 }
 
 
@@ -55845,4 +55849,94 @@ def generate_za_emp501(db: Session, organization_id: int, report_template_id: in
         "validation": zr.missing_employer_ids(ids, ("paye",)) + built["warnings"],
     })
     return _save_period_report(db, organization_id, template, period_start, period_end, str(year), period, rendered,
+                               actor_id)
+
+
+def _za_tax_year(year) -> int:
+    text = str(year or "").strip()
+    if not (text.isdigit() and len(text) == 4):
+        raise BadRequestException("Choose the SARS tax year, e.g. 2027 (March 2026 - February 2027).")
+    return int(text)
+
+
+def generate_za_irp5(db: Session, organization_id: int, report_template_id: int, employee_id: int, year,
+                     actor_id: Optional[int] = None) -> GeneratedReport:
+    """IRP5 / IT3(a) certificate (South Africa reports P4): one employee's income, deductions, PAYE, UIF and SDL for
+    SARS tax year `year`, from south_africa_filing.build_za_certificates (the EMP501's own certificates) and the
+    employee's finalized payslips. IT3(a) when no PAYE was deducted."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "ZA_IRP5")
+    if (employee.country_code or "").upper() != "ZA":
+        raise BadRequestException("The IRP5 / IT3(a) is only for employees whose country is South Africa.")
+    y = _za_tax_year(year)
+    cert = next((c for c in zf.build_za_certificates(db, organization_id, f"{y}-ANNUAL")
+                 if c["employeeId"] == employee.id), None)
+    lines = {k: float(v) for k, v in ((cert or {}).get("lines") or {}).items()}
+    start, end, _months = zf._period_bounds(f"{y}-ANNUAL")
+    own = [(i, r) for i, r in zf._committed_items(db, organization_id, start, end) if i.employee_id == employee.id]
+    employer_uif = round(sum(float(zf._dec(i.employer_esi)) for i, _r in own), 2)
+    sdl = round(sum(float(zf._dec(i.employer_payroll_tax)) for i, _r in own), 2)
+    cf = employee.compliance_fields or {}
+    built = zr.irp5_sections({
+        "name": employee.name, "taxNumber": cf.get("tax_number") or cf.get("za_tax_number"),
+        "idNumber": cf.get("national_id") or cf.get("passport_number"),
+        "from": max(employee.date_of_joining, start).isoformat() if employee.date_of_joining else None,
+        "to": employee.date_of_leaving.isoformat() if employee.date_of_leaving and employee.date_of_leaving <= end
+        else None,
+    }, lines, employer_uif, sdl, y)
+    name, ids = _za_employer(db, organization_id, end)
+    due = zr.emp501_annual_due(y)
+    boxes = {"employee_name": employee.name, "gross_pay_ytd": built["gross"], "tds_ytd": built["paye"]}
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": component_snapshots},
+        "employer": values,
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": {**values, **boxes}}],
+        "taxYear": str(y), "dueDate": due.isoformat(), "certificateType": built["certificate"],
+        "formDetails": zr.employer_details(name, ids, zr.tax_year_label(y), due, keys=("paye",))
+                       + [{"key": "employee", "label": "Employee", "value": employee.name}],
+        "formSections": built["formSections"],
+        "validation": zr.missing_employer_ids(ids, ("paye",)) + built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(y), rendered, actor_id)
+
+
+def generate_za_emp601_701(db: Session, organization_id: int, report_template_id: int, year: int,
+                           actor_id: Optional[int] = None) -> GeneratedReport:
+    """EMP601 / EMP701 register (South Africa reports P4): every SARS document of tax year `year` recorded under SARS
+    Filing that was cancelled or replaced by a newer version - certificate cancellations (EMP601) and changed EMP201 /
+    EMP501 declarations (EMP701)."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+    from app.modules.payroll.models import PayrollZaSarsArtifact
+
+    template = _do_month_template(db, report_template_id, "ZA_EMP601_701", "generate_za_emp601_701")
+    y = _za_tax_year(year)
+    months = zf._tax_year_months(f"{y}-ANNUAL")
+    periods = set(months) | {f"{y}-INTERIM", f"{y}-ANNUAL"}
+    rows = (db.query(PayrollZaSarsArtifact)
+            .filter(PayrollZaSarsArtifact.organization_id == organization_id,
+                    PayrollZaSarsArtifact.period_key.in_(periods),
+                    or_(PayrollZaSarsArtifact.artifact_type == "CANCELLATION",
+                        PayrollZaSarsArtifact.status == "SUPERSEDED",
+                        PayrollZaSarsArtifact.supersedes_id.isnot(None)))
+            .order_by(PayrollZaSarsArtifact.period_key, PayrollZaSarsArtifact.artifact_type,
+                      PayrollZaSarsArtifact.version).all())
+    artifacts = [{"id": a.id, "type": a.artifact_type, "period": a.period_key, "version": a.version,
+                  "status": a.status, "supersedesId": a.supersedes_id, "receipt": a.receipt_ref,
+                  "createdAt": a.created_at.date().isoformat() if a.created_at else None} for a in rows]
+    built = zr.emp601_701_sections(artifacts, y)
+    start, end = zf._month_bounds(months[0])[0], zf._month_bounds(months[-1])[1]
+    name, ids = _za_employer(db, organization_id, end)
+    emp601, emp701 = built["counts"]
+    box_values = {"employer_name": name, "total_emp601": emp601, "total_emp701": emp701}
+    rendered = _za_report(db, template, box_values, {
+        "year": y, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "formDetails": zr.employer_details(name, ids, zr.tax_year_label(y), keys=("paye",)),
+        "formSections": built["formSections"], "validation": built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(y), f"{y}-CORRECTIONS", rendered,
                                actor_id)

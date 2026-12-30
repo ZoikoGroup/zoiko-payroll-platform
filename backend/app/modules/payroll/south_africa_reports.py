@@ -293,3 +293,102 @@ def emp501_sections(months: list, certificates: list, period_label: str, closed:
     return {"formSections": sections, "warnings": warnings, "totals": {**totals, "certificatePaye": cert_paye,
                                                                          "certificates": len(certificates),
                                                                          "matched": matched}}
+
+
+# ── IRP5 / IT3(a) (P4) ───────────────────────────────────────────────────────────────────────────────────────────
+def _code(line: str) -> str:
+    code = IRP5_SOURCE_CODES.get(line)
+    return f"{code} (to confirm)" if code else "-"
+
+
+def irp5_sections(employee: dict, lines: dict, employer_uif: float, sdl: float, tax_year: int) -> dict:
+    """IRP5 / IT3(a) certificate (specimen): the employee's details, income by source code, deductions and the
+    taxes for the tax year. lines: the canonical certificate lines (south_africa_filing.ZA_CERTIFICATE_LINES) as
+    numbers. IT3(a) when no PAYE was deducted."""
+    paye = money(lines.get("PAYE"))
+    cert = "IRP5" if paye > 0 else "IT3(a)"
+    income_keys = ("SALARY", "OVERTIME", "BONUS", "COMMISSION", "LEAVE_PAYOUT", "TRAVEL_FIXED")
+    income = [{"code": _code(k), "description": IRP5_LINE_LABELS[k], "amount": money(lines.get(k))}
+              for k in income_keys if money(lines.get(k))]
+    gross = money(sum(r["amount"] for r in income))
+    income.append({"code": "3699 (to confirm)", "description": "Total remuneration", "amount": gross, "total": True})
+    deductions = [{"code": _code("RETIREMENT_EMPLOYEE"), "description": IRP5_LINE_LABELS["RETIREMENT_EMPLOYEE"],
+                   "amount": money(lines.get("RETIREMENT_EMPLOYEE"))},
+                  {"code": _code("MEDICAL_CREDIT"), "description": IRP5_LINE_LABELS["MEDICAL_CREDIT"],
+                   "amount": money(lines.get("MEDICAL_CREDIT"))}]
+    uif_total = money(float(lines.get("UIF_EMPLOYEE") or 0) + employer_uif)
+    taxes = [{"code": _code("PAYE"), "description": IRP5_LINE_LABELS["PAYE"], "amount": paye},
+             {"code": _code("UIF_TOTAL"), "description": IRP5_LINE_LABELS["UIF_TOTAL"], "amount": uif_total},
+             {"code": _code("SDL"), "description": IRP5_LINE_LABELS["SDL"], "amount": money(sdl)}]
+    details = [
+        {"key": "employee", "label": "Employee", "value": employee["name"]},
+        {"key": "taxNumber", "label": "Income-tax number", "value": mask_id(employee.get("taxNumber"))},
+        {"key": "idNumber", "label": "ID / passport number", "value": mask_id(employee.get("idNumber"))},
+        {"key": "certificate", "label": "Certificate", "value": cert},
+        {"key": "taxYear", "label": "Tax year", "value": tax_year_label(tax_year)},
+        {"key": "employedFrom", "label": "Employed from", "value": employee.get("from") or NOT_RECORDED},
+        {"key": "employedTo", "label": "Employed to", "value": employee.get("to") or "-"},
+    ]
+    columns = [["code", "Code", "text"], ["description", "Description", "text"], ["amount", "Amount", "currency"]]
+    warnings = []
+    if not employee.get("taxNumber"):
+        warnings.append(warning("WARNING", "TAX_NUMBER_MISSING",
+                                f"No SARS income-tax number is recorded for {employee['name']}. Add it under "
+                                f"{EMPLOYEE_FIX}; SARS rejects a certificate without it."))
+    if not employee.get("idNumber"):
+        warnings.append(warning("WARNING", "ID_NUMBER_MISSING",
+                                f"No ID or passport number is recorded for {employee['name']}. Add it under "
+                                f"{EMPLOYEE_FIX}."))
+    if not gross:
+        warnings.append(warning("INFO", "NO_ZA_PAY",
+                                f"No finalized South African pay for {employee['name']} in tax year {tax_year}."))
+    warnings.append(warning("INFO", "SOURCE_CODES_TO_CONFIRM", CODES_NOTE))
+    sections = [
+        {"key": "details", "title": f"{cert} - tax year {tax_year}", "kind": "rows", "rows": details},
+        {"key": "income", "title": "Income", "kind": "table", "columns": columns, "rows": income, "note": CODES_NOTE},
+        {"key": "deductions", "title": "Deductions and credits", "kind": "table", "columns": columns,
+         "rows": deductions},
+        {"key": "taxes", "title": "Employees' tax, UIF and SDL", "kind": "table", "columns": columns, "rows": taxes,
+         "note": "From finalized South African payslips paid in the tax year (the same figures as the EMP501)."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "certificate": cert, "gross": gross, "paye": paye}
+
+
+# ── EMP601 / EMP701 register (P4) ────────────────────────────────────────────────────────────────────────────────
+ARTIFACT_LABELS = {"EMP201": "EMP201", "EMP501_INTERIM": "EMP501 (interim)", "EMP501_ANNUAL": "EMP501 (annual)",
+                   "IRP5": "IRP5", "IT3A": "IT3(a)", "CANCELLATION": "Certificate cancellation"}
+
+
+def emp601_701_sections(artifacts: list, tax_year: int) -> dict:
+    """EMP601 (certificate cancellations) and EMP701 (changes to an earlier EMP201 / EMP501) register: every SARS
+    document of the tax year that was cancelled or replaced by a newer version (SARS Filing -> SARS artefacts).
+    artifacts: [{id, type, period, version, status, supersedesId, receipt, createdAt}]."""
+    emp601, emp701 = [], []
+    for a in artifacts:
+        row = {"document": ARTIFACT_LABELS.get(a["type"], a["type"]), "period": a["period"], "version": a["version"],
+               "status": a["status"].title(), "replaces": f"#{a['supersedesId']}" if a.get("supersedesId") else "-",
+               "receipt": a.get("receipt") or "-", "date": a.get("createdAt")}
+        (emp601 if a["type"] in ("CANCELLATION", "IRP5", "IT3A") else emp701).append(row)
+    columns = [["document", "Document", "text"], ["period", "Period", "text"], ["version", "Version", "text"],
+               ["status", "Status", "text"], ["replaces", "Replaces", "text"], ["receipt", "SARS receipt", "text"],
+               ["date", "Recorded", "date"]]
+    warnings = []
+    if not emp601 and not emp701:
+        warnings.append(warning("INFO", "NO_CORRECTIONS",
+                                f"No SARS document of tax year {tax_year} was cancelled or replaced, so no EMP601 or "
+                                "EMP701 is needed."))
+    if any(r["status"] == "Draft" for r in emp601 + emp701):
+        warnings.append(warning("INFO", "DRAFT_CORRECTIONS",
+                                "Some corrections are still Draft: approve and submit them under SARS Filing -> SARS "
+                                "artefacts."))
+    sections = [
+        {"key": "emp601", "title": "EMP601 - certificate cancellations", "kind": "table", "columns": columns,
+         "rows": emp601, "note": "IRP5 / IT3(a) certificates cancelled or replaced by a new version."},
+        {"key": "emp701", "title": "EMP701 - changes to EMP201 / EMP501 declarations", "kind": "table",
+         "columns": columns, "rows": emp701,
+         "note": "Declarations replaced by a newer version after they were recorded."},
+        {"key": "summary", "title": "Summary", "kind": "rows", "rows": [
+            {"key": "emp601", "label": "Certificate cancellations (EMP601)", "value": len(emp601)},
+            {"key": "emp701", "label": "Declaration changes (EMP701)", "value": len(emp701)}]},
+    ]
+    return {"formSections": sections, "warnings": warnings, "counts": (len(emp601), len(emp701))}

@@ -115,6 +115,8 @@ FORMS = {
     "ZA_EMP201": ("ZA", "EMP201", "Monthly employer declaration (PAYE, UIF, SDL)", False),
     "ZA_EMP501_INTERIM": ("ZA", "EMP501 (interim)", "Employer reconciliation declaration, March - August", False),
     "ZA_EMP501_ANNUAL": ("ZA", "EMP501 (annual)", "Employer reconciliation declaration for the tax year", False),
+    "ZA_IRP5": ("ZA", "IRP5 / IT3(a)", "Employee tax certificate", True),
+    "ZA_EMP601_701": ("ZA", "EMP601 / EMP701", "Certificate cancellations and declaration changes", False),
 }
 UK_CA_FORM_TYPES = tuple(FORMS)
 

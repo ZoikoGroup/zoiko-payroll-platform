@@ -19,6 +19,8 @@ import {
   generateTtTd4,
   generateZaEmp201,
   generateZaEmp501,
+  generateZaIrp5,
+  generateZaEmp601701,
   generateJmS01,
   generateJmS02,
   generateJmNht,
@@ -333,7 +335,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
         au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
-        tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7,
+        tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7, za_employee_year: generateZaIrp5,
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
@@ -466,6 +468,7 @@ const PERIOD_GENERATORS = {
   ZA_EMP201: ["month", generateZaEmp201],
   ZA_EMP501_INTERIM: ["year", generateZaEmp501],
   ZA_EMP501_ANNUAL: ["year", generateZaEmp501],
+  ZA_EMP601_701: ["year", generateZaEmp601701],
   TT_NIBTT_DATA: ["month", generateTtNibttData],
   TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
   TT_PAYE_ANNUAL_RETURN: ["year", generateTtPayeAnnualReturn],
@@ -741,6 +744,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
     "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year", "jm_employee_year",
+    "za_employee_year",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>

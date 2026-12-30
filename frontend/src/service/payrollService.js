@@ -4382,3 +4382,15 @@ export const generateZaEmp501 = async (payload) => {
     year: payload.year,
   });
 };
+
+// IRP5 / IT3(a) for one employee and SARS tax year; the EMP601 / EMP701 register for a tax year.
+export const generateZaIrp5 = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/south-africa/reports/irp5", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
+export const generateZaEmp601701 = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/emp601-701", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};

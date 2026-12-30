@@ -3915,6 +3915,27 @@ def _za_form_templates():
                 "EMP501 Totals for the Tax Year",
                 "The twelve EMP201s of the tax year against the payments to SARS and the IRP5 / IT3(a) certificates; "
                 "filing season 1 April - 31 May."))},
+        "ZA-IRP5": dict(
+            name="IRP5 / IT3(a) - Employee Tax Certificate", report_type="ZA_IRP5", scope="PER_EMPLOYEE",
+            description="One employee's income by SARS source code, retirement contributions, medical credit, PAYE, "
+                        "UIF and SDL for the tax year (IT3(a) when no PAYE was deducted); source codes shown to "
+                        "confirm against the SARS list.",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("employee_info", "Employee Information", [
+                            ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None)]),
+                        ("earnings", "Remuneration (Tax Year)", [
+                            ("gross_pay_ytd", "Total Remuneration", "currency", "PAYSLIP_ITEM", "gross_pay", None)]),
+                        ("tax", "PAYE (Tax Year)", [
+                            ("tds_ytd", "PAYE Deducted", "currency", "PAYSLIP_ITEM", "tds", None)])]),
+        "ZA-EMP601-701": dict(
+            name="EMP601 / EMP701 - Cancellations and Declaration Changes", report_type="ZA_EMP601_701",
+            scope="AGGREGATE",
+            description="Register of the tax year's IRP5 / IT3(a) certificates cancelled or replaced (EMP601) and "
+                        "EMP201 / EMP501 declarations replaced by a newer version (EMP701).",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", "Cancellations and Changes", [
+                            _za_total("total_emp601", "Certificate Cancellations (EMP601)", field_type="number"),
+                            _za_total("total_emp701", "Declaration Changes (EMP701)", field_type="number")])]),
     }
 
 
