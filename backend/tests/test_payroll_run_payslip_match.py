@@ -76,3 +76,62 @@ def test_tt_tax_band_label_uses_the_engines_taxable_income_after_the_allowance(d
     assert rows[ids["LOW"]]["monthlyTax"] == 0.0 and rows[ids["LOW"]]["taxSlabRate"] == "0%"      # allowance covers it all
     assert rows[ids["BORDER"]]["monthlyTax"] == 125.0 and rows[ids["BORDER"]]["taxSlabRate"] == "25%"
     assert rows[ids["HIGH"]]["monthlyTax"] == 3125.0 and rows[ids["HIGH"]]["taxSlabRate"] == "25%"
+
+
+def test_us_run_preview_matches_the_payslips_per_filing_status_and_state(db, organization, monkeypatch):
+    """Bug 26 (2026-12-30): the run preview showed other federal and state tax than the payslips. The preview picked US
+    rates once per country (no state, no W-4 filing status), so every employee got the last filing-status row (Head of
+    Household standard deduction) and no state income tax. It now picks them as the run does; and the run's first
+    employee of a new organisation no longer gets the Head of Household row either (rates read back after seeding)."""
+    import app.core.code_generation as cg
+    from app.modules.payroll import service
+    from app.modules.payroll.models import CompanyComplianceDetails, PayrollEmployee, PayrollRun, PayslipItem, TaxSlab
+
+    counter = {"n": 0}
+
+    def fake(db_, organization_id, prefix, table, code_column, date_format=None, seq_width=3):
+        counter["n"] += 1
+        return f"G{prefix}{counter['n']:05d}"
+
+    monkeypatch.setattr(cg, "generate_business_code", fake)
+    db.add(CompanyComplianceDetails(organization_id=organization.id, jurisdiction_country="US", name="Co", address="1 St"))
+    for state, rate in (("CA", "9.3"), ("NY", "6.85")):
+        db.add(TaxSlab(organization_id=None, jurisdiction_country="US", jurisdiction_state=state, min_amount=Decimal("0"),
+                       max_amount=None, rate_pct=Decimal(rate), rate_label=f"{rate}%", tax_formula="marginal",
+                       rule_type="MARGINAL_RATE"))
+    people = [("E1", "128000", "CA", "SINGLE"), ("E2", "92000", "TX", "MFJ"), ("E3", "84000", "NY", "SINGLE"),
+              ("E4", "42000", "FL", "HOH"), ("E5", "128000", "TX", "SINGLE")]
+    emps = []
+    for code, ctc, state, status in people:
+        emp = PayrollEmployee(organization_id=organization.id, employee_code=code, name=code, country_code="US",
+                              ctc=Decimal(ctc), basic=Decimal(ctc) / 2, hra=Decimal(ctc) / 5, department="Ops",
+                              designation="Analyst", date_of_joining=date(2024, 4, 1), work_state=state,
+                              w4_filing_status=status, bank_name="Bank", bank_account="123456789")
+        db.add(emp)
+        emps.append(emp)
+    db.commit()
+    ids = [e.id for e in emps]
+    # Preview first, as the run wizard does, then the run for the same period and pay date.
+    preview = service.preview_payroll_run(db, organization.id, ids, "US", date(2026, 10, 1), date(2026, 10, 31),
+                                          pay_date=date(2026, 11, 1))
+    rows = {r["employeeId"]: r for r in preview["employees"]}
+    run = PayrollRun(organization_id=organization.id, period_label="2026-10", period_start=date(2026, 10, 1),
+                     period_end=date(2026, 10, 31), pay_date=date(2026, 11, 1))
+    db.add(run)
+    db.commit()
+    service.generate_payslips_for_run(db, run, organization.id)
+    items = {i.employee_id: i for i in db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id)}
+
+    for emp in emps:
+        row, item = rows[emp.id], items[emp.id]
+        assert Decimal(str(row["federalIncomeTax"])) == Decimal(item.federal_income_tax), emp.employee_code
+        assert Decimal(str(row["stateIncomeTax"])) == Decimal(item.state_income_tax), emp.employee_code
+        assert Decimal(str(row["monthlyTax"])) == Decimal(item.tds), emp.employee_code
+        assert Decimal(str(row["monthlyNet"])) == Decimal(item.net_pay), emp.employee_code
+    by_code = {e.employee_code: items[e.id] for e in emps}
+    # State income tax only where the work state has one (California, New York here).
+    assert by_code["E1"].state_income_tax > 0 and by_code["E3"].state_income_tax > 0
+    assert by_code["E2"].state_income_tax == 0 and by_code["E4"].state_income_tax == 0
+    # E1 (California, first in the run) and E5 (Texas) earn the same and are both Single: the same federal tax, so
+    # the first employee of a new organisation got the Single standard deduction, not Head of Household.
+    assert by_code["E1"].federal_income_tax == by_code["E5"].federal_income_tax

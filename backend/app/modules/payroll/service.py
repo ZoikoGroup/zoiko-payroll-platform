@@ -240,6 +240,19 @@ def get_contribution_rates(
     db: Session, organization_id: int = None, *, country: str, tax_regime: str = None,
     filing_status: str = None, payroll_date=None,
 ) -> List[ContributionRate]:
+    rows = _filtered_contribution_rates(db, organization_id, country, tax_regime, filing_status)
+    if not rows and organization_id:
+        if not _seed_org_rates_for_country(db, organization_id, country, payroll_date=payroll_date):
+            _seed_contribution_rates(db, organization_id, country)
+        # Bug 26 (2026-12-30): the freshly seeded rows go through the SAME filing-status / regime filters. Read back
+        # unfiltered, every filing status's standard_deduction row was returned and the last one (Head of Household)
+        # won the dict collapse, so a new US organisation's first payslip used the wrong standard deduction.
+        rows = _filtered_contribution_rates(db, organization_id, country, tax_regime, filing_status)
+    return rows
+
+
+def _filtered_contribution_rates(db: Session, organization_id, country: str, tax_regime, filing_status) -> List[ContributionRate]:
+    """get_contribution_rates' query and filters (country level, filing status, tax regime), without seeding."""
     from app.modules.payroll.engine.tax_resolver import _normalize_regime_label, rate_applies_to_regime
 
     query = db.query(ContributionRate)
@@ -290,18 +303,6 @@ def get_contribution_rates(
         # (owner decision 2026-12-10, tax_resolver.rate_applies_to_regime).
         rows = [r for r in rows if rate_applies_to_regime(r, tax_regime, country)]
         rows.sort(key=lambda r: _normalize_regime_label(r.tax_regime) is not None)
-    if not rows and organization_id:
-        if not _seed_org_rates_for_country(db, organization_id, country, payroll_date=payroll_date):
-            _seed_contribution_rates(db, organization_id, country)
-        rows = (
-            db.query(ContributionRate)
-            .filter(
-                ContributionRate.organization_id == organization_id, ContributionRate.jurisdiction_country == country,
-                or_(ContributionRate.jurisdiction_state.is_(None), ContributionRate.jurisdiction_state == ""),
-            )
-            .order_by(ContributionRate.sort_order)
-            .all()
-        )
     return rows
 
 
@@ -28708,11 +28709,24 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # the batch-level `country` exactly like _resolve_employee_country
             # does for every other entry point), not the caller's top-level
             # argument unconditionally — see _country_rate_cache's comment above.
-            _emp_rate_date = (pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today())
-            _rate_key = (emp_country, getattr(emp, "tax_regime", None))
+            # Bug 26 (2026-12-30): rates are picked exactly as the run picks them (_resolve_employee_calc_inputs): on the pay
+            # date, for this employee's own state and W-4 filing status. Keyed by country + regime only, a US preview gave
+            # everyone the last filing-status row (Head of Household standard deduction) and no state income tax brackets.
+            _emp_rate_date = pay_date or period_end or date.today()
+            if emp_country == "SG" and pay_date and period_start and period_end:
+                # Singapore: the CPF wage month's last day, as the run uses (_sg_wage_date).
+                from types import SimpleNamespace as _NS
+                _emp_rate_date = _sg_wage_date(_NS(pay_date=pay_date, period_start=period_start, period_end=period_end))
+            elif emp_country == "SG":
+                _emp_rate_date = period_end or date.today()
+            _emp_resolution_state, _emp_poe_reason = _resolve_country_aware_state(
+                emp_country, emp, getattr(emp, "work_state", None), db=db, organization_id=organization_id)
+            _rate_key = (emp_country, getattr(emp, "tax_regime", None), _emp_resolution_state,
+                         getattr(emp, "w4_filing_status", None))
             if _rate_key not in _country_rate_cache:
                 _country_rate_cache[_rate_key] = _resolve_effective_rate_inputs(
-                    db, organization_id, emp_country, _emp_rate_date, org_opted_in, tax_regime=_rate_key[1],
+                    db, organization_id, emp_country, _emp_rate_date, org_opted_in, state=_rate_key[2],
+                    tax_regime=_rate_key[1], filing_status=_rate_key[3],
                 )
             emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[_rate_key]
 
@@ -28754,7 +28768,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # `country`, and key the cache by (country, state, filing_status)
             # so mixed-country AND mixed-filing-status batches both resolve
             # correctly per employee.
-            resolution_state, _poe_reason = _resolve_country_aware_state(emp_country, emp, work_state, db=db, organization_id=organization_id)
+            resolution_state, _poe_reason = _emp_resolution_state, _emp_poe_reason   # resolved above, before the rates
             emp_filing_status = getattr(emp, "w4_filing_status", None)
             emp_work_locality = getattr(emp, "work_locality", None)
             # work_locality included (India local-authority PT gap-closure
@@ -28775,7 +28789,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # per-employee date — so there is nothing for a missing
                 # date-key to accidentally collide across.
                 _state_scoped_cache[state_cache_key] = get_state_scoped_config(
-                    db, emp_country, resolution_state, as_of=period_end or date.today(), filing_status=emp_filing_status,
+                    db, emp_country, resolution_state, as_of=_emp_rate_date, filing_status=emp_filing_status,
                     locality=emp_work_locality,
                 )
             state_rate_map, state_slabs = _state_scoped_cache[state_cache_key]
@@ -29095,7 +29109,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 belgium_inputs=be_inputs,
                 mexico_inputs=mexico_inputs,
                 brazil_inputs=brazil_inputs,
-                pay_date=(pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today()),
+                pay_date=pay_date or period_end or date.today(),   # the run's pay date, as the run passes it (Bug 26)
                 ni_category_override=ni_category_override,
                 **ytd_inputs,
                 **org_levy_inputs,
