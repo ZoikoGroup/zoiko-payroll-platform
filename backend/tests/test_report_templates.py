@@ -4924,3 +4924,26 @@ def test_catch_up_migration_activates_dates_of_active_templates_once():
         rows = dict(connection.execute(sa.text("SELECT id, status FROM payroll_statutory_filing_calendar")).fetchall())
         assert rows == {1: "Active", 2: "Active", 3: "Draft", 4: "Draft", 5: "Active", 6: "Active"}
 
+
+
+def test_employer_level_report_without_employee_rows_reconciles_on_totals_only():
+    """Bug 27 (2026-12-30): EPS/FPS (employer name, total employee / employer NI) showed "Needs attention" beside three
+    £0 differences: its 0 employee rows were compared with the run's payslips. Rows are compared only when the report
+    lists employees; a report that lists the wrong number still mismatches, and so does a total that differs."""
+    from types import SimpleNamespace
+    from app.modules.payroll.service import _compute_report_reconciliation
+
+    run = SimpleNamespace(total_gross=62142, total_deductions=18431, total_net=43711,
+                          payslip_items=[object(), object(), object()])
+    totals = {"gross_pay": 62142, "total_deductions": 18431, "net_pay": 43711}
+
+    employer_level = _compute_report_reconciliation(run, {"employees": [], "totals": totals}, None)
+    assert employer_level["status"] == "MATCH"
+    assert all(d["delta"] == 0 for d in employer_level["fieldDiffs"])
+
+    short = _compute_report_reconciliation(run, {"employees": [{}, {}], "totals": totals}, None)
+    assert short["status"] == "MISMATCH"                     # lists employees, but two of three
+
+    off_by_a_penny = _compute_report_reconciliation(
+        run, {"employees": [], "totals": {**totals, "net_pay": 43710.99}}, None)
+    assert off_by_a_penny["status"] == "MISMATCH"

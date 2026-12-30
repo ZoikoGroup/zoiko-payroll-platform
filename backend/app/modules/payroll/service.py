@@ -14642,7 +14642,10 @@ def _compute_report_reconciliation(run: PayrollRun, rendered_data: dict, toleran
 
     row_count_run = len(run.payslip_items or [])
     row_count_report = len(rendered_data.get("employees", []))
-    if row_count_run != row_count_report:
+    # Bug 27 (2026-12-30): an employer-level report whose fields are all run totals (EPS/FPS: employer name, total
+    # employee / employer NI) has no employee rows at all; comparing its 0 rows with the run's payslips flagged
+    # "Needs attention" beside three £0 differences. Rows are compared only when the report lists employees.
+    if row_count_report and row_count_run != row_count_report:
         mismatch = True
 
     return {

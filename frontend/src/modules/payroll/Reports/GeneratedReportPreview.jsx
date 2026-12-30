@@ -155,9 +155,9 @@ export default function GeneratedReportPreview({ report, formName, currencyCode 
     }
   }
 
-  function handleTableDownload(format) {
+  async function handleTableDownload(format) {
     try {
-      downloadGeneratedReportAs(report, format);
+      await downloadGeneratedReportAs(report, format);   // PDF / Excel load on demand: a failure must reach the toast
     } catch (err) {
       addToast?.(err.message || "Failed to download the report.", "error");
     }

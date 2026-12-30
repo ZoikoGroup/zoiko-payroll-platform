@@ -8,15 +8,22 @@
 // Excel / PDF export, not with the page. exportToExcel / exportToPdf return a
 // promise that settles once the file has been handed to the browser.
 let pdfMakePromise = null;
+
+// Bug 27 (2026-12-30): give pdfmake its Roboto font files explicitly. pdfmake 0.3's vfs_fonts exports the file map
+// itself and registers it only when pdfmake is ALREADY loaded; the two load in parallel here, so when the fonts module
+// ran first every PDF failed with "File 'Roboto-Regular.ttf' not found in virtual file system". 0.2 used `.vfs`.
+export function registerPdfFonts(pdfMake, fontsModule) {
+  const fonts = (fontsModule && fontsModule.default) || fontsModule || {};
+  const files = (fonts.pdfMake && fonts.pdfMake.vfs) || fonts.vfs || fonts;
+  if (typeof pdfMake.addVirtualFileSystem === "function") pdfMake.addVirtualFileSystem(files);   // pdfmake 0.3
+  else pdfMake.vfs = files;                                                                        // pdfmake 0.2
+  return pdfMake;
+}
+
 function loadPdfMake() {
   if (!pdfMakePromise) {
     pdfMakePromise = Promise.all([import("pdfmake/build/pdfmake"), import("pdfmake/build/vfs_fonts")])
-      .then(([pdfMakeModule, fontsModule]) => {
-        const pdfMake = pdfMakeModule.default || pdfMakeModule;
-        const fonts = fontsModule.default || fontsModule;
-        pdfMake.vfs = fonts.pdfMake ? fonts.pdfMake.vfs : fonts.vfs;
-        return pdfMake;
-      })
+      .then(([pdfMakeModule, fontsModule]) => registerPdfFonts(pdfMakeModule.default || pdfMakeModule, fontsModule))
       .catch((error) => { pdfMakePromise = null; throw error; });
   }
   return pdfMakePromise;
@@ -83,5 +90,5 @@ export async function exportToPdf(title, columns, rows, filename = "export.pdf")
     defaultStyle: { fontSize: 8 },
   };
   const pdfMake = await loadPdfMake();
-  pdfMake.createPdf(docDefinition).download(filename);
+  await pdfMake.createPdf(docDefinition).download(filename);   // 0.3 returns a promise: a failure reaches the caller
 }
