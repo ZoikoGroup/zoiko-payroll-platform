@@ -3925,6 +3925,27 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/bahamas/reports/wage-register",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "wage-register",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/barbados/reports/a47-001",
    "data_class": "worker",
    "action": "create",
@@ -22271,6 +22292,7 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_generated_reports",
     "payslip_items"
    ],

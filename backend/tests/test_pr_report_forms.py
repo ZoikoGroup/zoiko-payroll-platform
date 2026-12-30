@@ -558,6 +558,7 @@ def test_generate_pr_dtrh_quarterly_aggregates_two_employees_and_caps_wage_bases
     assert generated.report_type == "PR_DTRH_QUARTERLY"
     assert generated.reporting_period == "Q1"
     assert generated.rendered_data["employeeCount"] == 2
+    assert "NO_PR_PAY" not in [w["code"] for w in generated.rendered_data["validation"]]
     values = generated.rendered_data["employer"]
     assert values["total_wages"] == 13000.0
     # $7,000/employee unemployment cap: emp1's $8,000 caps to $7,000, emp2's $5,000 stays uncapped -> 12,000.
@@ -653,6 +654,8 @@ def test_pr_withholding_certificate_statement_from_approved_certificate_and_defa
     form = default.rendered_data["employees"][0]["form"]
     assert form["onFile"] is False and form["defaultPersonalExemption"] == 3500.0
     assert "PR-006" in form["note"]
+    levels = {w["code"]: w["level"] for w in default.rendered_data["validation"]}
+    assert levels["CERTIFICATE_NOT_ON_FILE"] == "INFO"          # the default exemption is lawful, not a gap
 
     cert = service.create_pr_withholding_certificate(
         db, organization.id, employee.id, personal_exemption_amount=Decimal("3500"), dependents_count=2,
@@ -734,6 +737,8 @@ def test_pr_w3pr_totals_and_missing_w2pr_check(db, organization):
     assert totals["total_ss_tax"] == 496.0 and totals["total_medicare_tax"] == 116.0
     assert report.reconciliation == {"status": "ATTENTION", "employeesPaid": 2, "employeesWithW2pr": 1,
                                      "missingW2prEmployeeIds": [emp2.id]}
+    (ungenerated,) = [w for w in report.rendered_data["validation"] if w["code"] == "W2PR_NOT_GENERATED"]
+    assert emp2.name in ungenerated["message"]
 
 
 def test_pr_499r3_and_w3pr_reject_other_template_types(db, organization):

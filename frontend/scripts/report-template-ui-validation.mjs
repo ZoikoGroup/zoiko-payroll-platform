@@ -135,6 +135,13 @@ check("Delete disabled on Superseded (kept as version history)", !X.deleteState(
 check("deleting an Approved template warns its approval record will be lost",
   /approval record \(user #7\) will be lost/.test(X.deleteState(tpl("Approved")).confirmMessage)
   && !/approval record/.test(X.deleteState(tpl("Draft")).confirmMessage));
+check("superseding the only live version warns and points to the waiting version",
+  /only live version/.test(X.supersedeWarning(tpl("Active", { id: 1 }), [{ id: 1, status: "Active" }]))
+  && /activate v1\.1 first/.test(X.supersedeWarning(tpl("Active", { id: 1 }), [{ id: 2, status: "Draft", version: "1.1" }])));
+check("no supersede warning when another live version exists, or for a Draft",
+  X.supersedeWarning(tpl("Active", { id: 1 }), [{ id: 2, status: "Published" }]) === null
+  && X.supersedeWarning(tpl("Draft", { id: 1 }), []) === null);
+check("layout asks before superseding", layout.includes("supersedeWarning(detail, versions)") && layout.includes("window.confirm(warning)"));
 check("layout: Approve hidden outside pre-release, Delete uses the shared disabled pattern",
   layout.includes("{canApprove(detail) && (") && layout.includes("<DisabledReason reason={deletion.reason}>")
   && layout.includes('aria-disabled="true"') && layout.includes("deleteState(deletingTemplate).confirmMessage"));
@@ -291,6 +298,34 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("SG Appendix 8A is a year form", panel.includes('SG_APPENDIX_8A: ["year", generateSgAppendix8a]')
     && /\[[^\]]*"sg_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
   check("SG Appendix 8A endpoint", svc.includes('"/api/payroll/singapore/reports/appendix-8a"'));
+}
+
+// "Action needed" on Caribbean reports (2026-12-30, Bug 56): a value nobody entered is a task with a link, never a 0.
+{
+  const actions = await import("../src/modules/payroll/Reports/reportActions.js");
+  const people = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, name: `E${i + 1}` }));
+  const report = { jurisdictionCountry: "KY", renderedData: { validation: [
+    { level: "WARNING", code: "HEALTH_PREMIUM_MISSING", message: "a", fix: "employee", employees: people },
+    { level: "WARNING", code: "PAYMENT_NOT_RECORDED", message: "b", fix: "records" },
+    { level: "WARNING", code: "TRN_MISSING", message: "c", fix: "organization" },
+    { level: "INFO", code: "NOTE", message: "d" }] } };
+  const { actions: list, notes } = actions.splitValidation(report);
+  check("action needed: three tasks, one note", list.length === 3 && notes.length === 1 && notes[0].code === "NOTE");
+  check("action needed: five names, the rest behind + more", list[0].links.length === 5 && list[0].more.length === 2);
+  check("action needed: the employee opens in edit mode", list[0].links[0].to === "/payroll/employees?employee=1&focus=edit");
+  check("action needed: records open the country's tab", list[1].links[0].to === "/payroll/reports?country=KY&tab=ky-statutory-records");
+  check("action needed: organization opens at tax details", list[2].links[0].to === "/organization-admin/organization?edit=tax");
+  check("a per-employee report links to its own employee", actions.splitValidation({ employeeId: 9, jurisdictionCountry: "BS",
+    renderedData: { validation: [{ level: "WARNING", code: "NIB_MISSING", message: "x", fix: "employee" }] } }).actions[0].links[0].to.includes("employee=9"));
+  check("a payment not recorded alone is not incomplete", !actions.isIncomplete({ jurisdictionCountry: "BS",
+    renderedData: { validation: [{ code: "P", message: "p", fix: "records" }] } }) && actions.isIncomplete(report));
+  check("the generated message counts the items", actions.actionNote(report).includes("incomplete: 3 items") && actions.actionNote({}) === "");
+  const reports = read("modules/payroll/Reports/ReportsPage.jsx");
+  const page = read("modules/payroll/Reports/GeneratedReportPreview.jsx");
+  for (const c of actions.CARIBBEAN_COUNTRIES) check(`${c} has the Statutory records tab the link opens`, reports.includes(`id: "${c.toLowerCase()}-statutory-records"`));
+  check("preview: text such as Not recorded is never formatted as 0", page.includes("{cell(value, c.fieldType)}") && page.includes("!Number.isNaN(Number(value))"));
+  check("employee panel opens in edit mode from a report", read("modules/payroll/Payroll_Employees/EmployeeDetailPanel.jsx").includes('openPanel === "edit" ? "edit" : "view"'));
+  check("organization page reads ?edit=tax", read("modules/organization-admin/OrganizationPage.jsx").includes('searchParams.get("edit") === "tax"'));
 }
 
 // Japan (Bug 39, 2026-12-17): the employee declarations per employee and tax year.

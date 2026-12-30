@@ -270,14 +270,17 @@ def test_reseeding_never_demotes_reapproves_or_rewrites_a_promoted_sg_template(d
         t = db.query(ReportTemplate).filter(ReportTemplate.template_key == key).one()
         t.status, t.approved_by_id = status, approver
     db.commit()
-    before = {t.template_key: (t.id, t.status, t.approved_by_id, t.description, t.updated_at)
+    before = {(t.template_key, t.version): (t.id, t.status, t.approved_by_id, t.description, t.updated_at)
               for t in db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "SG")}
     seed.run()
-    after = {t.template_key: (t.id, t.status, t.approved_by_id, t.description, t.updated_at)
+    after = {(t.template_key, t.version): (t.id, t.status, t.approved_by_id, t.description, t.updated_at)
              for t in db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "SG")}
-    assert len(after) == 13   # + Bug 35 (Appendix 8A, itemised payslip)
+    assert len({key for key, _v in after}) == 13   # + Bug 35 (Appendix 8A, itemised payslip)
     for key in promoted:
-        assert after[key] == before[key], key
+        assert after[(key, "1.0")] == before[(key, "1.0")], key
+    # 2026-12-30: SG-PWM-COMPLIANCE was superseded with nothing live, so the seed adds v1.1 in Draft (v1.0 untouched).
+    assert after[("SG-PWM-COMPLIANCE", "1.1")][1:3] == ("Draft", None)
+    assert set(after) - set(before) == {("SG-PWM-COMPLIANCE", "1.1")}
 
 
 # ══ Readiness: pending decisions / external dependencies (§20 visibility) ══

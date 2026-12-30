@@ -299,6 +299,8 @@ def test_bb_nis_payment_record_amounts_and_due_date(db, organization):
     assert record.rendered_data["amountDue"] == {"nisEmployee": 3000.0, "nisEmployer": 3000.0, "total": 6000.0, "employeeCount": 1}
     assert record.rendered_data["dueDate"] == "2026-02-16"                      # Sun 15 Feb -> Mon 16 Feb
     assert record.rendered_data["payment"]["receiptReference"] is None
+    fixes = {w["code"]: w.get("fix") for w in record.rendered_data["validation"]}
+    assert fixes["PAYMENT_NOT_RECORDED"] == "records"
 
 
 def test_bb_nis_termination_certificate_covers_twelve_months_and_needs_a_leaving_date(db, organization):
@@ -322,6 +324,12 @@ def test_bb_nis_termination_certificate_covers_twelve_months_and_needs_a_leaving
     assert [r["month"] for r in report.rendered_data["earningsByMonth"]] == ["2026-09"]
     assert report.rendered_data["totals"]["insurableEarnings"] == 60000.0
     assert report.rendered_data["employee"]["nisNumber"] == "1****6789"
+    assert "NIS_MISSING" not in [w["code"] for w in report.rendered_data["validation"]]
+    left.compliance_fields = {}
+    db.commit()
+    unnumbered = service.generate_bb_nis_termination_certificate(db, organization.id, template.id, left.id, actor_id=creator.id)
+    (missing,) = [w for w in unnumbered.rendered_data["validation"] if w["code"] == "NIS_MISSING"]
+    assert missing["fix"] == "employee" and missing["employees"] == [{"id": left.id, "name": "Keisha Clarke"}]
     assert report.rendered_data["employment"] == {"startDate": "2024-05-01", "endDate": "2026-10-15"}
 
 

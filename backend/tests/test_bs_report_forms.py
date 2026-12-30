@@ -206,6 +206,8 @@ def test_bs_nib_payment_evidence_amounts_due_date_and_c10_link(db, organization)
     assert data["employer"]["total_nib_due"] == 19210.0
     assert data["payment"] == {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None}
     assert data["c10"] is None and any("No C10" in n for n in data["notes"])
+    fixes = {w["code"]: w.get("fix") for w in data["validation"]}
+    assert fixes["PAYMENT_NOT_RECORDED"] == "records" and fixes.get("NIB_EMPLOYER_MISSING") == "organization"
     assert first.reporting_period == "2026-12"
 
     c10_template = _build_bs_c10_template(db, creator, approver, key="BS-C10-EVIDENCE-LINK")
@@ -328,6 +330,82 @@ def test_bs_specimen_c10_arrears_and_annual_statement(db, organization):
     assert quarters["Total"]["nibEmployee"] == 501.75 and statement.reporting_year == "2026"
     assert service._catalog_generator("BS", "BS_NIB_ANNUAL_STATEMENT") == "bs_employee_year"
     _assert_form_pdfs_print(db, organization.id)
+
+
+def test_bs_wage_register_shows_the_nib_wage_apart_from_gross_and_the_final_pay_of_leavers(db, organization):
+    """Catalogue Bahamas D (2026-12-30): one row per employee for the month with basic, overtime, other pay, gross, the
+    NIB contribution wage capped at the monthly ceiling and the rest "not subject to NIB"; a leaver's final pay with
+    the leaving and pay dates; a leaver with no final pay is flagged. Other months, unfinalized runs and another
+    organization's employees never appear, and the form prints."""
+    from app.modules.organizations.models import Organization
+
+    creator = _make_user(db, "creator_bswage@test.example.com")
+    approver = _make_user(db, "approver_bswage@test.example.com")
+    _make_company(db, organization.id, country="BS")
+    marcus = _make_bs_employee(db, organization.id, code="BSW1", name="Marcus Rolle", country_code="BS")
+    ava = _make_bs_employee(db, organization.id, code="BSW2", name="Ava Knowles", country_code="BS",
+                            date_of_leaving=date(2026, 5, 20))
+    gone = _make_bs_employee(db, organization.id, code="BSW3", name="Noel Ferguson", country_code="BS",
+                             date_of_leaving=date(2026, 5, 9))
+    _make_bs_run_with_payslip(db, organization.id, marcus.id, date(2026, 5, 28), employee_name="Marcus Rolle",
+                              basic_salary=3500, overtime=300, gross_pay=3800, social_security=167.25,
+                              employer_social_security=239.20, total_deductions=167.25, net_pay=3632.75)
+    _make_bs_run_with_payslip(db, organization.id, ava.id, date(2026, 5, 20), employee_name="Ava Knowles",
+                              basic_salary=1000, gross_pay=1200, social_security=55.80, employer_social_security=79.80,
+                              total_deductions=55.80, net_pay=1144.20)
+    _make_bs_run_with_payslip(db, organization.id, marcus.id, date(2026, 6, 28), employee_name="Marcus Rolle")
+    _make_bs_run_with_payslip(db, organization.id, marcus.id, date(2026, 5, 15), status="Draft", employee_name="Marcus Rolle")
+    other = Organization(organization_name="Other BS Org", organization_code="OTHERBSW")
+    db.add(other)
+    db.commit()
+    outsider = _make_bs_employee(db, other.id, code="BSW9", name="Outsider", country_code="BS",
+                                 date_of_leaving=date(2026, 5, 10))
+    _make_bs_run_with_payslip(db, other.id, outsider.id, date(2026, 5, 28), employee_name="Outsider")
+
+    template = _seed_bs_template(db, "BS_WAGE_REGISTER", creator, approver)
+    report = service.generate_bs_wage_register(db, organization.id, template.id, 2026, 5, actor_id=creator.id)
+    data = report.rendered_data
+    register = {r["employee"]: r for r in data["formSections"][0]["rows"]}
+    assert set(register) == {"Marcus Rolle", "Ava Knowles", "Total"}
+    m = register["Marcus Rolle"]
+    assert (m["basic"], m["overtime"], m["other"], m["gross"]) == (3500.0, 300.0, 0.0, 3800.0)
+    assert (m["nibWage"], m["notNib"], m["nibEmployee"], m["net"]) == (3597.0, 203.0, 167.25, 3632.75)
+    assert register["Ava Knowles"]["other"] == 200.0 and register["Total"]["gross"] == 5000.0
+    final = {r["employee"]: r for r in data["formSections"][1]["rows"]}
+    assert set(final) == {"Noel Ferguson", "Ava Knowles"}                # never the other organization's leaver
+    assert (final["Ava Knowles"]["leftOn"], final["Ava Knowles"]["finalPayDate"], final["Ava Knowles"]["net"]) == (
+        "2026-05-20", "2026-05-20", 1144.2)
+    assert final["Noel Ferguson"]["finalPayDate"] == "Not recorded"
+    codes = [w["code"] for w in data["validation"]]
+    assert "FINAL_PAY_MISSING" in codes and "BS_WAGE_ELEMENTS" in codes
+    assert data["employerTotals"]["leaver_count"] == 2 and data["employerTotals"]["total_employee_count"] == 2
+    assert service._catalog_generator("BS", "BS_WAGE_REGISTER") == "bs_month"
+    _assert_form_pdfs_print(db, organization.id)
+
+
+def test_bs_wage_register_reseed_drops_the_old_per_run_sections_from_an_unedited_draft(db):
+    """Production's BS-WAGE-REGISTER v1.0 is still the per-run Draft; re-seeding gives it the monthly sections and
+    removes the old ones. A Draft a person edited keeps its sections."""
+    from app.modules.payroll.models import ReportTemplate, ReportTemplateComponent
+    from scripts.seed_statutory_report_templates import _bs_templates, _seed_template
+
+    def keys(t):
+        return sorted(c.component_key for c in db.query(ReportTemplateComponent)
+                      .filter(ReportTemplateComponent.report_template_id == t.id))
+
+    current = next(t for t in _bs_templates() if t["report_type"] == "BS_WAGE_REGISTER")
+    old = dict(current, components=[current["components"][0], ("earnings", "Wages", [
+        ("gross_pay", "Gross Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None)])])
+    template = _seed_template(db, country="BS", reporting_year="2026", **old)
+    assert keys(template) == ["earnings", "employer_info"]
+    template = _seed_template(db, country="BS", reporting_year="2026", **current)
+    assert keys(template) == ["employer_info", "register"] and template.version == "1.0"
+    assert template.name == "Payroll Wage Register and Final Pay Report"
+
+    template.content_editor_id = 1                               # a person edited it: nothing is removed
+    db.commit()
+    _seed_template(db, country="BS", reporting_year="2026", **old)
+    assert keys(db.query(ReportTemplate).get(template.id)) == ["earnings", "employer_info", "register"]
 
 
 def _assert_form_pdfs_print(db, organization_id):

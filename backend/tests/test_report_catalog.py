@@ -152,7 +152,8 @@ def test_bahamas_monthly_forms_use_the_month_generator_and_c10_shows_due_dates(d
     bahamas = _forms(service.list_report_catalog_for_org(db, organization.id), "BS")
     assert bahamas["BS_C10"]["generator"] == "bs_month"
     assert bahamas["BS_NIB_PAYMENT_EVIDENCE"]["generator"] == "bs_month"
-    for report_type in ("BS_PAYSLIP", "BS_WAGE_REGISTER", "BS_BANK_PAYMENT", "BS_PAYROLL_JOURNAL"):
+    assert bahamas["BS_WAGE_REGISTER"]["generator"] == "bs_month"     # wage register and final pay, monthly (2026-12-30)
+    for report_type in ("BS_PAYSLIP", "BS_BANK_PAYMENT", "BS_PAYROLL_JOURNAL"):
         assert bahamas[report_type]["generator"] == "generic_run"
     assert [c["dueDate"] for c in bahamas["BS_C10"]["filingCalendar"]] == ["2026-09-15"]
 

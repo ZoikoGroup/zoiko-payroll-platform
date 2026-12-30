@@ -6993,6 +6993,22 @@ def generate_bs_nib_arrears(
 
 
 @payroll_router.post(
+    "/bahamas/reports/wage-register", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Bahamas payroll wage register and final pay report for one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bs_wage_register(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bs_wage_register(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/tt/reports/td4", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a Trinidad and Tobago TD4 certificate for one employee and calendar year",
     dependencies=[Depends(get_current_payroll_operator)],

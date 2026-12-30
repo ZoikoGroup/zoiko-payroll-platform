@@ -103,6 +103,11 @@ def _template_lacks_sections(db, template, components):
     return False
 
 
+# Templates deliberately retired: a Superseded version of these is never re-seeded as a new Draft.
+# BS-NIB (per-employee NIB statement) is replaced by BS-C10, the employer NIB return in the 2026-12-17 catalogue.
+RETIRED_TEMPLATE_KEYS = frozenset({"BS-NIB"})
+
+
 def _seed_template(db, *, template_key, name, report_type, country, reporting_year, document_scope, components, state=None,
                    description=None, regulatory_authority=None, effective_from=None, source_references=None):
     """`components` = [(component_key, label, [(field_key, label, field_type, data_source_kind, source_column, aggregation), ...])]
@@ -133,8 +138,10 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
     way; a Super Admin approves and activates the new version as usual
     (supersede the old Active one first). A released version that already
     has every section and field (renamed or relabelled by a Super Admin or
-    not), a Superseded (retired) one and a Draft a person edited are left
-    alone.
+    not), a Superseded one that a later version replaced (or that is listed in
+    RETIRED_TEMPLATE_KEYS) and a Draft a person edited are left alone. A
+    Superseded version with no Published/Active version gets the next version
+    in Draft (2026-12-30), because otherwise the form is gone for good.
     """
     versions = db.query(ReportTemplate).filter(ReportTemplate.template_key == template_key).all()
     latest = max(versions, key=lambda t: (_version_key(t.version), t.id)) if versions else None
@@ -149,6 +156,14 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
             version = _next_version([t.version for t in versions])
             print(f"  NEW VERSION {template_key} v{version} (Draft) — v{latest.version} is {latest.status} and lacks "
                   f"sections of the current definition; v{latest.version} is not changed.")
+        elif (latest.status == "Superseded" and template_key not in RETIRED_TEMPLATE_KEYS
+              and not any(t.status in ("Published", "Active") for t in versions)):
+            # 2026-12-30 (Bahamas C10): the only released version was superseded and nothing replaced it, so the
+            # form had gone from every organisation and Superseded is final. Seed the next version in Draft for a
+            # Super Admin to approve and activate; the superseded version stays as history.
+            version = _next_version([t.version for t in versions])
+            print(f"  NEW VERSION {template_key} v{version} (Draft) — v{latest.version} is Superseded with no live "
+                  f"version; v{latest.version} is not changed.")
         else:
             print(f"  SKIP {template_key} v{latest.version} — already {latest.status} (id={latest.id}); not re-seeding.")
             return latest
@@ -162,6 +177,7 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
     expected = _expected_template_columns(name, report_type, country, state, reporting_year, document_scope, description,
                                           regulatory_authority, effective_from, source_references)
     have_components, have_fields = _existing_template_rows(db, existing) if existing is not None else ({}, {})
+    edited_by_person = existing is not None and existing.content_editor_id is not None   # read before any write
     writes = 0
     if existing is not None and all(_same(getattr(existing, col), val) for col, val in expected.items()):
         template = existing
@@ -200,6 +216,14 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
                 ), actor_id=None,
             )
             writes += 1
+    # A section the definition no longer has is removed from a Draft no person edited (2026-12-30: the Bahamas
+    # wage register became a monthly form); a hand-edited Draft keeps everything.
+    if existing is not None and not edited_by_person:
+        wanted = {c[0] for c in components}
+        for component_key, component in have_components.items():
+            if component_key not in wanted:
+                service.delete_report_component(db, component.id, actor_id=None)
+                writes += 1
     if existing is not None and writes == 0:
         print(f"  unchanged {template_key} v{template.version} (id={template.id}, Draft); already up to date.")
     else:
@@ -1027,24 +1051,23 @@ def _bs_templates():
                      ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
                  ]),
              ]),
-        dict(template_key="BS-WAGE-REGISTER", name="Wage Payment and Accounts Register", report_type="BS_WAGE_REGISTER",
-             document_scope="AGGREGATE",
-             description="Continuous wage register, one row per employee per payroll run (retain at least 3 years).",
+        # 2026-12-30 (catalogue Bahamas D): a monthly "payroll wage register and final pay report" built by
+        # generate_bs_wage_register (NIB contribution wage apart from gross, final pay of leavers); the fields below
+        # are real-column placeholders, same convention as BS-C10.
+        dict(template_key="BS-WAGE-REGISTER", name="Payroll Wage Register and Final Pay Report",
+             report_type="BS_WAGE_REGISTER", document_scope="AGGREGATE",
+             description="Monthly: per employee basic pay, overtime, other pay, gross, the NIB contribution wage apart "
+                         "from gross, NIB, deductions and net pay, plus the final pay of employees who left in the "
+                         "month (retain at least 3 years).",
              components=[
-                 ("employer_info", "Employer Information", employer[2] + period),
-                 employee,
-                 ("earnings", "Wages", [
-                     ("gross_pay", "Gross Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 employer,
+                 ("register", "Register Totals", [
+                     ("total_employee_count", "Employees Paid", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_gross", "Gross Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_nib_wage", "NIB Contribution Wage", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_net", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                     ("leaver_count", "Employees Who Left", "number", "PAYSLIP_ITEM", "gross_pay", None),
                  ]),
-                 ("deductions", "Deductions and Net Pay", [
-                     ("social_security", "NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
-                     ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
-                     ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
-                 ]),
-                 ("employer_contributions", "NIB (Employer)", [
-                     ("employer_social_security", "NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
-                 ]),
-                 run_totals,
              ]),
         dict(template_key="BS-BANK-PAYMENT", name="Employee Bank Payment Statement", report_type="BS_BANK_PAYMENT",
              document_scope="AGGREGATE",
@@ -2221,7 +2244,7 @@ def _ky_templates(employer) -> list:
                          "insurer. Report only - payroll does not deduct the premium.",
              components=[employer, ("totals", "Premiums and Recovery", [
                  ("total_premium", "Premiums", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                 ("total_recovered", "Recovered from Employees", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_recovered", "Employee Share (to recover)", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                  ("total_employer_cost", "Employer Cost", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                  ("total_paid", "Paid to the Insurer", "currency", "PAYSLIP_ITEM", "gross_pay", None),
              ])]),
