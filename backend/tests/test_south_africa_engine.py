@@ -397,3 +397,19 @@ def test_wrong_data_still_blocks_with_the_defaults_on():
     with pytest.raises(za.ZACalculationBlockedError) as exc:
         za.calculate(_f1_context(za_components={"MYSTERY": "100"}, gross="50100"))
     assert exc.value.key == "za_components"
+
+
+# ── South Africa reports P1 (2026-12-30): the specimen pack's worked example ────────────────────────────────────────
+def test_specimen_thabo_r42000_matches_the_2026_27_pack():
+    """Specimen: R42,000 a month, medical scheme with one dependant, R3,150 (7.5%) retirement fund -> PAYE R6,576.25,
+    UIF R177.12 each side (capped), SDL R420.00. The report forms read exactly these payslip figures."""
+    retirement = json.loads((F1.parent / "retirement_contribution_within_limits.json").read_text(encoding="utf-8"))
+    profile = {**_f1_context().za_statutory_profile.__dict__, "za_medical_scheme_member": True,
+               "za_medical_dependants": 1}
+    out = za.calculate(_f1_context(gross="42000", basic="42000", za_statutory_profile=profile,
+                                   za_retirement_fund_contribution="3150",
+                                   slabs=retirement["context"]["slabs"]))
+    assert out["tds"] == Decimal("6576.25")
+    assert out["employee_esi"] == Decimal("177.12") and out["employer_esi"] == Decimal("177.12")
+    assert out["employer_payroll_tax"] == Decimal("420.00")
+    assert out["employee_pension"] == Decimal("3150")

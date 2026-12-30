@@ -360,3 +360,41 @@ def test_filing_routes_are_registered_behind_the_dormancy_guard():
                                           "coida", "variances")):
             deps = {getattr(d.call, "__name__", "") for d in route.dependant.dependencies}
             assert "_za_org" in deps, route.path
+
+
+# ── South Africa reports P1 (2026-12-30): calendar and UI-19 reason ─────────────────────────────────────────────────
+def test_report_due_dates_follow_the_specimen_calendar():
+    from app.modules.payroll import south_africa_reports as zr
+
+    # 7 Mar 2027 is a Sunday -> Friday 5 Mar; 7 Nov 2026 is a Saturday -> Friday 6 Nov; 7 Oct 2026 is a Wednesday.
+    assert zr.monthly_due_date(2027, 2) == date(2027, 3, 5)
+    assert zr.monthly_due_date(2026, 10) == date(2026, 11, 6)
+    assert zr.monthly_due_date(2026, 9) == date(2026, 10, 7)
+    assert zr.monthly_due_date(2026, 12) == date(2027, 1, 7)
+    # A public holiday on the 7th moves it back too.
+    assert zr.monthly_due_date(2026, 9, holidays={date(2026, 10, 7)}) == date(2026, 10, 6)
+    assert zr.tax_year_months(2027)[0] == (2026, 3) and zr.tax_year_months(2027)[-1] == (2027, 2)
+    assert zr.emp501_interim_due(2027) == date(2026, 10, 31) and zr.emp501_annual_due(2027) == date(2027, 5, 31)
+
+
+def test_za_filing_calendar_2026_27_seed_rows():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "seed_statutory_report_templates.py"
+    spec = importlib.util.spec_from_file_location("seed_templates", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    rows = module.za_filing_calendar_2026_27()
+    assert len(rows) == 12 * 3 + 3
+    by_key = {(r[0], r[1]): r[3] for r in rows}
+    assert by_key[("ZA_EMP201", "2026-09")] == date(2026, 10, 7)
+    assert by_key[("ZA_UI19", "2027-02")] == date(2027, 3, 5)
+    assert by_key[("ZA_EMP501_INTERIM", "INTERIM")] == date(2026, 10, 31)
+    assert by_key[("ZA_IRP5", "ANNUAL")] == date(2027, 5, 31)
+
+
+def test_ui19_reason_is_an_optional_employee_choice():
+    from app.modules.payroll.employee_validation import ZAEmployeeValidation
+
+    spec = ZAEmployeeValidation.FIELD_SPECS["za_ui19_reason"]
+    assert spec["required"] is False and "Resigned" in spec["choices"] and "Retrenched" in spec["choices"]

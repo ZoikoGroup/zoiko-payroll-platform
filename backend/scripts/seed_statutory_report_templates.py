@@ -242,6 +242,25 @@ def jm_filing_calendar_2026():
     return rows
 
 
+def za_filing_calendar_2026_27():
+    """(report_type, period_key, period_label, due_date) for South Africa's 2026/27 tax year (1 March 2026 - 28
+    February 2027; South Africa reports P1, 2026-12-30), per the specimen pack: EMP201, the UIF declaration and UI-19
+    by the 7th of the next month, moved back to the preceding business day (no 7th in this year is a public holiday,
+    so only weekends move it); the interim EMP501 by 31 October 2026; the annual EMP501 and the IRP5 / IT3(a)
+    certificates by 31 May 2027. The reports work out the same dates (south_africa_reports)."""
+    from app.modules.payroll import south_africa_reports as zr
+
+    rows = []
+    for year, month in zr.tax_year_months(2027):
+        for report_type in ("ZA_EMP201", "ZA_UIF_DECLARATION", "ZA_UI19"):
+            rows.append((report_type, f"{year}-{month:02d}", zr.month_label(year, month),
+                         zr.monthly_due_date(year, month)))
+    rows.append(("ZA_EMP501_INTERIM", "INTERIM", "March - August 2026", zr.emp501_interim_due(2027)))
+    for report_type in ("ZA_EMP501_ANNUAL", "ZA_IRP5"):
+        rows.append((report_type, "ANNUAL", "Tax year 2027 (March 2026 - February 2027)", zr.emp501_annual_due(2027)))
+    return rows
+
+
 def bs_filing_calendar_2026():
     """(report_type, period_key, period_label, due_date) for The Bahamas's
     2026 C10 returns: the C10 for month M (and its NIB payment) is due on
@@ -3858,6 +3877,16 @@ def seed_south_africa(db):
             reporting_year=ZA_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"],
             description=t["description"], regulatory_authority="SARS",
             source_references="ZP-ZA-ENG-001 v1.0 §9 / §12"))
+    print("Seeding South Africa 2026/27 filing calendar (EMP201, UIF, UI-19, EMP501, IRP5)...")
+    za_rows = za_filing_calendar_2026_27()
+    for report_type, period_key, period_label, due in za_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="ZA", reportType=report_type, reportingYear=ZA_TEMPLATE_YEAR,
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  seeded {len(za_rows)} South Africa due dates (Draft).")
     return seeded
 
 

@@ -1940,6 +1940,9 @@ def za_national_id_is_valid(value) -> bool:
     return total % 10 == 0
 
 
+from app.modules.payroll.south_africa_reports import UI19_REASONS as _ZA_UI19_REASONS  # noqa: E402
+
+
 class ZAEmployeeValidation(EmployeeValidationStrategy):
     """South Africa (ZP-ZA-ENG-001 Phase 5) - identity and bank validation.
 
@@ -1980,6 +1983,9 @@ class ZAEmployeeValidation(EmployeeValidationStrategy):
             "pattern": re.compile(r"^\d{7,11}$"),
             "error": "Account number must be 7-11 digits.",
         },
+        # Why the employee left, for the UI-19 (South Africa reports P1, 2026-12-30). Report-only: payroll never
+        # reads it; the UI-19 says when a leaver has none.
+        "za_ui19_reason": {"required": False, "choices": list(_ZA_UI19_REASONS)},
     }
 
     @classmethod
