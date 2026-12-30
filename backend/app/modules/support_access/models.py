@@ -64,7 +64,9 @@ SCOPE_ENTITY = "entity"             # one legal entity's workers
 SCOPE_PAY_GROUP = "pay_group"       # one pay group's workers
 SCOPE_EMPLOYEES = "employees"       # up to 10 named workers
 SCOPE_TENANT = "tenant"             # break-glass only: tenant-wide, id+contact
-SCOPE_TYPES = (SCOPE_DIAGNOSTICS, SCOPE_ENTITY, SCOPE_PAY_GROUP, SCOPE_EMPLOYEES)
+SCOPE_MODULES = "modules"             # chosen Org Admin modules, read-only (2026-12-30; support_access/modules.py)
+# The request form offers modules only; the older record scopes stay valid for history, tests and the API.
+SCOPE_TYPES = (SCOPE_MODULES, SCOPE_DIAGNOSTICS, SCOPE_ENTITY, SCOPE_PAY_GROUP, SCOPE_EMPLOYEES)
 
 # ── Break-glass review outcomes ──────────────────────────────────────────────
 REVIEW_JUSTIFIED = "justified"
@@ -105,6 +107,8 @@ class SupportAccessGrant(Base):
     # at tenant approval; never returned to the operator.
     requested_employee_codes = Column(JSON, nullable=True)
     allowed_field_classes = Column(JSON, nullable=True)
+    # Scope "modules": the Org Admin module keys granted (narrowed by the organization on approval).
+    scope_modules = Column(JSON, nullable=True)
 
     requested_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     approval_expires_at = Column(DateTime, nullable=True)

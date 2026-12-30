@@ -506,5 +506,84 @@ def test_diagnostics_session_reads_organization_settings_but_no_worker_data(clie
                  f"/api/payroll/compliance/jurisdiction-packs?country={(me['jurisdiction'] or {}).get('code') or 'IN'}"):
         resp = client.get(path, headers=h)
         assert resp.status_code == 200, (path, resp.status_code, resp.text[:200])
-    for path in ("/api/payroll/employees", "/api/payroll/payslips"):
+    for path in ("/api/payroll/employees", "/api/payroll/payslips", "/api/organizations/me/detail"):
+        assert client.get(path, headers=h).status_code == 403, path   # module routes stay closed to older scopes
+
+
+def _support_headers(client, world, gid):
+    creds = client.get(f"{SA_BASE}/{gid}/credentials", headers=world.headers("SP")).json()
+    token = client.post("/api/auth/login", json={"email": creds["username"],
+                                                 "password": creds["password"]}).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_module_scope_is_requested_by_module_and_can_only_be_narrowed(client, world):
+    """Support Access by module (2026-12-30): the request lists Org Admin modules; the organization can
+    remove modules on approval, never add one."""
+    config = client.get(f"{SA_BASE}/config", headers=world.headers("SP")).json()
+    assert [m["key"] for m in config["modules"]][:3] == ["dashboard", "organization", "employees"]
+    assert "modules" in config["scopeTypes"]
+    assert _request(client, world, scopeType="modules", modules=[]).status_code == 400
+    assert _request(client, world, scopeType="modules", modules=["billing"]).status_code == 400
+    gid = _request(client, world, scopeType="modules", modules=["payslips", "employees", "employees"]).json()["id"]
+    pending = client.get(f"{ORG_BASE}/", headers=world.headers("TA")).json()
+    row = next(g for g in pending["pending"] if g["id"] == gid)
+    assert [m["key"] for m in row["modules"]] == ["employees", "payslips"]          # sidebar order, no duplicates
+    assert {m["key"] for m in pending["moduleChoices"]} >= {"employees", "payslips", "reports"}
+    assert _approve(client, world, gid, modules=["employees", "reports"]).status_code == 400   # never widened
+    assert _approve(client, world, gid, modules=[]).status_code == 400
+    approved = _approve(client, world, gid, modules=["employees"]).json()
+    assert approved["status"] == "approved" and [m["key"] for m in approved["modules"]] == ["employees"]
+    assert approved["scopeLabel"] == "Read-only: Employees"
+
+
+def test_module_session_reads_only_its_granted_modules_of_its_own_organization(client, world):
+    """Tenant isolation for a module grant: only the organization's own data, only the granted modules,
+    read-only, unmapped routes refused, sensitive fields kept out, revocation ends it at once."""
+    gid = _request(client, world, scopeType="modules",
+                   modules=["employees", "organization", "payroll_runs"]).json()["id"]
+    _approve_and_start(client, world, gid, modules=["employees", "organization"])
+    h = _support_headers(client, world, gid)
+    me = client.get("/api/auth/me", headers=h).json()["support_session"]
+    assert me["scopeType"] == "modules" and [m["key"] for m in me["modules"]] == ["organization", "employees"]
+
+    # Granted modules (and the shared organization header) can be read.
+    assert client.get("/api/organizations/me", headers=h).status_code == 200
+    assert client.get("/api/payroll/jurisdictions/entitled", headers=h).status_code == 200   # shared country list
+    detail = client.get("/api/organizations/me/detail", headers=h)
+    assert detail.status_code == 200, detail.text[:200]           # an operator-only page, open to this module
+    staff = client.get("/api/payroll/employees", headers=h)
+    assert staff.status_code == 200
+    body = staff.text
+    assert world.employees["A1"].employee_code in body
+    for leaked in (world.employees["B1"].employee_code, "GB00SYNTH12345678", "SYNTHPAN01"):
+        assert leaked not in body                                   # other tenant, bank, tax: never sent
+
+    # Another organization's record, or naming it, is refused.
+    assert client.get(f"/api/payroll/employees/{world.employees['B1'].id}", headers=h).status_code in (403, 404)
+    assert client.get("/api/payroll/employees", headers=h,
+                      params={"organization_id": world.orgs["B"].id}).status_code in (400, 403, 404)
+    # Modules not granted (Payroll Runs was removed on approval), and unmapped routes, are refused.
+    for path in ("/api/payroll/runs", "/api/payroll/attendance/short-days", "/api/payroll/policy/active",
+                 "/api/billing/my-subscription", f"{ORG_BASE}/"):
         assert client.get(path, headers=h).status_code == 403, path
+    # Read-only: no write, no export, even inside a granted module.
+    assert client.post("/api/payroll/employees", headers=h, json={"name": "X"}).status_code == 403
+    assert client.put("/api/organizations/me", headers=h, json={"organizationName": "X"}).status_code == 403
+    assert client.get("/api/payroll/runs/1/download", headers=h).status_code == 403
+
+    # The organization revokes: the next request is signed out.
+    assert client.post(f"{ORG_BASE}/{gid}/revoke", headers=world.headers("TA"),
+                       json={"reason": "Done"}).json()["status"] == "revoked"
+    assert client.get("/api/payroll/employees", headers=h).status_code == 401
+
+    # A Payroll Runs grant names the people on its pages (the employee list, strict fields) but cannot open a
+    # profile, which needs the Employees module.
+    gid2 = _request(client, world, scopeType="modules", modules=["payroll_runs"]).json()["id"]
+    _approve_and_start(client, world, gid2)
+    h2 = _support_headers(client, world, gid2)
+    assert client.get("/api/payroll/runs", headers=h2).status_code == 200
+    listing = client.get("/api/payroll/employees", headers=h2)
+    assert listing.status_code == 200 and "GB00SYNTH12345678" not in listing.text
+    assert client.get(f"/api/payroll/employees/{world.employees['A1'].id}", headers=h2).status_code == 403
+

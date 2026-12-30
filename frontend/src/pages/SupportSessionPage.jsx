@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Clock, LogOut, ShieldCheck } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ArrowRight } from "lucide-react";
 import { api } from "../service/api";
-import { apiFetch, clearSession, getStoredUser } from "../api/client";
 import { FIELD_CLASS_LABELS } from "../service/supportAccessService";
-import { formatCountdown, formatDateTime, msUntil } from "../utils/time";
+import { msUntil } from "../utils/time";
 import useNow from "../utils/useNow";
+import { PageLoading } from "../components/LazyPage";
+import { SupportLayout } from "../components/SupportShell";
+import { SUPPORT_MODULE_ROUTES, useSupportSession } from "../utils/supportSession";
 
-// The only screen a temporary support login (role support_temp) can use: a
-// read-only view of the employee records its grant covers. The server decides
-// which records and which fields arrive (grant scope + field projection);
-// this page just renders what it is given and never offers an edit or export.
+// The landing screen of a temporary support login (role support_temp). A "modules" grant (2026-12-30)
+// opens the organization's own Org Admin pages for the approved modules, view-only (components/
+// SupportShell.jsx); this overview lists them. A session from an older request (diagnostics, entity,
+// pay group, named employees, emergency) keeps its own records / settings view below.
 function label(key) {
   return key.replace(/([A-Z])/g, " $1").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 }
@@ -95,22 +97,13 @@ function OrganizationSettings({ country }) {
   );
 }
 
-export default function SupportSessionPage() {
-  const navigate = useNavigate();
-  const user = getStoredUser();
+function LegacySessionView({ session }) {
   const now = useNow(1000);
-  const [session, setSession] = useState(null);
   const [rows, setRows] = useState(null);
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState(null);
   const [ended, setEnded] = useState(false);
   const [view, setView] = useState(null);
-
-  useEffect(() => {
-    apiFetch("/api/auth/me")
-      .then((me) => setSession(me?.support_session || null))
-      .catch(() => setSession(null));
-  }, []);
 
   const diagnostics = session?.scopeType === "diagnostics";
   useEffect(() => {
@@ -127,66 +120,12 @@ export default function SupportSessionPage() {
       });
   }, [session, diagnostics]);
   const tab = view || (diagnostics ? "settings" : "records");
-
   const remaining = session?.expiresAt ? msUntil(session.expiresAt, now) : null;
   const expired = ended || (remaining != null && remaining <= 0);
-
-  async function signOut() {
-    try {
-      await apiFetch("/api/auth/logout", { method: "POST", body: {} });
-    } catch {
-      // the session may already have ended
-    }
-    clearSession();
-    navigate("/login", { replace: true });
-  }
-
   const fields = (session?.allowedFieldClasses || []).map((c) => FIELD_CLASS_LABELS[c] || c);
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="mx-auto max-w-5xl space-y-4 p-4 sm:p-6">
-        <div className="rounded-xl border border-warning/40 bg-warning-light p-4 text-sm">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="flex items-center gap-2 text-base font-semibold text-foreground">
-                <ShieldCheck size={18} className="text-warning" />
-                Support session{session?.organizationName ? ` · ${session.organizationName}` : ""}
-                {session?.isBreakGlass && (
-                  <span className="rounded-full bg-error-light px-2 py-0.5 text-xs font-semibold text-error">Emergency</span>
-                )}
-              </p>
-              <p className="mt-1 text-foreground-secondary">
-                Temporary, read-only login ({user?.email}). Every request is recorded in the organization&apos;s audit trail.
-              </p>
-            </div>
-            <div className="flex items-center gap-3">
-              {remaining != null && (
-                <span className={`flex items-center gap-1.5 text-lg font-semibold tabular-nums ${expired ? "text-error" : "text-foreground"}`}
-                  title={`Ends ${formatDateTime(session.expiresAt)}`}>
-                  <Clock size={16} /> {expired ? "Ended" : formatCountdown(remaining)}
-                </span>
-              )}
-              <button type="button" onClick={signOut}
-                className="flex items-center gap-1.5 rounded-lg bg-warning px-3 py-1.5 font-medium text-white hover:opacity-90">
-                <LogOut size={14} /> End session
-              </button>
-            </div>
-          </div>
-          {session && (
-            <dl className="mt-3 grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2 lg:grid-cols-4">
-              <div><dt className="text-foreground-muted">Ticket</dt><dd className="font-mono text-foreground">{session.ticketReference || "—"}</dd></div>
-              <div><dt className="text-foreground-muted">Reason</dt><dd className="text-foreground">{session.reason || "—"}</dd></div>
-              <div><dt className="text-foreground-muted">Scope</dt><dd className="text-foreground">{session.scope || "—"}</dd></div>
-              <div><dt className="text-foreground-muted">Fields you may see</dt><dd className="text-foreground">{diagnostics ? "Settings only" : fields.join(", ") || "—"}</dd></div>
-              <div><dt className="text-foreground-muted">Organization</dt><dd className="text-foreground">{session.organizationCode ? `Code ${session.organizationCode}` : "—"}{session.jurisdiction ? ` · ${session.jurisdiction.name}` : ""}</dd></div>
-              {!diagnostics && session.recordsInScope != null && (
-                <div><dt className="text-foreground-muted">Records in scope</dt><dd className="text-foreground">{session.recordsInScope}</dd></div>
-              )}
-            </dl>
-          )}
-        </div>
-
+    <div className="space-y-4">
         {expired && (
           <div role="status" className="rounded-xl border border-border bg-surface p-4 text-sm text-foreground">
             This support session has ended. Sign out and ask for a new request if more time is needed.
@@ -246,7 +185,71 @@ export default function SupportSessionPage() {
             </div>
           </div>
         ))}
-      </div>
     </div>
+  );
+}
+
+function SessionDetails({ session }) {
+  const modules = session.scopeType === "modules";
+  const fields = (session.allowedFieldClasses || []).map((c) => FIELD_CLASS_LABELS[c] || c);
+  return (
+    <dl className="grid gap-x-6 gap-y-2 rounded-xl border border-border-light bg-surface p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+      <div><dt className="text-xs text-foreground-muted">Organization</dt><dd className="text-foreground">{session.organizationName || "—"}{session.organizationCode ? ` · Code ${session.organizationCode}` : ""}{session.jurisdiction ? ` · ${session.jurisdiction.name}` : ""}</dd></div>
+      <div><dt className="text-xs text-foreground-muted">Ticket</dt><dd className="font-mono text-foreground">{session.ticketReference || "—"}</dd></div>
+      <div><dt className="text-xs text-foreground-muted">Reason</dt><dd className="text-foreground">{session.reason || "—"}</dd></div>
+      <div><dt className="text-xs text-foreground-muted">Scope</dt><dd className="text-foreground">{session.scope || "—"}</dd></div>
+      <div><dt className="text-xs text-foreground-muted">Employee fields you may see</dt><dd className="text-foreground">{session.scopeType === "diagnostics" ? "Settings only" : fields.join(", ") || "—"}</dd></div>
+      {!modules && session.recordsInScope != null && (
+        <div><dt className="text-xs text-foreground-muted">Records in scope</dt><dd className="text-foreground">{session.recordsInScope}</dd></div>
+      )}
+    </dl>
+  );
+}
+
+export default function SupportSessionPage() {
+  const session = useSupportSession();
+  if (session === undefined) return <SupportLayout session={null}><PageLoading /></SupportLayout>;
+  if (!session) {
+    return (
+      <SupportLayout session={null}>
+        <p className="rounded-xl border border-border bg-surface p-4 text-sm text-foreground">
+          This support session has ended. Sign out and ask for a new request if more time is needed.
+        </p>
+      </SupportLayout>
+    );
+  }
+  const modules = session.modules || [];
+  return (
+    <SupportLayout session={session}>
+      <div className="space-y-4">
+        <p className="text-sm text-foreground-secondary">
+          Temporary, view-only login. Every page you open is recorded in the organization&apos;s audit trail.
+        </p>
+        <SessionDetails session={session} />
+        {session.scopeType === "modules" ? (
+          <section aria-label="Modules you can view">
+            <h2 className="mb-2 text-base font-semibold text-foreground">Modules you can view</h2>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {modules.map((m) => (
+                <Link key={m.key} to={SUPPORT_MODULE_ROUTES[m.key]?.[0] || "/support-session"}
+                  className="group rounded-xl border border-border-light bg-surface p-4 text-sm hover:border-blue-500"
+                  data-testid={`support-module-card-${m.key}`}>
+                  <span className="flex items-center justify-between font-semibold text-foreground">
+                    {m.label} <ArrowRight size={15} className="text-foreground-muted group-hover:text-blue-600" aria-hidden="true" />
+                  </span>
+                  <span className="mt-1 block text-xs text-foreground-secondary">{m.description}</span>
+                </Link>
+              ))}
+            </div>
+            <p className="mt-3 text-xs text-foreground-secondary">
+              View only: you can open these pages and switch their tabs; adding, editing, deleting, approving,
+              uploading and downloading are not available in a support session.
+            </p>
+          </section>
+        ) : (
+          <LegacySessionView session={session} />
+        )}
+      </div>
+    </SupportLayout>
   );
 }

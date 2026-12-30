@@ -371,8 +371,10 @@ def generate_ticket_reference(db: Session) -> str:
 def request_grant(db: Session, actor, *, organization_id: int, reason: str, ticket_reference: Optional[str],
                   minutes: int, scope_type: str, scope_entity_id: Optional[int] = None,
                   scope_pay_group_id: Optional[int] = None,
-                  employee_codes: Optional[Iterable[str]] = None, request=None) -> M.SupportAccessGrant:
+                  employee_codes: Optional[Iterable[str]] = None, modules: Optional[Iterable[str]] = None,
+                  request=None) -> M.SupportAccessGrant:
     from app.modules.organizations.models import LegalEntity, PayGroup
+    from app.modules.support_access import modules as support_modules
 
     if _role(actor) not in REQUESTER_ROLES or actor.organization_id is not None:
         raise ForbiddenException("Only platform support roles can request support access.")
@@ -407,7 +409,15 @@ def request_grant(db: Session, actor, *, organization_id: int, reason: str, tick
                 request=request, status_code=409, code="SUPPORT_ACCESS_NO_APPROVER")
 
     codes: List[str] = []
-    if scope_type == M.SCOPE_ENTITY:
+    chosen_modules: List[str] = []
+    if scope_type == M.SCOPE_MODULES:
+        try:
+            chosen_modules = list(support_modules.clean_modules(modules))
+        except ValueError as exc:
+            raise BadRequestException(str(exc))
+        if not chosen_modules:
+            raise BadRequestException("Choose at least one module the support login may view.")
+    elif scope_type == M.SCOPE_ENTITY:
         entity = db.query(LegalEntity).filter(LegalEntity.id == scope_entity_id).first()
         if entity is None or entity.organization_id != organization_id:
             raise BadRequestException("Choose one of the organization's legal entities.")
@@ -436,6 +446,7 @@ def request_grant(db: Session, actor, *, organization_id: int, reason: str, tick
         scope_entity_id=scope_entity_id if scope_type == M.SCOPE_ENTITY else None,
         scope_pay_group_id=scope_pay_group_id if scope_type == M.SCOPE_PAY_GROUP else None,
         requested_employee_codes=codes or None,
+        scope_modules=chosen_modules or None,
         allowed_field_classes=list(DEFAULT_FIELD_CLASSES),
         requested_at=now,
         approval_expires_at=now + timedelta(minutes=settings.SUPPORT_ACCESS_APPROVAL_WINDOW_MINUTES),
@@ -445,7 +456,7 @@ def request_grant(db: Session, actor, *, organization_id: int, reason: str, tick
     db.flush()
     audit(db, EV_REQUESTED, grant, actor=actor, reason=reason, request=request,
           detail={"ticket": ticket_reference, "minutes": minutes, "scopeType": scope_type,
-                  "employeeCodeCount": len(codes)},
+                  "employeeCodeCount": len(codes), "modules": chosen_modules},
           commit=False)
     db.commit()
     db.refresh(grant)
@@ -495,12 +506,24 @@ def temp_session_summary(db: Session, temp_user) -> Optional[dict]:
         "organizationCode": getattr(org, "organization_code", None), "jurisdiction": jurisdiction,
         "ticketReference": grant.ticket_reference, "reason": grant.reason, "scope": scope_label(grant),
         "scopeType": grant.scope_type, "recordsInScope": records,
+        "modules": module_views(grant),
         "allowedFieldClasses": list(grant.allowed_field_classes or []), "expiresAt": z(grant.expires_at),
         "isBreakGlass": bool(grant.is_break_glass), "status": grant.status,
     }
 
 
+def module_views(grant: M.SupportAccessGrant) -> List[dict]:
+    """The granted modules, in sidebar order, with their labels (scope "modules" only; [] otherwise)."""
+    from app.modules.support_access.modules import SUPPORT_MODULES
+
+    granted = set(grant.scope_modules or []) if grant.scope_type == M.SCOPE_MODULES else set()
+    return [{"key": k, "label": label, "description": text} for k, label, text in SUPPORT_MODULES if k in granted]
+
+
 def scope_label(grant: M.SupportAccessGrant) -> str:
+    if grant.scope_type == M.SCOPE_MODULES:
+        names = ", ".join(m["label"] for m in module_views(grant)) or "no modules"
+        return f"Read-only: {names}"
     return {
         M.SCOPE_DIAGNOSTICS: "Diagnostics (organization settings only, no employee records)",
         M.SCOPE_ENTITY: "One legal entity's employee records",
@@ -609,7 +632,8 @@ def resolve_codes(db: Session, grant: M.SupportAccessGrant) -> dict:
 
 def approve(db: Session, org_admin, grant_id: int, *, note: Optional[str] = None,
             field_classes: Optional[Iterable[str]] = None,
-            employee_ids: Optional[Iterable[int]] = None, request=None) -> M.SupportAccessGrant:
+            employee_ids: Optional[Iterable[int]] = None, modules: Optional[Iterable[str]] = None,
+            request=None) -> M.SupportAccessGrant:
     grant = _tenant_grant(db, org_admin, grant_id)
     if grant.status != M.PENDING:
         raise BadRequestException("This request is no longer waiting for approval.")
@@ -626,7 +650,21 @@ def approve(db: Session, org_admin, grant_id: int, *, note: Optional[str] = None
         classes.insert(0, "identifier")  # records cannot be told apart without it
 
     narrowed = False
-    if grant.scope_type == M.SCOPE_EMPLOYEES:
+    if grant.scope_type == M.SCOPE_MODULES:
+        from app.modules.support_access import modules as support_modules
+
+        requested = list(grant.scope_modules or [])
+        try:
+            chosen = list(support_modules.clean_modules(modules)) if modules is not None else requested
+        except ValueError as exc:
+            raise BadRequestException(str(exc))
+        if not set(chosen) <= set(requested):
+            raise BadRequestException("You can remove requested modules but never add others.")
+        if not chosen:
+            raise BadRequestException("Keep at least one module, or decline the request.")
+        narrowed = chosen != requested
+        grant.scope_modules = chosen
+    elif grant.scope_type == M.SCOPE_EMPLOYEES:
         resolved = {r["employeeId"] for r in resolve_codes(db, grant)["resolved"]}
         chosen = set(int(e) for e in employee_ids) if employee_ids is not None else set(resolved)
         if not chosen <= resolved:
@@ -643,7 +681,7 @@ def approve(db: Session, org_admin, grant_id: int, *, note: Optional[str] = None
     grant.allowed_field_classes = classes
     grant.scope_narrowed = narrowed
     audit(db, EV_TENANT_APPROVED, grant, actor=org_admin, reason=grant.approval_note, request=request,
-          detail={"fieldClasses": classes}, commit=False)
+          detail={"fieldClasses": classes, "modules": list(grant.scope_modules or [])}, commit=False)
     if narrowed:
         audit(db, EV_SCOPE_NARROWED, grant, actor=org_admin, request=request, commit=False)
     db.commit()
@@ -942,7 +980,9 @@ def grant_employee_scope(db: Session, principal) -> FrozenSet[int]:
     grant = live_grant_for_principal(db, principal)
     if grant is None:
         return frozenset()
-    if grant.scope_type == M.SCOPE_TENANT and grant.is_break_glass:
+    if grant.scope_type == M.SCOPE_MODULES or (grant.scope_type == M.SCOPE_TENANT and grant.is_break_glass):
+        # Modules: the organization's own employees (only the granted modules' routes are readable, and only
+        # the allowed field classes leave the API). Break-glass: tenant-wide, identifier + contact.
         from app.modules.payroll.models import PayrollEmployee
 
         return frozenset(r[0] for r in db.query(PayrollEmployee.id)

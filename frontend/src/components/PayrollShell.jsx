@@ -36,6 +36,8 @@ import DunningBanner from "./DunningBanner";
 import CountryFlag from "./jurisdiction/CountryFlag";
 import OrganizationSwitcher from "./OrganizationSwitcher";
 import { getCountryNameFromCode, normalizeCountryCode } from "../utils/currency";
+import SupportShell from "./SupportShell";
+import { getStoredUser } from "../api/client";
 
 // Tenant payroll operators only (ZP-PRIV A05: no platform role here).
 const OPERATOR_ROLES = new Set([ROLES.ORG_ADMIN, ROLES.PAYROLL_ADMIN]);
@@ -435,7 +437,7 @@ function Header({ onOpenMobileSidebar, onToggleCollapse, collapsed, menuButtonRe
   );
 }
 
-export default function PayrollShell({ children }) {
+function OrgPayrollShell({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
     if (typeof window === "undefined") return false;
@@ -504,4 +506,10 @@ export default function PayrollShell({ children }) {
       <AssistLauncher />
     </div>
   );
+}
+
+// A temporary support login (2026-12-30) sees the same pages inside the view-only SupportShell.
+export default function PayrollShell({ children }) {
+  if (getStoredUser()?.role === ROLES.SUPPORT_TEMP) return <SupportShell>{children}</SupportShell>;
+  return <OrgPayrollShell>{children}</OrgPayrollShell>;
 }

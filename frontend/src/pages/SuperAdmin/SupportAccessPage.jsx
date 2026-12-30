@@ -4,7 +4,7 @@ import { Copy, Check, Eye, EyeOff, ExternalLink, Loader2, ShieldAlert, RefreshCw
 import { getStoredUser } from "../../api/client";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import Modal from "../../components/Modal";
-import { SCOPE_HELP, SCOPE_LABELS, supportAccessOperator as svc } from "../../service/supportAccessService";
+import { SUPPORT_MODULES, supportAccessOperator as svc } from "../../service/supportAccessService";
 import { formatCountdown, formatDateTime, msUntil } from "../../utils/time";
 import useNow from "../../utils/useNow";
 
@@ -198,11 +198,8 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
   const [otherReason, setOtherReason] = useState("");
   const [ticket, setTicket] = useState("");
   const [minutes, setMinutes] = useState(15);
-  const [scopeType, setScopeType] = useState("diagnostics");
-  const [scopeOptions, setScopeOptions] = useState({ legalEntities: [], payGroups: [] });
-  const [entityId, setEntityId] = useState("");
-  const [groupId, setGroupId] = useState("");
-  const [codes, setCodes] = useState("");
+  // Scope: the Org Admin modules the read-only login may view (2026-12-30).
+  const [modules, setModules] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -210,18 +207,13 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
   const loadTicket = () => svc.ticketNumber().then((r) => setTicket(r.ticketReference)).catch(() => setTicket(""));
   useEffect(() => { loadTicket(); }, []);
 
-  // A different organization: its own entities and pay groups, scope reset.
+  // A different organization: the module choice starts again.
   const chooseTenant = useCallback((t) => {
     setTenant(t);
-    setEntityId("");
-    setGroupId("");
-    setScopeType("diagnostics");
-    setScopeOptions({ legalEntities: [], payGroups: [] });
+    setModules([]);
   }, []);
-  useEffect(() => {
-    if (!tenant) return;
-    svc.scopeOptions(tenant.id).then(setScopeOptions).catch(() => setScopeOptions({ legalEntities: [], payGroups: [] }));
-  }, [tenant]);
+  const moduleChoices = config?.modules?.length ? config.modules : SUPPORT_MODULES;
+  const toggleModule = (key) => setModules((m) => (m.includes(key) ? m.filter((k) => k !== key) : [...m, key]));
 
   const reasons = config?.reasons?.length ? config.reasons : DEFAULT_REASONS;
   const isOther = reasonChoice === "Other";
@@ -232,18 +224,15 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
     setBusy(true);
     setError(null);
     try {
-      const employeeCodes = codes.split(/[\s,;]+/).map((c) => c.trim()).filter(Boolean);
       const grant = await svc.request({
         organizationId: tenant.id,
         reason,
         ticketReference: ticket || undefined, // server generates one if this is empty
         minutes: Number(minutes),
-        scopeType,
-        scopeEntityId: scopeType === "entity" ? Number(entityId) : undefined,
-        scopePayGroupId: scopeType === "pay_group" ? Number(groupId) : undefined,
-        employeeCodes: scopeType === "employees" ? employeeCodes : undefined,
+        scopeType: "modules",
+        modules: moduleChoices.map((m) => m.key).filter((k) => modules.includes(k)),
       });
-      setCodes(""); // codes are never kept or shown back
+      setModules([]);
       loadTicket(); // a new number for the next request
       onCreated(grant);
     } catch (err) {
@@ -257,14 +246,8 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
   const missing = [];
   if (!tenant) missing.push("an organization");
   if (!reason.trim()) missing.push(isOther ? "a description of the reason" : "a reason");
-  if (tenant && scopeType === "entity" && !entityId) missing.push("a legal entity");
-  if (tenant && scopeType === "pay_group" && !groupId) missing.push("a pay group");
-  if (tenant && scopeType === "employees" && !codes.trim()) missing.push("at least one employee code");
+  if (tenant && modules.length === 0) missing.push("at least one module");
   const ready = missing.length === 0;
-  const scopeDisabled = {
-    entity: scopeOptions.legalEntities.length === 0,
-    pay_group: scopeOptions.payGroups.length === 0,
-  };
 
   return (
     <form onSubmit={submit} className={`${card} space-y-4`}>
@@ -307,51 +290,31 @@ function RequestForm({ config, initialCode, onCreated, narrow }) {
       {!tenant && (
         <p className="text-xs text-foreground-secondary">Choose the organization first; its scope choices appear here.</p>
       )}
-      {tenant && <fieldset className="space-y-2 text-sm">
-        <legend className="text-foreground-secondary">Scope — what the temporary login can see</legend>
-        {["diagnostics", "entity", "pay_group", "employees"].map((s) => (
-          <label key={s} className={`flex items-start gap-2 ${scopeDisabled[s] ? "opacity-50" : ""}`}>
-            <input
-              type="radio"
-              name="scope"
-              className="mt-1"
-              checked={scopeType === s}
-              disabled={Boolean(scopeDisabled[s])}
-              onChange={() => setScopeType(s)}
-            />
-            <span>
-              <span className="text-foreground">{SCOPE_LABELS[s]}</span>
-              {scopeDisabled[s] && (
-                <span className="text-foreground-secondary"> — none set up in this organization</span>
-              )}
-              <span className="block text-xs text-foreground-secondary">{SCOPE_HELP[s]}</span>
-            </span>
-          </label>
-        ))}
-        {scopeType === "entity" && (
-          <select className={input} value={entityId} onChange={(e) => setEntityId(e.target.value)} aria-label="Legal entity">
-            <option value="">Choose a legal entity</option>
-            {scopeOptions.legalEntities.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </select>
-        )}
-        {scopeType === "pay_group" && (
-          <select className={input} value={groupId} onChange={(e) => setGroupId(e.target.value)} aria-label="Pay group">
-            <option value="">Choose a pay group</option>
-            {scopeOptions.payGroups.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </select>
-        )}
-        {scopeType === "employees" && (
-          <textarea
-            className={input}
-            rows={2}
-            value={codes}
-            onChange={(e) => setCodes(e.target.value)}
-            placeholder={`Employee codes from the ticket, up to ${config?.maxEmployees || 10}, separated by commas`}
-            aria-label="Employee codes"
-          />
-        )}
+      {tenant && <fieldset className="space-y-2 text-sm" data-testid="support-module-scope">
+        <legend className="text-foreground-secondary">Scope — the organization&apos;s modules the temporary login can view (read-only)</legend>
+        <div className="flex flex-wrap gap-3 text-xs">
+          <button type="button" className="text-blue-600 hover:underline" onClick={() => setModules(moduleChoices.map((m) => m.key))}>Select all</button>
+          <button type="button" className="text-blue-600 hover:underline" onClick={() => setModules([])}>Clear</button>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {moduleChoices.map((m) => (
+            <label key={m.key} className={`flex items-start gap-2 rounded-lg border p-2 ${modules.includes(m.key) ? "border-blue-500 bg-blue-50/40" : "border-border-light"}`}>
+              <input type="checkbox" className="mt-1" checked={modules.includes(m.key)} onChange={() => toggleModule(m.key)}
+                data-testid={`support-module-${m.key}`} />
+              <span>
+                <span className="text-foreground">{m.label}</span>
+                <span className="block text-xs text-foreground-secondary">{m.description}</span>
+              </span>
+            </label>
+          ))}
+        </div>
         <p className="text-xs text-foreground-secondary">
-          Needs one approval, from {tenant.name}&apos;s administrator (they can narrow the scope and choose the fields).
+          View only: the login can open these modules and switch their tabs, but cannot add, edit, delete, approve,
+          upload or download anything. Employee bank, tax, salary and contact details stay hidden unless the
+          organization allows them.
+        </p>
+        <p className="text-xs text-foreground-secondary">
+          Needs one approval, from {tenant.name}&apos;s administrator (they can remove modules and choose the fields).
           After approval you have 60 minutes to press Start session; the {minutes}-minute clock starts then.
         </p>
       </fieldset>}

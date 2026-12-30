@@ -263,8 +263,17 @@ def _evaluate(
             return Decision.deny(TENANT_SCOPE_MISSING)
         return Decision.allow()
 
-    # 5b. Route-level principal list.
-    if principal.role not in policy.principals:
+    # 5b. Route-level principal list. A temporary support user may also READ a route outside the list
+    # when the route belongs to an Org Admin module (support_access/modules.py): step 8 then allows it
+    # only for a "modules" grant that includes that module. Older grant types stay on the list.
+    support_unlisted = False
+    if (principal.role == ROLE_SUPPORT_TEMP and principal.role not in policy.principals
+            and policy.action == ACT_READ and policy.method in ("GET", "HEAD")
+            and policy.data_class in (DC_WORKER, DC_TENANT_CONFIG)):
+        from app.modules.support_access.modules import is_mapped
+
+        support_unlisted = is_mapped(policy.path)
+    if principal.role not in policy.principals and not support_unlisted:
         if policy.action == ACT_EXPORT:
             # Every refused export is recorded as an export attempt (D.4).
             return Decision.deny(EXPORT_DENIED,
@@ -286,7 +295,7 @@ def _evaluate(
 
     # 8. Temporary support users: the live grant decides, on every request.
     if principal.role == ROLE_SUPPORT_TEMP:
-        denial = _support_temp_denial(principal, policy, db)
+        denial = _support_temp_denial(principal, policy, db, unlisted=support_unlisted)
         if denial is not None:
             return denial
 
@@ -350,7 +359,7 @@ SUPPORT_TEMP_SELF_ROUTES = frozenset({
 })
 
 
-def _support_temp_denial(principal: Principal, policy: RoutePolicy, db: Optional[Session]):
+def _support_temp_denial(principal: Principal, policy: RoutePolicy, db: Optional[Session], unlisted: bool = False):
     if db is None:
         return Decision.deny(GRANT_REQUIRED)
     from app.modules.support_access import models as SM
@@ -366,9 +375,24 @@ def _support_temp_denial(principal: Principal, policy: RoutePolicy, db: Optional
     except governance.RegionPolicyViolation:
         return Decision.deny("DATA_REGION_POLICY", detail="tenant data region differs from this deployment")
     if policy.data_class == DC_SELF:
-        if (policy.method, policy.path) not in SUPPORT_TEMP_SELF_ROUTES:
-            return Decision.deny(ACTION_NOT_PERMITTED, detail="temporary user self route")
+        if (policy.method, policy.path) in SUPPORT_TEMP_SELF_ROUTES:
+            return None
+        if grant.scope_type == SM.SCOPE_MODULES and policy.method in ("GET", "HEAD"):
+            from app.modules.support_access.modules import SHARED_PATHS
+
+            if policy.path in SHARED_PATHS:      # the organization header every Org Admin page reads
+                return None
+        return Decision.deny(ACTION_NOT_PERMITTED, detail="temporary user self route")
+    if grant.scope_type == SM.SCOPE_MODULES:
+        # Org Admin modules, read-only (2026-12-30): the route must belong to a granted module (or be a
+        # shared lookup). An unmapped route is refused (fail closed); write/export never got here (matrix).
+        from app.modules.support_access.modules import route_allowed
+
+        if not route_allowed(policy.path, grant.scope_modules or ()):
+            return Decision.deny(OBJECT_NOT_IN_SCOPE, detail="route outside the granted modules")
         return None
+    if unlisted:
+        return Decision.deny(ROLE_NOT_PERMITTED, detail="route not open to this grant's scope")
     if policy.data_class == DC_WORKER:
         if grant.scope_type == SM.SCOPE_DIAGNOSTICS:
             return Decision.deny(OBJECT_NOT_IN_SCOPE, detail="diagnostics grant has no worker scope")
@@ -568,6 +592,8 @@ def _support_temp_intent(request: Request, policy: RoutePolicy, principal: Princ
     from app.modules.support_access import service as support
 
     request.state.support_field_classes = support.allowed_field_classes(db, principal)
+    live = support.live_grant_for_principal(db, principal)
+    request.state.support_scope_type = getattr(live, "scope_type", None)
     audit_db = _Session(bind=db.get_bind())
     try:
         grant = support.live_grant_for_principal(audit_db, principal)
