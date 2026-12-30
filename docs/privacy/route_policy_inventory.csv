@@ -1150,7 +1150,7 @@ POST,/api/payroll/pr/reports/940,worker,create,940,org_admin|payroll_admin,tenan
 POST,/api/payroll/pr/reports/941,worker,create,941,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payroll_statutory_records|payslip_items,no,
 POST,/api/payroll/pr/reports/dtrh-quarterly,worker,create,dtrh-quarterly,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/pr/reports/w2pr,worker,create,w2pr,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
-POST,/api/payroll/pr/reports/w3pr,worker,create,w3pr,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payslip_items,no,
+POST,/api/payroll/pr/reports/w3pr,worker,create,w3pr,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/pr/reports/withholding-certificate,worker,create,withholding-certificate,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_pr_withholding_certificates|payslip_items,no,
 GET,/api/payroll/pr/withholding-certificates,worker,read,withholding-certificates,org_admin|payroll_admin|support_temp,tenant,,,payroll_pr_withholding_certificates,no,
 POST,/api/payroll/pr/withholding-certificates,worker,create,withholding-certificates,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_pr_withholding_certificates,no,
