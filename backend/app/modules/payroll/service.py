@@ -12473,6 +12473,8 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
         ("earnings", "Wages"), ("deductions", "Deductions and Net Pay"),
         ("employer_contributions", "NIB (Employer)"), ("totals", "Run Totals"),
+        # 2026-12-30: monthly wage register and final pay (generate_bs_wage_register).
+        ("register", "Register Totals"),
     ],
     "BS_BANK_PAYMENT": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
@@ -14023,6 +14025,7 @@ _CATALOG_GENERATORS = {
     **{("PR", t): "pr_certificate" for t in PR_WITHHOLDING_CERTIFICATE_REPORT_TYPES},
     ("BS", "BS_NIB_PAYMENT_EVIDENCE"): "bs_month",
     ("BS", "BS_NIB_ARREARS"): "bs_month",
+    ("BS", "BS_WAGE_REGISTER"): "bs_month",               # wage register and final pay, per month (2026-12-30)
     ("BS", "BS_NIB_ANNUAL_STATEMENT"): "bs_employee_year",
     # Caribbean reports P5 (2026-12-27): every Cayman Islands report is one employer-wide document a month.
     **{("KY", t): "ky_month" for t in ("KY_PENSION_SUBMISSION", "KY_PENSION_EVENTS", "KY_PENSION_RECON",
@@ -27280,6 +27283,74 @@ def generate_bs_nib_arrears(db: Session, organization_id: int, report_template_i
                        + [{"key": "period", "label": "Period", "value": label}],
         "formSections": built["formSections"],
         "validation": cr.bs_missing_employer_ids(nib_employer_number) + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_bs_wage_register(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """Payroll wage register and final pay report (2026-12-17 catalogue, Bahamas category D; 2026-12-30): for one
+    month, per employee the basic pay, overtime, other pay, gross, the NIB contribution wage apart from gross (capped
+    at the ceiling payroll used), NIB employee / employer, deductions and net, from finalized Bahamas payslips (never
+    Draft / Review); and the final pay of every employee whose leaving date is in the month."""
+    from app.modules.payroll import caribbean_reports as cr
+
+    template = _do_month_template(db, report_template_id, "BS_WAGE_REGISTER", "generate_bs_wage_register")
+    period_start, period_end = _gy_month_date_range(year, month)
+    items, _rows = _bs_month_nib_rows(db, organization_id, period_start, period_end)
+    label = _do_month_label(year, month)
+    z = Decimal("0")
+    pay_dates = {r.id: r.pay_date for r in db.query(PayrollRun).filter(
+        PayrollRun.organization_id == organization_id,
+        PayrollRun.id.in_({i.payroll_run_id for i in items} or {-1})).all()}
+    by_employee: dict = {}
+    for i in items:
+        by_employee.setdefault(i.employee_id, []).append(i)
+    people = _report_employees(db, organization_id, list(by_employee))
+
+    def sums(emp_items):
+        gross = sum((i.gross_pay or z for i in emp_items), z)
+        basic = sum((i.basic_salary or z for i in emp_items), z)
+        overtime = sum((i.overtime or z for i in emp_items), z)
+        return {"basic": basic, "overtime": overtime, "other": max(gross - basic - overtime, z), "gross": gross,
+                "nibWage": sum((_contribution_pay(i) for i in emp_items), z),
+                "nibEmployee": sum((i.social_security or z for i in emp_items), z),
+                "nibEmployer": sum((i.employer_social_security or z for i in emp_items), z),
+                "deductions": sum((i.total_deductions or z for i in emp_items), z),
+                "net": sum((i.net_pay or z for i in emp_items), z)}
+
+    rows = []
+    for employee_id, emp_items in by_employee.items():
+        person = people.get(employee_id)
+        rows.append({"employeeId": employee_id, "employeeName": person.name if person else emp_items[0].employee_name,
+                     "employeeCode": person.employee_code if person else None, **sums(emp_items)})
+    rows.sort(key=lambda r: r["employeeName"] or "")
+
+    from app.core.authz.scopes import organization_scoped
+    leaving = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.date_of_leaving >= period_start, PayrollEmployee.date_of_leaving <= period_end).all()
+    leavers = []
+    for emp in sorted(leaving, key=lambda e: (e.date_of_leaving, e.name or "")):
+        emp_items = by_employee.get(emp.id, [])
+        if not emp_items and (emp.country_code or "").upper() != "BS":
+            continue                                             # another country's leaver
+        dates = [pay_dates.get(i.payroll_run_id) for i in emp_items if pay_dates.get(i.payroll_run_id)]
+        leavers.append({"employeeId": emp.id, "employeeName": emp.name, "dateOfLeaving": emp.date_of_leaving.isoformat(),
+                        "finalPayDate": max(dates).isoformat() if dates else None,
+                        **({k: v for k, v in sums(emp_items).items()} if emp_items else {})})
+    ceiling = _bs_nib_monthly_ceiling(db, organization_id, period_end)
+    built = cr.bs_wage_register_sections(rows, leavers, ceiling, label)
+    totals = built["totals"]
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "total_employee_count": len(rows),
+                  "total_gross": totals["gross"], "total_nib_wage": totals["nibWage"], "total_net": totals["net"],
+                  "leaver_count": built["leavers"]}
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "formDetails": cr.employee_details(box_values["employer_name"], [("nib_employer", "NIB employer number",
+                                                                          _bs_employer_nib(db, organization_id))])
+                       + [{"key": "period", "label": "Period", "value": label}],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
     })
     return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
 

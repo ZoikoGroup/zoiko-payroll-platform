@@ -343,7 +343,7 @@ def test_caribbean_forms_print_as_form_pdfs_with_the_full_id_on_the_pdf_only(db,
     from app.modules.payroll import uk_ca_form_pdf
 
     caribbean = {t for t, (country, *_rest) in uk_ca_form_pdf.FORMS.items() if country in ("DO", "BB", "BS", "KY")}
-    assert len(caribbean) == 18
+    assert len(caribbean) == 19       # + BS_WAGE_REGISTER (wage register and final pay, 2026-12-30)
     renderer = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "modules" / "payroll" / "Reports"
                 / "templateReportRenderer.js").read_text(encoding="utf-8")
     assert all(f'"{t}"' in renderer for t in caribbean)

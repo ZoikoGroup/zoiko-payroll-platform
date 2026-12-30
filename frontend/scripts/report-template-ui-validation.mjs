@@ -135,6 +135,13 @@ check("Delete disabled on Superseded (kept as version history)", !X.deleteState(
 check("deleting an Approved template warns its approval record will be lost",
   /approval record \(user #7\) will be lost/.test(X.deleteState(tpl("Approved")).confirmMessage)
   && !/approval record/.test(X.deleteState(tpl("Draft")).confirmMessage));
+check("superseding the only live version warns and points to the waiting version",
+  /only live version/.test(X.supersedeWarning(tpl("Active", { id: 1 }), [{ id: 1, status: "Active" }]))
+  && /activate v1\.1 first/.test(X.supersedeWarning(tpl("Active", { id: 1 }), [{ id: 2, status: "Draft", version: "1.1" }])));
+check("no supersede warning when another live version exists, or for a Draft",
+  X.supersedeWarning(tpl("Active", { id: 1 }), [{ id: 2, status: "Published" }]) === null
+  && X.supersedeWarning(tpl("Draft", { id: 1 }), []) === null);
+check("layout asks before superseding", layout.includes("supersedeWarning(detail, versions)") && layout.includes("window.confirm(warning)"));
 check("layout: Approve hidden outside pre-release, Delete uses the shared disabled pattern",
   layout.includes("{canApprove(detail) && (") && layout.includes("<DisabledReason reason={deletion.reason}>")
   && layout.includes('aria-disabled="true"') && layout.includes("deleteState(deletingTemplate).confirmMessage"));

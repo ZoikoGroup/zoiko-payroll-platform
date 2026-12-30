@@ -83,6 +83,7 @@ FORMS = {
     "BS_C10": ("BS", "C10", "NIB employer contribution return", False),
     "BS_NIB_ANNUAL_STATEMENT": ("BS", "NIB statement", "Employee annual NIB statement", False),
     "BS_NIB_ARREARS": ("BS", "NIB arrears", "NIB payment and arrears reconciliation", False),
+    "BS_WAGE_REGISTER": ("BS", "Wage register", "Payroll wage register and final pay report", False),
     "KY_PENSION_SUBMISSION": ("KY", "Pension schedule", "Pension remittance schedule", False),
     "KY_PENSION_EVENTS": ("KY", "Pension events", "Pension commencements and terminations", False),
     "KY_PENSION_RECON": ("KY", "Pension reconciliation", "Pension required, deducted and remitted", False),

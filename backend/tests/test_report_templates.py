@@ -4391,8 +4391,12 @@ def test_seed_adds_a_new_version_when_a_released_template_has_older_sections(db,
     assert "SKIP IN-FORM-130 v1.1 — already Active" in capsys.readouterr().out
 
 
-def test_seed_new_version_leaves_reviewed_retired_and_hand_edited_templates_alone(db, capsys):
+def test_seed_new_version_leaves_reviewed_retired_and_hand_edited_templates_alone(db, capsys, monkeypatch):
+    """A reviewed template, a deliberately retired one (RETIRED_TEMPLATE_KEYS) and a hand-made Draft are never
+    re-seeded. A Superseded version with no live version is not "retired": the form would be gone for good, so the
+    seed adds the next version in Draft (2026-12-30, Bahamas C10)."""
     from app.modules.payroll.schemas import ReportTemplateUpsert
+    from scripts import seed_statutory_report_templates as seed_module
     from scripts.seed_statutory_report_templates import _next_version, seed_india
 
     assert (_next_version(["1.0"]), _next_version(["1.0", "1.1", "1.9"]), _next_version(["x"])) == ("1.1", "1.10", "1.1")
@@ -4403,6 +4407,12 @@ def test_seed_new_version_leaves_reviewed_retired_and_hand_edited_templates_alon
     service.set_report_template_approver(db, retired.id, actor_id=approver.id)
     service.set_report_template_status(db, retired.id, "Published", actor_id=creator.id)
     service.set_report_template_status(db, retired.id, "Superseded", actor_id=creator.id)
+    orphan = _seed_in_form(db, "IN-FORM-130", "FORM_130", _EARLY_EMPLOYER_ONLY)   # superseded, nothing replaced it
+    service.set_report_template_approver(db, orphan.id, actor_id=approver.id)
+    service.set_report_template_status(db, orphan.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, orphan.id, "Active", actor_id=creator.id)
+    service.set_report_template_status(db, orphan.id, "Superseded", actor_id=creator.id)
+    monkeypatch.setattr(seed_module, "RETIRED_TEMPLATE_KEYS", frozenset({"IN-FORM-138"}))
     hand = service.upsert_report_template(db, ReportTemplateUpsert(
         templateKey="IN-FORM-122", name="Hand-made Form 122", reportType="FORM_122", jurisdictionCountry="IN",
         reportingYear="2026-27", version="2.0", documentScope="PER_EMPLOYEE"), actor_id=creator.id)
@@ -4415,6 +4425,20 @@ def test_seed_new_version_leaves_reviewed_retired_and_hand_edited_templates_alon
     assert set(_versions(db, "IN-FORM-122")) == {"2.0"} and _component_keys(db, hand) == []
     assert "SKIP IN-FORM-123 v1.0 — already Review" in out and "SKIP IN-FORM-138 v1.0 — already Superseded" in out
     assert "SKIP IN-FORM-122 v2.0 — a Draft edited by a person" in out
+    rows = _versions(db, "IN-FORM-130")                         # the orphan gets v1.1 Draft; v1.0 stays history
+    assert set(rows) == {"1.0", "1.1"} and rows["1.0"].status == "Superseded"
+    assert (rows["1.1"].status, rows["1.1"].previous_version_id) == ("Draft", orphan.id)
+    assert "NEW VERSION IN-FORM-130 v1.1 (Draft) — v1.0 is Superseded with no live version" in out
+
+    seed_india(db)                                               # a re-run refreshes that Draft, never adds v1.2
+    assert set(_versions(db, "IN-FORM-130")) == {"1.0", "1.1"}
+
+
+def test_bs_nib_statement_is_the_only_retired_template():
+    """BS-NIB is replaced by BS-C10 (2026-12-17 catalogue); C10 itself must come back when it is superseded alone."""
+    from scripts.seed_statutory_report_templates import RETIRED_TEMPLATE_KEYS
+
+    assert RETIRED_TEMPLATE_KEYS == frozenset({"BS-NIB"}) and "BS-C10" not in RETIRED_TEMPLATE_KEYS
 
 
 def test_seed_one_country_at_a_time_for_the_github_seed_workflow(db, monkeypatch, capsys):

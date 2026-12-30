@@ -29,7 +29,23 @@ export function deleteState(template) {
       reason: "Superseded versions are kept as version history and cannot be deleted." };
   }
   return { allowed: false, confirmMessage: null,
-    reason: `${template.status} templates cannot be deleted — supersede the template first, then create a new version.` };
+    reason: `${template.status} templates cannot be deleted — create and activate a new version first, then supersede this one.` };
+}
+
+// Confirmation text before superseding `template`, or null when no warning is
+// needed. Superseded is final and organizations only see Published / Active
+// versions, so superseding the only live version with nothing to take over
+// removes the form from every organization (2026-12-30, Bahamas C10).
+export function supersedeWarning(template, versions = []) {
+  if (!template || !["Published", "Active"].includes(template.status)) return null;
+  const others = (versions || []).filter((v) => v.id !== template.id);
+  if (others.some((v) => ["Published", "Active"].includes(v.status))) return null;
+  const label = `"${template.name}" v${template.version}`;
+  const waiting = others.find((v) => ["Draft", "Review", "Approved"].includes(v.status));
+  const next = waiting
+    ? `Approve, publish and activate v${waiting.version} first, then supersede this one.`
+    : "Create and activate the new version first. Superseded is final and cannot be undone.";
+  return `${label} is the only live version of this form. Superseding it removes the form from every organization's Reports page. ${next} Supersede anyway?`;
 }
 
 // Required metadata on the Overview (empty = "Missing"); reconciliation

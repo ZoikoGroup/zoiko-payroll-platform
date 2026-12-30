@@ -2057,6 +2057,12 @@ export const generateBsNibArrears = async (payload) => {
   });
 };
 
+// Bahamas (2026-12-30): payroll wage register and final pay report per month.
+export const generateBsWageRegister = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/bahamas/reports/wage-register", {
+    report_template_id: reportTemplateId, year, month,
+  });
+
 export const generateTtTd4 = async ({ reportTemplateId, employeeId, taxYear }) =>
   await api.post("/api/payroll/tt/reports/td4", {
     report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,

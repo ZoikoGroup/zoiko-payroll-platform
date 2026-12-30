@@ -629,6 +629,66 @@ def bs_c10_sections(rows: list, ceiling: float, payments: list, period_label: st
     return {"formSections": sections, "warnings": warnings, "totals": totals, "paid": paid}
 
 
+def bs_wage_register_sections(rows: list, leavers: list, ceiling: float, period_label: str) -> dict:
+    """Payroll wage register and final pay report (2026-12-17 catalogue, Bahamas D; 2026-12-30). rows: one per
+    employee paid in the month (basic, overtime, other pay, gross, the pay NIB was charged on before the ceiling, NIB
+    employee / employer, deductions, net). leavers: employees whose leaving date falls in the month, with their
+    final pay. The NIB contribution wage is shown apart from gross, capped at the monthly ceiling payroll used."""
+    out_rows, warnings = [], []
+    for r in rows:
+        gross = money(r["gross"])
+        nib_wage = money(min(money(r["nibWage"]), ceiling))
+        out_rows.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "code": r.get("employeeCode") or "",
+                         "basic": money(r["basic"]), "overtime": money(r["overtime"]), "other": money(r["other"]),
+                         "gross": gross, "nibWage": nib_wage, "notNib": money(max(gross - nib_wage, 0)),
+                         "nibEmployee": money(r["nibEmployee"]), "nibEmployer": money(r["nibEmployer"]),
+                         "deductions": money(r["deductions"]), "net": money(r["net"])})
+    keys = ("basic", "overtime", "other", "gross", "nibWage", "notNib", "nibEmployee", "nibEmployer", "deductions", "net")
+    totals = {k: money(sum(r[k] for r in out_rows)) for k in keys}
+    if out_rows:
+        out_rows.append({"employee": "Total", "code": "", **totals, "total": True})
+
+    final_rows = []
+    for lv in leavers:
+        paid = lv.get("finalPayDate") is not None
+        final_rows.append({"employeeId": lv["employeeId"], "employee": lv["employeeName"],
+                           "leftOn": lv["dateOfLeaving"], "finalPayDate": lv.get("finalPayDate") or NOT_RECORDED,
+                           "gross": money(lv.get("gross")), "nibWage": money(min(money(lv.get("nibWage")), ceiling)),
+                           "nibEmployee": money(lv.get("nibEmployee")), "net": money(lv.get("net"))})
+        if not paid:
+            warnings.append(warning("WARNING", "FINAL_PAY_MISSING",
+                                    f"{lv['employeeName']} left on {lv['dateOfLeaving']} but has no finalized pay in "
+                                    f"{period_label}. Run their final pay, or check the leaving date."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_BS_PAY", f"No finalized Bahamas pay in {period_label}: the register is empty."))
+    warnings.append(warning("INFO", "BS_WAGE_ELEMENTS",
+                            "Tips / gratuities and severance are not separate pay elements in payroll (their NIB "
+                            "treatment, BS-013, is not confirmed). Any paid are inside gross pay and the NIB wage as "
+                            "payroll charged them."))
+    sections = [
+        {"key": "register", "title": f"Wage register: {period_label}", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["code", "Code", "text"], ["basic", "Basic pay", "currency"],
+                     ["overtime", "Overtime", "currency"], ["other", "Other pay", "currency"],
+                     ["gross", "Gross wages", "currency"], ["nibWage", "NIB contribution wage", "currency"],
+                     ["notNib", "Not subject to NIB", "currency"], ["nibEmployee", "NIB employee", "currency"],
+                     ["nibEmployer", "NIB employer", "currency"], ["deductions", "Deductions", "currency"],
+                     ["net", "Net pay", "currency"]],
+         "rows": out_rows,
+         "note": (f"NIB contribution wage = pay NIB was charged on, capped at {ceiling:,.2f} a month. "
+                  "Not subject to NIB = gross above that (the ceiling, and policy overtime left out of NIB). "
+                  "Keep this register for at least 3 years.")},
+        {"key": "final_pay", "title": "Final pay (employees who left this month)", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["leftOn", "Left on", "text"],
+                     ["finalPayDate", "Final pay date", "text"], ["gross", "Final gross", "currency"],
+                     ["nibWage", "NIB contribution wage", "currency"], ["nibEmployee", "NIB employee", "currency"],
+                     ["net", "Final net pay", "currency"]],
+         "rows": final_rows,
+         "note": "No employee left this month." if not final_rows else
+                 "Final pay is the finalized pay dated in this month for an employee whose leaving date is in it."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals, "leavers": len(final_rows)}
+
+
 def bs_annual_statement_sections(employee: dict, quarters: list, year: int) -> dict:
     """Employee annual NIB statement (specimen): by quarter the weeks credited, insurable wages and the employee and
     employer contributions, with the year's totals.

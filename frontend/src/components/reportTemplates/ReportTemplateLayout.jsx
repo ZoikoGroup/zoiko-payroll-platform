@@ -20,7 +20,7 @@ import { buildDetailTabs } from "./detailTabs";
 import { actorLabel, describeAuditEntry, groupAuditEntries } from "./auditView";
 import Collapsible from "../jurisdiction/Collapsible";
 import { DisabledReason } from "../jurisdiction/PackRowTables";
-import { canApprove, deleteState, missingRequiredFields, toleranceLabel } from "./actions";
+import { canApprove, deleteState, missingRequiredFields, supersedeWarning, toleranceLabel } from "./actions";
 import { activationBanner, activeOptionReason, availabilityLabel, listBadge, nextStepLine, visibleStatusOptions } from "./readiness";
 import Notice from "../jurisdiction/Notice";
 
@@ -212,6 +212,8 @@ export default function ReportTemplateLayout({
   useEffect(() => { setTab("overview"); loadDetail(); }, [loadDetail]);
 
   async function changeStatus(newStatus) {
+    const warning = newStatus === "Superseded" ? supersedeWarning(detail, versions) : null;
+    if (warning && !window.confirm(warning)) return;
     try {
       await setReportTemplateStatus(detail.id, newStatus);
       addToast?.(`Status set to ${newStatus}.`, "success");
