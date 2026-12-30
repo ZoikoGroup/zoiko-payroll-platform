@@ -72,6 +72,7 @@ def wire(monkeypatch, fake_smtp_transport):
     from app.config import settings
 
     monkeypatch.setattr(settings, "EMAIL_LOGO_URL", "")  # default: embed inline
+    monkeypatch.setattr(email_service, "_default_hosted_logo_url", lambda base: None)  # these pin the inline path
     _WireSMTP.messages = []
     return _WireSMTP.messages
 
@@ -238,3 +239,38 @@ def test_super_admin_alert_is_branded_zoiko_payroll(monkeypatch):
     assert "Platform Alert" not in raw
     assert "Zoiko Payroll Platform" not in raw
     assert ">Super Admin Notification</p>" in raw  # audience label kept
+
+
+def test_production_sends_the_hosted_logo_not_an_attachment(monkeypatch, fake_smtp_transport):
+    """2026-12-29: in production (an https web app) the logo is the web app's hosted copy, so Gmail never lists it as an
+    attachment (it did whenever images were off, e.g. in Spam) and the "Powered by" mark is a normal image."""
+    from app.config import settings
+
+    monkeypatch.setattr(email_service, "_get_smtp_settings", lambda db=None: {
+        "host": "smtp.test.invalid", "port": 587, "username": "", "password": "",
+        "from_email": "noreply@test.invalid", "use_tls": "true",
+    })
+    monkeypatch.setattr(email_service.smtplib, "SMTP", _WireSMTP)
+    monkeypatch.setenv("FRONTEND_BASE_URL", "https://app.zoikopayroll.test")
+    monkeypatch.setattr(settings, "EMAIL_LOGO_URL", "")
+    _WireSMTP.messages = []
+    email_service.send_payslip_ready_email("e@x.test", "Asha", "Sep 2026", pdf_bytes=b"%PDF-1.4 test", pdf_filename="PS-1.pdf")
+    (msg,) = _WireSMTP.messages
+    html = _html_part(msg)
+    assert 'src="https://app.zoikopayroll.test/zoikopayroll-logo-email.png"' in html
+    assert _inline_logo_parts(msg) == []
+    assert [p.get_filename() for p in msg.walk() if p.get_content_disposition() == "attachment"] == ["PS-1.pdf"]
+
+
+def test_the_hosted_logo_is_only_used_for_a_public_https_web_app():
+    assert email_service._default_hosted_logo_url("https://app.zoikopayroll.com/") == \
+        "https://app.zoikopayroll.com/zoikopayroll-logo-email.png"
+    for local in ("http://localhost:5173", "https://localhost:5173", "http://app.zoikopayroll.com", "", "https://127.0.0.1"):
+        assert email_service._default_hosted_logo_url(local) is None
+
+
+def test_the_hosted_email_logo_is_the_same_file_as_the_embedded_one():
+    web_copy = os.path.join(os.path.dirname(email_service.EMAIL_LOGO_PATH), "..", "..", "..", "frontend", "public",
+                            email_service.HOSTED_EMAIL_LOGO_PATH.lstrip("/"))
+    with open(web_copy, "rb") as a, open(email_service.EMAIL_LOGO_PATH, "rb") as b:
+        assert a.read() == b.read()

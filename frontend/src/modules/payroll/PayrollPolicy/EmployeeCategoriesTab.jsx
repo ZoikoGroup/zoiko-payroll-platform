@@ -1,8 +1,10 @@
-// Policy > Employee Categories: expected days and hours per category. Paid leave per category is on the Leave & Overtime tab.
-import { Users } from "lucide-react";
+// Policy > Employee Categories: "Working hours come from" (the standard day or each category's hours), then expected days and hours per
+// category. Paid leave per category is on the Leave & Overtime tab.
+import { CalendarDays, Lock, Users } from "lucide-react";
 import { EMPLOYEE_CATEGORY_LABELS } from "../../../service/payrollService";
-import { categoryHelp, categorySummary, monthlyDays, monthlyHours, weeklyHours, workingDaysMismatch } from "./policyMath";
+import { categoryHelp, categorySummary, fmtDay, hoursSourceOf, monthlyDays, monthlyHours, weeklyHours, workingDaysMismatch } from "./policyMath";
 import { ExpandableCard, NumberField } from "./policyUi";
+import WorkingHoursCard from "./WorkingHoursCard";
 
 function Group({ title, children }) {
   return (
@@ -22,12 +24,32 @@ function Computed({ label, value }) {
   );
 }
 
-export default function EmployeeCategoriesTab({ categories, errors, onChange, weeklyOffDays = null }) {
+export default function EmployeeCategoriesTab({ categories, errors, onChange, weeklyOffDays = null, view, policy, entitled, onField, onOvertime }) {
+  const hoursCard = view && policy
+    ? <WorkingHoursCard view={view} policy={policy} entitled={entitled} errors={errors} onField={onField} onOvertime={onOvertime} />
+    : null;
   if (!categories?.length) {
-    return <p className="text-[13px] text-foreground-muted">This policy has no employee categories yet.</p>;
+    return (
+      <div className="space-y-4">
+        {hoursCard}
+        <p className="text-[13px] text-foreground-muted">This policy has no employee categories yet.</p>
+      </div>
+    );
   }
+  const onStandard = view ? hoursSourceOf(view) === "standard_day" : false;
+  const fallback = policy?.standardDayMinutes ? policy?.standardDayPackDefaultMinutes : policy?.standardDayEffectiveMinutes;
+  const standard = Number(view?.standardDayMinutes || fallback || 480);
   return (
     <div className="space-y-4">
+      {hoursCard}
+      <div>
+        <h2 className="text-[15px] font-bold text-foreground">Employee categories</h2>
+        <p className="text-[12px] text-foreground-muted">
+          {onStandard
+            ? "Daily hours are greyed while the standard working day drives attendance. Working days and weekly hours stay editable."
+            : "Each category's daily hours drive attendance, short days and overtime for its employees."}
+        </p>
+      </div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
         {categories.map((cat) => {
           const error = (field) => errors[`cat:${cat.category}:${field}`];
@@ -41,20 +63,32 @@ export default function EmployeeCategoriesTab({ categories, errors, onChange, we
               hasError={Object.keys(errors).some((k) => k.startsWith(`cat:${cat.category}:`))}
               badge={<Users size={16} className="text-foreground-muted" />}
             >
+              <div className="relative" data-testid={`category-daily-${cat.category}`}>
+              <div className={onStandard ? "pointer-events-none opacity-40 grayscale" : ""} aria-hidden={onStandard}>
               <Group title="Daily">
                 <NumberField label="Expected hours" unit="h" max="24" value={cat.expectedHours} onChange={set("expectedHours")} error={error("expectedHours")}
-                  help="Overtime starts after these hours when Leave & Overtime › Overtime starts after is set to each category's expected hours." />
+                  help="On Employee categories: the hours a full day is expected to have; overtime starts after them." />
                 <NumberField label="Minimum hours" unit="h" max="24" value={cat.minimumHours} onChange={set("minimumHours")} error={error("minimumHours")}
                   help="A present day with fewer hours is a short day: you choose full day, half day or unpaid leave in Attendance › Summary › Review short days. Until then it is paid as a full day." />
                 <NumberField label="Grace time" unit="min" max="1440" value={cat.graceTimeMinutes} onChange={set("graceTimeMinutes")} error={error("graceTimeMinutes")}
                   help="A day short by no more than this still counts as a full day." />
               </Group>
+              </div>
+              {onStandard && (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <span data-testid={`category-daily-locked-${cat.category}`}
+                    className="flex items-center gap-2 rounded-full border border-dashed border-border bg-surface px-3 py-1.5 text-[12px] font-semibold text-foreground-muted shadow-sm">
+                    <Lock size={13} /> Using Standard working day ({fmtDay(standard)})
+                  </span>
+                </div>
+              )}
+              </div>
               <Group title="Weekly">
                 <NumberField label="Working days" unit="days" max="7" value={cat.workingDays} onChange={set("workingDays")} error={error("workingDays")}
-                  help="Overtime counted per week starts after this many standard working days." />
+                  help="Weekly overtime starts after this many working days (× the daily hours)." />
                 <NumberField label="Expected hours" unit="h" max="168" step="0.5" value={cat.expectedWeeklyHours} onChange={set("expectedWeeklyHours")}
                   error={error("expectedWeeklyHours")} placeholder={`${Number(cat.workingDays || 0) * Number(cat.expectedHours || 0)}`}
-                  help="Leave empty to use days × daily hours. Used as the weekly limit when weekly overtime is switched on (Leave & Overtime)." />
+                  help="Leave empty to use days × daily hours. On Employee categories this is the weekly limit when weekly overtime is on (Leave & Overtime)." />
                 <Computed label="Total" value={`${Number(weeklyHours(cat).toFixed(2))}h / week`} />
               </Group>
               <Group title="Monthly (average month)">
@@ -70,6 +104,10 @@ export default function EmployeeCategoriesTab({ categories, errors, onChange, we
           );
         })}
       </div>
+      <p className="inline-flex items-center gap-2 rounded-full border border-border bg-surface-muted px-3 py-1.5 text-[12px] text-foreground-muted"
+        data-testid="weekly-off-location">
+        <CalendarDays size={13} /> Weekly off days are set in <strong className="text-foreground">Integrations › Attendance</strong>.
+      </p>
       <p className="text-[11px] text-foreground-muted">
         Monthly figures are an average (52 weeks ÷ 12). Attendance shows the exact working days of a month, after weekly offs and each country&apos;s holidays.
       </p>

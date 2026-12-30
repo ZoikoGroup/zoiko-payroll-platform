@@ -363,3 +363,22 @@ def test_mapping_can_choose_the_line_code(analysed):
     assert tpl.normalize_config(built["configurationJson"])["fields"]["conveyance"]["code"] == "allowance_transport"
     with pytest.raises(HTTPException):
         _built(a, fields=_fields_with(a, conveyance={"code": "Allowance.Transport"}))
+
+
+
+def test_long_labels_keep_one_line_in_the_pdf(analysed):
+    """2026-12-29: "Mode of Payment", "Advance Deduction" and "Total Deductions" fit their 20 % column in the source, so they stay on
+    one line in the sample PDF too (bold italic 9.5 pt, same letter widths as Helvetica). The source's style is kept exactly."""
+    import pdfplumber
+    _name, _pdf, a = analysed
+    cells = [c for c in a["table"]["cells"] if c["text"] in ("Mode of Payment", "Advance Deduction", "Total Deductions")]
+    assert len(cells) == 3 and all(c["bold"] and c["italic"] and c["size"] for c in cells)
+    pdf = _sample_pdf(_built(a))
+    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+        words = doc.pages[0].extract_words()
+    for label in ("Mode of Payment", "Advance Deduction", "Total Deductions"):
+        first, *rest = label.split()
+        tops = [w["top"] for w in words if w["text"] == first]
+        assert tops, label
+        line = [w["text"] for w in words if any(abs(w["top"] - t) < 2 for t in tops)]
+        assert all(part in line for part in rest), f"{label} wrapped: {line}"

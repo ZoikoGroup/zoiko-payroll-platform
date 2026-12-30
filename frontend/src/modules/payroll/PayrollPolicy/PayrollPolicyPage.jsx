@@ -191,6 +191,22 @@ function validateDraft(view, draft, policy) {
       errors.standardDay = "Enter a working day between 1 minute and 24 hours.";
     }
   }
+  // Standard working day minimum / grace (Employee Categories › Working hours come from). Empty = the default (half the day / 10 min).
+  if ("standardMinimumMinutes" in draft || "standardDayMinutes" in draft) {
+    const m = view.standardMinimumMinutes;
+    const fallback = policy?.standardDayMinutes ? policy?.standardDayPackDefaultMinutes : policy?.standardDayEffectiveMinutes;
+    const day = Number(view.standardDayMinutes || fallback || 480);
+    if (m !== null && m !== "" && m !== undefined) {
+      if (!isNumberIn(m, 0, 1440)) errors.standardMinimum = "Enter minimum hours from 0 to 24.";
+      else if (Number(m) > day) errors.standardMinimum = "Minimum hours cannot be more than the daily hours.";
+    }
+  }
+  if ("standardGraceMinutes" in draft) {
+    const g = view.standardGraceMinutes;
+    if (g !== null && g !== "" && g !== undefined && (!isNumberIn(g, 0, 240) || !Number.isInteger(Number(g)))) {
+      errors.standardGrace = "Enter whole minutes from 0 to 240.";
+    }
+  }
   if ("employeeCategories" in draft) {
     for (const c of changedCategories(view.employeeCategories, policy?.employeeCategories)) {
       for (const [field, message] of Object.entries(categoryProblems(c))) errors[`cat:${c.category}:${field}`] = message;
@@ -228,6 +244,8 @@ function draftPayload(draft) {
     }));
   }
   if ("standardDayMinutes" in payload) payload.standardDayMinutes = toNumberOrNull(payload.standardDayMinutes);
+  if ("standardMinimumMinutes" in payload) payload.standardMinimumMinutes = toNumberOrNull(payload.standardMinimumMinutes);
+  if ("standardGraceMinutes" in payload) payload.standardGraceMinutes = toNumberOrNull(payload.standardGraceMinutes);
   if ("name" in payload) payload.name = String(payload.name).trim();
   return payload;
 }
@@ -783,13 +801,14 @@ export default function PayrollPolicyPage() {
       {/* Employee Categories */}
       {activeTab === 1 && (
         <EmployeeCategoriesTab categories={view.employeeCategories} errors={errors} onChange={handleCategoryChange}
-          weeklyOffDays={Array.isArray(view.attendanceWeeklyOffDays) ? view.attendanceWeeklyOffDays : null} />
+          weeklyOffDays={Array.isArray(view.attendanceWeeklyOffDays) ? view.attendanceWeeklyOffDays : null}
+          view={view} policy={policy} entitled={entitled} onField={setDraftField} onOvertime={setOvertime} />
       )}
 
       {/* Leave & Overtime */}
       {activeTab === 2 && (
         <LeaveOvertimeTab view={view} policy={policy} errors={errors} entitled={entitled}
-          onField={setDraftField} onOvertime={setOvertime} onCategory={handleCategoryChange} />
+          onOvertime={setOvertime} onCategory={handleCategoryChange} onOpenCategories={() => setActiveTab(1)} />
       )}
 
       {/* Integrations */}
@@ -875,7 +894,7 @@ export default function PayrollPolicyPage() {
                       <div className="min-w-0">
                         <p className="text-[13px] font-semibold text-foreground">Short days need a choice before approval</p>
                         <p className="text-[11px] text-foreground-muted mt-0.5">
-                          A short day is a day worked below the employee category&apos;s minimum hours. In Attendance › Summary › Review short days you choose full day, half day (half that day&apos;s salary deducted) or unpaid leave. Off (default): a day without a choice is paid as a full day and shown as a warning on the run. On: the run cannot be approved until every short day has a choice.
+                          A short day is a day worked below the minimum hours (the standard working day&apos;s or the employee category&apos;s, as chosen in Employee Categories › Working hours come from). In Attendance › Summary › Review short days you choose full day, half day (half that day&apos;s salary deducted) or unpaid leave. Off (default): a day without a choice is paid as a full day and shown as a warning on the run. On: the run cannot be approved until every short day has a choice.
                         </p>
                       </div>
                       <Toggle

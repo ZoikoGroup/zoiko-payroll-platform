@@ -172,10 +172,10 @@ def test_uae_savings_scheme_needs_its_enrolment_facts(db, ae_org):
 
 def test_inactive_and_late_joining_employees_are_listed_with_the_reason(db, ae_org):
     inactive = _ae(db, ae_org.id, "OFF", {"nationality_category": "EXPATRIATE", "eos_regime": "TRADITIONAL"}, status="Inactive")
-    late = _ae(db, ae_org.id, "LATE", {"nationality_category": "EXPATRIATE", "eos_regime": "TRADITIONAL"}, joined=date(2026, 11, 15))
+    late = _ae(db, ae_org.id, "LATE", {"nationality_category": "EXPATRIATE", "eos_regime": "TRADITIONAL"}, joined=date(2026, 12, 15))
     out = _ready(db, ae_org.id, "AE")
     reasons = {e["employeeId"]: e["reason"] for e in out["excluded"]}
-    assert reasons[inactive.id] == "NOT_ACTIVE" and reasons[late.id] == "JOINS_AFTER_PERIOD_START"
+    assert reasons[inactive.id] == "NOT_ACTIVE" and reasons[late.id] == "JOINS_AFTER_PERIOD_END"
     assert all(f.get("employeeId") not in (inactive.id, late.id) for f in out["employees"])       # not also reported as missing data
 
 

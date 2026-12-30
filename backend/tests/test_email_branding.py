@@ -62,6 +62,7 @@ def wire(monkeypatch, fake_smtp_transport):
     from app.config import settings
 
     monkeypatch.setattr(settings, "EMAIL_LOGO_URL", "")
+    monkeypatch.setattr(email_service, "_default_hosted_logo_url", lambda base: None)  # these pin the inline path
     email_service._ORG_LOGO_CACHE.clear()
     _WireSMTP.messages = []
     yield _WireSMTP.messages

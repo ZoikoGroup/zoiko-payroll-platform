@@ -229,3 +229,140 @@ def test_the_preview_marks_an_already_generated_employee(db, ky_org):
     assert rows[emps[0].id]["alreadyGenerated"] and rows[emps[0].id]["alreadyGeneratedRunId"] == r1.id
     assert rows[emps[0].id]["blockedReasonCode"] == "PAYROLL_ALREADY_GENERATED"
     assert not rows[emps[1].id].get("alreadyGenerated") and not rows[emps[1].id].get("blocked")
+
+
+# ── Mid-period joiners (2026-12-29): paid from the joining date, the days before it unpaid (calendar-exact); the payslip shows
+# the earned earnings, LOP for real absences only and Working Days = the days employed. ──
+
+def _joiner(db, org_id, joined, ctc=Decimal("60000"), code="KYJ"):
+    from app.modules.payroll.models import PayrollEmployee
+
+    e = PayrollEmployee(organization_id=org_id, employee_code=code, name=f"Synthetic joiner {code}", country_code="KY",
+                        ctc=ctc, status="Active", compliance_fields={}, date_of_joining=joined)
+    db.add(e)
+    db.commit()
+    return e
+
+
+def _payslip_view(db, run, employee):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayslipItem
+
+    item = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id, PayslipItem.employee_id == employee.id).one()
+    return item, service._serialize_payslip(item, run, country="KY")
+
+
+def _lines(view):
+    return (Decimal(str(view["basicPay"])) + Decimal(str(view["hra"])) + Decimal(str(view["specialAllowance"]))
+            + sum((Decimal(str(a["amount"])) for a in view["allowanceItems"]), Decimal("0")))
+
+
+def test_a_mid_month_joiner_is_paid_from_the_joining_date(db, ky_org):
+    """June-style month of 30 days, joins on the 17th: 16 days unpaid, paid 14/30 of 5,000 = 2,333.33. No joining line."""
+    from app.modules.payroll import service
+
+    emp = _joiner(db, ky_org.id, date(2026, 11, 17))
+    run = service.create_payroll_run(db, None, _create([emp.id]), ky_org.id)
+    item, view = _payslip_view(db, run, emp)
+    assert not str(item.status).upper().endswith("FAILED"), item.notes
+    # 16 days x the day rate 166.67 (rounded first, as for every unpaid day): within 0.10 of the exact 5,000 x 14/30.
+    assert abs(item.attendance_deduction - Decimal("2666.67")) <= Decimal("0.10")
+    assert abs(Decimal(str(view["salary"])) - Decimal("2333.33")) <= Decimal("0.10")
+    assert Decimal(str(view["salary"])) == _lines(view)                         # earned earnings, lines add up exactly
+    assert Decimal(str(view["attendanceDeduction"])) == 0 and view["unpaidLeaveDays"] == 0
+    assert view["totalWorkingDays"] == 14 and view["payableDays"] == 14
+    assert Decimal(str(view["netPay"])) == item.net_pay                         # net pay unchanged by the view
+    assert Decimal(str(view["salary"])) - Decimal(str(view["totalDeductions"])) == item.net_pay
+    joining = item.tax_rule_snapshot["joining"]
+    assert joining["joiningDate"] == "2026-11-17" and joining["daysBefore"] == 16 and joining["employedDays"] == 14
+
+
+def test_a_joiner_in_a_31_day_month_is_paid_by_calendar_days(db, ky_org):
+    from app.modules.payroll import service
+
+    emp = _joiner(db, ky_org.id, date(2026, 10, 17))
+    run = service.create_payroll_run(db, None, _create([emp.id], periodStart=date(2026, 10, 1), periodEnd=date(2026, 10, 31),
+                                                       payDate=date(2026, 10, 31), periodLabel="Oct 1-31, 2026"), ky_org.id)
+    item, view = _payslip_view(db, run, emp)
+    assert abs(Decimal(str(view["salary"])) - Decimal("2419.35")) <= Decimal("0.10")        # 5,000 x 15/31
+    assert view["totalWorkingDays"] == 15 and view["payableDays"] == 15 and view["unpaidLeaveDays"] == 0
+
+
+def test_a_joiner_with_absences_shows_only_the_real_lop(db, ky_org):
+    """Joins 17th, absent 18th + 19th; a stray absent row before joining is not deducted."""
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollAttendanceRecord
+
+    emp = _joiner(db, ky_org.id, date(2026, 11, 17))
+    for d in (date(2026, 11, 5), date(2026, 11, 18), date(2026, 11, 19)):
+        db.add(PayrollAttendanceRecord(organization_id=ky_org.id, employee_id=emp.id, date=d, status="absent"))
+    db.commit()
+    run = service.create_payroll_run(db, None, _create([emp.id]), ky_org.id)
+    item, view = _payslip_view(db, run, emp)
+    assert view["unpaidLeaveDays"] == 2 and view["totalWorkingDays"] == 14 and view["payableDays"] == 12
+    assert abs(Decimal(str(view["attendanceDeduction"])) - Decimal("333.33")) <= Decimal("0.10")
+    assert abs(Decimal(str(view["salary"])) - Decimal("2333.33")) <= Decimal("0.10")
+    assert Decimal(str(view["salary"])) == _lines(view)
+
+
+def test_a_joiner_on_the_last_day_is_paid_one_day(db, ky_org):
+    from app.modules.payroll import service
+
+    emp = _joiner(db, ky_org.id, date(2026, 11, 30))
+    run = service.create_payroll_run(db, None, _create([emp.id]), ky_org.id)
+    _item, view = _payslip_view(db, run, emp)
+    assert abs(Decimal(str(view["salary"])) - Decimal("166.67")) <= Decimal("0.10")
+    assert view["totalWorkingDays"] == 1 and view["payableDays"] == 1
+
+
+def test_an_employee_joining_after_the_period_end_is_left_out_with_the_reason(db, ky_org):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+
+    staff = _employees(db, ky_org.id)[0]
+    late = _joiner(db, ky_org.id, date(2026, 12, 5))
+    keep, left_out = service._run_candidates(db, ky_org.id, {staff.id, late.id}, START, END)
+    assert [e.id for e in keep] == [staff.id]
+    assert left_out[0]["kind"] == "JOINS_AFTER_PERIOD_END" and "2026-12-05" in left_out[0]["reason"]
+    with pytest.raises(BadRequestException):
+        service.create_payroll_run(db, None, _create([late.id]), ky_org.id)
+
+
+def test_the_preview_shows_a_joiner_as_the_payslip_will(db, ky_org):
+    from app.modules.payroll import service
+
+    emp = _joiner(db, ky_org.id, date(2026, 11, 17))
+    row = service.preview_payroll_run(db, ky_org.id, [emp.id], "KY", START, END, pay_date=PAY)["employees"][0]
+    run = service.create_payroll_run(db, None, _create([emp.id]), ky_org.id)
+    item, view = _payslip_view(db, run, emp)
+    assert row["joining"]["employedDays"] == 14
+    assert Decimal(str(row["monthlyGross"])).quantize(Decimal("0.01")) == Decimal(str(view["salary"]))
+    assert Decimal(str(row["monthlyNet"])).quantize(Decimal("0.01")) == item.net_pay
+    assert row["unpaidLeaveDays"] == 0 and row["attendanceDeduction"] == 0
+    assert row["totalWorkingDays"] == 14 and row["payableDays"] == 14
+
+
+def test_the_pay_register_shows_a_joiner_as_the_payslip(db, ky_org):
+    from app.modules.payroll import service
+
+    emp = _joiner(db, ky_org.id, date(2026, 11, 17))
+    run = service.create_payroll_run(db, None, _create([emp.id]), ky_org.id)
+    item, view = _payslip_view(db, run, emp)
+    shown = service._joining_item_view(item)
+    assert shown.gross_pay == Decimal(str(view["salary"])) and shown.attendance_deduction == 0
+    assert shown.payable_days == 14 and shown.total_working_days == 14
+    assert shown.net_pay == item.net_pay and shown.employee_name == item.employee_name
+    assert service._joining_item_view(shown) is shown
+    pdf = service._render_register_pdf(db, run, [item], "KY", "KYD", ky_org.id)
+    assert pdf[:4] == b"%PDF"
+
+
+def test_singapore_and_hong_kong_keep_their_own_joiner_rules():
+    from types import SimpleNamespace
+    from app.modules.payroll import service
+
+    emp = SimpleNamespace(date_of_joining=date(2026, 11, 17))
+    assert service._pre_joining_unpaid(emp, START, END, "SG") is None
+    assert service._pre_joining_unpaid(emp, START, END, "HK") is None
+    assert service._pre_joining_unpaid(emp, START, END, "IN")["unpaidDays"] == Decimal("16.000000")
+    assert service._pre_joining_unpaid(SimpleNamespace(date_of_joining=START), START, END, "IN") is None     # joined on day 1

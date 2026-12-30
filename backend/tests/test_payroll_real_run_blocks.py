@@ -63,12 +63,12 @@ def test_unticking_the_blocked_employee_creates_the_run_and_records_the_exclusio
 
     ok = _emp(db, organization.id, "OK1", "IN")
     blocked = _emp(db, organization.id, "AE1", "AE")
-    late = _emp(db, organization.id, "LATE", "IN", date_of_joining=date(2026, 11, 15))
+    late = _emp(db, organization.id, "LATE", "IN", date_of_joining=date(2026, 12, 15))      # after the period: left out
     gone = _emp(db, organization.id, "GONE", "IN", status="Inactive")
     run = service.create_payroll_run(db, None, _create(employeeIds=[ok.id, late.id, gone.id]), organization.id)
     by_id = {x["employeeId"]: x for x in run.excluded_employees}
     assert by_id[blocked.id]["kind"] == "UNTICKED"
-    assert by_id[late.id]["kind"] == "JOINS_AFTER_PERIOD_START" and "2026-11-15" in by_id[late.id]["reason"]
+    assert by_id[late.id]["kind"] == "JOINS_AFTER_PERIOD_END" and "2026-12-15" in by_id[late.id]["reason"]
     assert by_id[gone.id]["kind"] == "INACTIVE"
     assert ok.id not in by_id
 

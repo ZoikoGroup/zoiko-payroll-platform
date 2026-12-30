@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, FileDown, Globe, X, ZoomIn, ZoomOut } from "lucide-react";
 import { downloadPayslipTemplateSamplePdf, previewPayslipTemplate } from "../../../../service/payrollService";
+import PagePreview from "./PagePreview";
+import { pageContentPx } from "./templatePage";
 
 /** Preview a template (or starter) with sample data. `template.latestVersion`
  * holds htmlContent / cssContent / configurationJson. */
@@ -88,10 +90,9 @@ export default function PayslipTemplatePreviewModal({ template, countries = [], 
           {loading ? (
             <p className="text-[13px] text-foreground-muted py-20">Rendering…</p>
           ) : doc ? (
-            <div style={{ transform: `scale(${zoom / 100})`, transformOrigin: "top center" }}
-              className="w-[820px] bg-white shadow-lg rounded-md overflow-hidden">
-              <iframe srcDoc={doc} title="Payslip template preview" sandbox="" referrerPolicy="no-referrer"
-                className="w-full h-[1100px] border-0 bg-white" />
+            // The PDF page's own width x the zoom: wraps exactly like the downloaded PDF.
+            <div style={{ width: pageContentPx(version?.configurationJson).width * (zoom / 100) }}>
+              <PagePreview doc={doc} config={version?.configurationJson} title="Payslip template preview" maxScale={zoom / 100} />
             </div>
           ) : null}
         </div>

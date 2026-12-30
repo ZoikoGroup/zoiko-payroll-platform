@@ -267,6 +267,12 @@ export default function RunsTable({
                                     {"⚠"} {emp.shortDaysNote}
                                   </span>
                                 )}
+                                {emp.hoursShortNote && (
+                                  <span className="max-w-[260px] text-[9px] font-semibold leading-snug text-foreground-muted" data-testid="hours-short-note"
+                                        title={emp.hoursShortNote}>
+                                    {emp.hoursShortNote}
+                                  </span>
+                                )}
                                 {emp.attendanceStatus && emp.attendanceStatus !== "unknown" && (
                                   <span className={`text-[9px] font-bold ${
                                     emp.attendanceStatus === "present" ? "text-primary" :

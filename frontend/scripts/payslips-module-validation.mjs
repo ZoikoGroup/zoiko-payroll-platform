@@ -148,7 +148,8 @@ check("panels are server-paged without setState in effects", panels.includes("fu
 const pub = read("pages/PublicPayslipsPage.jsx");
 check("public page uses the link only (no login)", pub.includes("getPublicPayslips(token)") && !pub.includes("getAccessToken"));
 check("public page keeps the link out of referrers", pub.includes('meta.content = "no-referrer"'));
-check("public page: view, download, acknowledge, request", pub.includes("fetchPublicPayslipPdf(token, p.id, download)")
+check("public page: download (no View button, 2026-12-29), acknowledge, request", pub.includes("fetchPublicPayslipPdf(token, p.id, true)")
+  && !pub.includes("> View")
   && pub.includes("acknowledgePublicPayslip(token, p.id)") && pub.includes("raisePublicPayslipRequest(token,"));
 check("public page: acknowledging is not payment proof", pub.includes("does not confirm that salary was paid"));
 // Request notifications (employee emails, admin badges, send copy).

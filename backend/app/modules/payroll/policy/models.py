@@ -114,6 +114,10 @@ class PayrollPolicy(Base):
     # attendance, overtime and leave conversion. NULL = the country pack's day where
     # it defines one, else 8 h (see payroll/standard_hours.py).
     standard_day_minutes = Column(Integer, nullable=True)
+    # Plan C (migration c8e2f4a6b1d3): used when "Working hours come from" = Standard working day
+    # (overtime rule threshold_source). NULL minimum = half the standard day; NULL grace = 10 min.
+    standard_minimum_minutes = Column(Integer, nullable=True)
+    standard_grace_minutes = Column(Integer, nullable=True)
     # OFF (default): runs only for periods that have ENDED. ON: the current (started, not yet ended) period is allowed too; never a future period.
     allow_payroll_before_period_end = Column(Boolean, nullable=False, default=False, server_default="false")
 

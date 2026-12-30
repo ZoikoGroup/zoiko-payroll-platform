@@ -10,6 +10,7 @@ import { useToast } from "../../ToastContext";
 import PayslipTemplateFieldsPanel from "./PayslipTemplateFieldsPanel";
 import PayslipTemplateDiagnostics from "./PayslipTemplateDiagnostics";
 import PayslipTemplateLayoutPanel from "./PayslipTemplateLayoutPanel";
+import PagePreview from "./PagePreview";
 
 // Must match payslip_template_service.build_payslip_context / sample_context.
 const PLACEHOLDERS = [
@@ -378,10 +379,7 @@ export default function PayslipTemplateEditorModal({ template, fieldCatalogue = 
               </label>
             </div>
             <div className="flex-1 overflow-auto p-4">
-              {doc && (
-                <iframe srcDoc={doc} title="Live preview" sandbox="" referrerPolicy="no-referrer"
-                  className="w-full h-[1000px] border-0 bg-white rounded-md shadow" />
-              )}
+              {doc && <PagePreview doc={doc} config={config} title="Live preview" />}
             </div>
           </div>
         </div>

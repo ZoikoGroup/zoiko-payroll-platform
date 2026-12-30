@@ -70,19 +70,58 @@ const fmtDay = (v) => {
   if (!y || !m || !d) return isoDay(v);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 };
-const employeeCountry = (emp, fallback) =>
-  String(emp?.countryCode || emp?.country_code || emp?.country || fallback || "").toUpperCase();
 
-function lateJoiners(employees, selectedIds, periodStart, fallbackCountry) {
-  const start = isoDay(periodStart);
-  if (!start) return [];
+// Selected employees who join AFTER the period ends: they are left out (paid in the period that contains their joining date).
+function lateJoiners(employees, selectedIds, periodEnd) {
+  const end = isoDay(periodEnd);
+  if (!end) return [];
   const selected = new Set(selectedIds.map(String));
   return employees.filter((emp) => {
     if (!selected.has(String(emp.id))) return false;
-    if (employeeCountry(emp, fallbackCountry) === "SG") return false;
     const doj = isoDay(emp.dateOfJoining || emp.date_of_joining);
-    return Boolean(doj) && doj > start;
+    return Boolean(doj) && doj > end;
   });
+}
+
+const dayNumber = (iso) => {
+  const [y, m, d] = String(iso).split("-").map(Number);
+  return Date.UTC(y, m - 1, d) / 86400000;
+};
+
+// Selected employees who join during the period (2026-12-29): they are paid from their joining date to the period end.
+function midJoiners(employees, selectedIds, periodStart, periodEnd) {
+  const start = isoDay(periodStart);
+  const end = isoDay(periodEnd);
+  if (!start || !end) return [];
+  const selected = new Set(selectedIds.map(String));
+  return employees
+    .filter((emp) => {
+      if (!selected.has(String(emp.id))) return false;
+      const doj = isoDay(emp.dateOfJoining || emp.date_of_joining);
+      return Boolean(doj) && doj > start && doj <= end;
+    })
+    .map((emp) => {
+      const doj = isoDay(emp.dateOfJoining || emp.date_of_joining);
+      return { ...emp, joinedOn: doj, paidDays: dayNumber(end) - dayNumber(doj) + 1 };
+    });
+}
+
+function MidJoinersNote({ joiners }) {
+  if (!joiners.length) return null;
+  return (
+    <div data-testid="run-mid-joiners-note" className="flex gap-3 rounded-[12px] border border-primary/20 bg-primary/5 p-3">
+      <Info size={16} className="mt-0.5 flex-shrink-0 text-primary" />
+      <ul className="min-w-0 space-y-0.5 text-[12px] text-foreground">
+        {joiners.slice(0, 8).map((e) => (
+          <li key={e.id}>
+            <span className="font-semibold">{e.name || e.employeeCode}</span>
+            {` joined ${fmtDay(e.joinedOn)}: will be paid for ${e.paidDays} day${e.paidDays === 1 ? "" : "s"}.`}
+          </li>
+        ))}
+        {joiners.length > 8 && <li>…and {joiners.length - 8} more joiners, each paid from their joining date.</li>}
+      </ul>
+    </div>
+  );
 }
 
 function ExcludedEmployeesAlert({ title, intro, rows, advice, severity = "warning", testId }) {
@@ -109,7 +148,7 @@ function ExcludedEmployeesAlert({ title, intro, rows, advice, severity = "warnin
 }
 
 const JOINER_ADVICE =
-  "Set the Pay Period Start on or after their joining date, or pay them in the next pay period.";
+  "Pay them in the pay period that contains their joining date.";
 
 // Configure step: which of the org's jurisdictions this run pays. One chip per
 // jurisdiction, all ticked by default; at least one must stay ticked.
@@ -255,11 +294,15 @@ function PayPeriodFields({ config, onConfigChange, period }) {
   );
 }
 
-function Step1Configure({ config, onConfigChange, period, onNext, calculationMode, employees, jurisdiction, jurisdictionCountry, selectedEmployees, toggleEmployee, setSelectedEmployees }) {
+function Step1Configure({ config, onConfigChange, period, onNext, calculationMode, employees, jurisdiction, selectedEmployees, toggleEmployee, setSelectedEmployees }) {
   const isSimple = calculationMode === "simple";
   const joiners = useMemo(
-    () => lateJoiners(employees, selectedEmployees, config.periodStart, jurisdictionCountry),
-    [employees, selectedEmployees, config.periodStart, jurisdictionCountry],
+    () => lateJoiners(employees, selectedEmployees, config.periodEnd),
+    [employees, selectedEmployees, config.periodEnd],
+  );
+  const newJoiners = useMemo(
+    () => midJoiners(employees, selectedEmployees, config.periodStart, config.periodEnd),
+    [employees, selectedEmployees, config.periodStart, config.periodEnd],
   );
   const nobodyPayable = selectedEmployees.length > 0 && joiners.length === selectedEmployees.length;
   const allSelected = employees.length > 0 && selectedEmployees.length === employees.length;
@@ -354,10 +397,11 @@ function Step1Configure({ config, onConfigChange, period, onNext, calculationMod
         title={nobodyPayable
           ? "No selected employee can be paid for this pay period"
           : `${joiners.length} of ${selectedEmployees.length} selected employee${selectedEmployees.length === 1 ? "" : "s"} will be left out of this run`}
-        intro={`They joined after the Pay Period Start (${fmtDay(config.periodStart)}). Payroll only includes employees who had joined by the first day of the period.`}
+        intro={`They join after this pay period ends (${fmtDay(config.periodEnd)}), so there is nothing to pay them for in it.`}
         rows={joiners.map((e) => ({ key: e.id, name: e.name || e.employeeCode, reason: `joined ${fmtDay(e.dateOfJoining || e.date_of_joining)}` }))}
         advice={JOINER_ADVICE}
       />
+      <MidJoinersNote joiners={newJoiners} />
       <div className="flex items-center justify-between rounded-[12px] border border-warning/20 bg-warning/5 p-3">
         <div className="flex items-center gap-3">
           <Info size={15} className="text-warning" />
@@ -376,7 +420,7 @@ function Step1Configure({ config, onConfigChange, period, onNext, calculationMod
         <button
           onClick={onNext}
           disabled={Boolean(period.error) || selectedEmployees.length === 0 || nobodyPayable}
-          title={period.error || (nobodyPayable ? "Every selected employee joined after the Pay Period Start" : undefined)}
+          title={period.error || (nobodyPayable ? "Every selected employee joins after this pay period ends" : undefined)}
           className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50 disabled:pointer-events-none"
         >
           Calculate Payroll <ArrowRight size={14} />
@@ -399,19 +443,19 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
     if (!previewData?.employees || loading) return [];
     const returned = new Set(previewData.employees.map((e) => String(e.employeeId)));
     const byId = new Map(employees.map((e) => [String(e.id), e]));
-    const start = isoDay(config?.periodStart);
+    const end = isoDay(config?.periodEnd);
     return selectedEmployees
       .map(String)
       .filter((id) => !returned.has(id))
       .map((id) => {
         const emp = byId.get(id);
         const doj = isoDay(emp?.dateOfJoining || emp?.date_of_joining);
-        const reason = doj && start && doj > start
-          ? `joined ${fmtDay(doj)}, after the Pay Period Start (${fmtDay(start)})`
+        const reason = doj && end && doj > end
+          ? `joins ${fmtDay(doj)}, after this pay period ends (${fmtDay(end)})`
           : "not eligible for this period on the server (check the employee is Active and their joining date)";
         return { key: id, name: emp?.name || emp?.employeeCode || `Employee #${id}`, reason };
       });
-  }, [previewData, loading, employees, selectedEmployees, config?.periodStart]);
+  }, [previewData, loading, employees, selectedEmployees, config?.periodEnd]);
   const noneCalculated = missingFromPreview.length > 0 && (previewData?.employees || []).length === 0;
   const totalsByCountry = useMemo(() => previewData?.totalsByCountry || [], [previewData]);
   const isMultiCountry = totalsByCountry.length > 1;
@@ -450,6 +494,8 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
         overtimeNote: e.overtimeNote || null,
         // Short days review: days below the category minimum hours with no choice yet (paid as full days).
         shortDaysNote: e.shortDaysNote || null,
+        // Plan C: hours worked under the expected day (standard day or category hours). Shown only, never deducted.
+        hoursShortNote: e.hoursShortfall?.note || null,
         monthlyTax: e.monthlyTax,
         federalIncomeTax: e.federalIncomeTax,
         stateIncomeTax: e.stateIncomeTax,

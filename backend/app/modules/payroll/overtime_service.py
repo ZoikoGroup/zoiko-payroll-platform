@@ -14,6 +14,7 @@ def reset_overtime_cache(db: Session) -> None:
     uses an overtime switch or rate from before a change on the same session."""
     db.info.pop("_overtime_ctx", None)
     db.info.pop("_short_day_policy", None)    # short days review: category minimums read from the policy
+    db.info.pop("_standard_day_by_country", None)   # the standard day per country (standard_hours.standard_day_for)
 
 
 def _rate_map_key(rate_map: dict) -> tuple:
@@ -64,8 +65,10 @@ def _weekly_days(ctx: dict, employment_type: Optional[str]) -> int:
 def _thresholds(ctx: dict, employment_type: Optional[str]) -> dict:
     """The Payroll Policy's overtime threshold for one employee (attendance phase 2, 2026-12-24): {threshold_day_minutes,
     threshold_label, weekly_threshold_minutes}. "standard_day" (default) leaves the day at the standard working day; "category_hours"
-    uses the employee's category expected hours. Weekly overtime (off by default) = the category's weekly hours (expected weekly
-    hours when set, else working days x the day threshold). A country pack with its own thresholds ignores all of this."""
+    uses the employee's category expected hours. Weekly overtime (off by default): on "category_hours" the category's weekly hours
+    (expected weekly hours when set, else working days x the day threshold); on "standard_day" the standard day x the category's
+    working days (Plan C, 2026-12-29: the switch decides, so a category's weekly hours never apply on the standard day). A country
+    pack with its own thresholds ignores all of this."""
     row = ctx["_rule_row"]
     cat = _category(ctx, employment_type)
     out = {"threshold_day_minutes": None, "threshold_label": None, "weekly_threshold_minutes": None}
@@ -75,7 +78,8 @@ def _thresholds(ctx: dict, employment_type: Optional[str]) -> dict:
         out["threshold_day_minutes"] = day
         out["threshold_label"] = f"{_category_name(cat.category)} expected hours"
     if getattr(row, "weekly_overtime_enabled", False):
-        weekly = getattr(cat, "expected_weekly_hours", None) if cat is not None else None
+        on_categories = getattr(row, "threshold_source", None) == "category_hours"
+        weekly = getattr(cat, "expected_weekly_hours", None) if cat is not None and on_categories else None
         out["weekly_threshold_minutes"] = int(Decimal(str(weekly)) * 60) if weekly else int(day) * _weekly_days(ctx, employment_type)
     return out
 

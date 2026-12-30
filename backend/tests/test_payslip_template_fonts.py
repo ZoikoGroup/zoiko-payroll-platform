@@ -126,3 +126,30 @@ def test_full_fonts_still_refuse_external_resources():
     body = _BODY + '<img src="file:///C:/Windows/win.ini"><img src="http://example.com/x.png">'
     pdf = tpl.html_to_pdf(body, _CSS + " .z { background-image: url('file:///etc/passwd'); }", _FULL)
     assert pdf.startswith(b"%PDF")
+
+
+
+def test_liberation_comes_first_only_when_it_has_rupee_and_polish(monkeypatch):
+    """2026-12-29: Liberation Sans / Serif (same letter widths as Helvetica / Arial and Times) win over DejaVu, so imported grids keep
+    their line breaks, but only when the font has the rupee sign and Polish letters."""
+    lib, dejavu = "/usr/share/fonts/truetype/liberation", "/usr/share/fonts/truetype/dejavu"
+    files = {f"{lib}/LiberationSans-{s}.ttf" for s in ("Regular", "Bold", "Italic", "BoldItalic")} | \
+            {f"{lib}/LiberationSerif-{s}.ttf" for s in ("Regular", "Bold", "Italic", "BoldItalic")} | \
+            {f"{dejavu}/DejaVuSans.ttf", f"{dejavu}/DejaVuSans-Bold.ttf", f"{dejavu}/DejaVuSerif.ttf"}
+    monkeypatch.setattr(os.path, "isfile", lambda p: p in files)
+    monkeypatch.setattr(service, "_font_has_glyphs", lambda p: True)
+    faces = service.pdf_font_faces()
+    assert faces["sans"]["bolditalic"] == f"{lib}/LiberationSans-BoldItalic.ttf"
+    assert faces["serif"]["bold"] == f"{lib}/LiberationSerif-Bold.ttf"
+    monkeypatch.setattr(service, "_font_has_glyphs", lambda p: False)       # an old Liberation without the rupee sign
+    faces = service.pdf_font_faces()
+    assert faces["sans"]["regular"] == f"{dejavu}/DejaVuSans.ttf" and faces["serif"]["regular"] == f"{dejavu}/DejaVuSerif.ttf"
+
+
+def test_glyph_check_reads_the_font_file():
+    path = _FACES.get("sans", {}).get("regular") if _FACES else None
+    if not path:
+        pytest.skip("no Unicode font installed")
+    service._font_has_glyphs.cache_clear()
+    assert service._font_has_glyphs(path) in (True, False)
+    assert service._font_has_glyphs("/no/such/font.ttf") is False

@@ -163,7 +163,7 @@ ORG_LOGO_MAX_WIDTH_PX = 220    # display width cap (wide wordmarks)
 _ORG_LOGO_EMAIL_EXT = (".jpg", ".jpeg")
 _ORG_LOGO_CACHE: dict = {}
 _ORG_LOGO_CACHE_MAX = 64
-POWERED_BY_LOGO_HEIGHT_PX = 14
+POWERED_BY_LOGO_HEIGHT_PX = 24   # was 14 (too small to read beside "Powered by", 2026-12-29); asset is 72px high
 POWERED_BY_LOGO_WIDTH_PX = round(LOGO_WIDTH_PX * POWERED_BY_LOGO_HEIGHT_PX / LOGO_HEIGHT_PX)
 
 
@@ -243,14 +243,34 @@ def _apply_brand(context: dict, template_name: Optional[str], organization_id) -
     return logo
 
 
+# The email logo served by the web app (frontend/public), a copy of EMAIL_LOGO_PATH.
+HOSTED_EMAIL_LOGO_PATH = "/zoikopayroll-logo-email.png"
+
+
+def _default_hosted_logo_url(frontend_base: str):
+    """The hosted logo for a publicly reachable https web app (production), else None (embed inline). 2026-12-29: an
+    inline logo is listed as an attachment in Gmail whenever images are off (always in Spam), and showed as broken alt
+    text beside "Powered by"; a hosted image is never an attachment."""
+    base = (frontend_base or "").strip().rstrip("/")
+    host = base.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
+    if not base.startswith("https://") or host in ("localhost", "127.0.0.1", "0.0.0.0") or host.endswith(".local"):
+        return None
+    return base + HOSTED_EMAIL_LOGO_PATH
+
+
 def _resolve_logo() -> tuple:
     """(logo_url, dimension_attrs, embed_inline) for the Zoiko Payroll logo
-    (platform header, and the "Powered by" mark in organization emails)."""
+    (platform header, and the "Powered by" mark in organization emails):
+    EMAIL_LOGO_URL when set, else the web app's hosted copy in production,
+    else embedded inline (a local web app is not reachable from a mailbox)."""
     from app.config import settings as _cfg
 
     hosted = (getattr(_cfg, "EMAIL_LOGO_URL", "") or "").strip()
     if hosted.startswith(("http://", "https://")):
         return hosted, _DEFAULT_LOGO_DIMENSIONS, False
+    default_hosted = _default_hosted_logo_url(_frontend_base())
+    if default_hosted:
+        return default_hosted, _DEFAULT_LOGO_DIMENSIONS, False
     return f"cid:{LOGO_CID}", _DEFAULT_LOGO_DIMENSIONS, True
 
 

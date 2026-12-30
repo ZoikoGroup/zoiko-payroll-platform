@@ -4082,7 +4082,7 @@ def _attend(db, organization, emp, day, status, leave_type=None, half=False):
     db.commit()
 
 
-def test_run_includes_a_singapore_mid_month_joiner_and_only_singapore(db, organization, monkeypatch):
+def test_run_includes_a_singapore_mid_month_joiner_and_other_countries_joiners_too(db, organization, monkeypatch):
     from app.modules.payroll import service
     from app.modules.payroll.models import PayslipItem
 
@@ -4092,7 +4092,9 @@ def test_run_includes_a_singapore_mid_month_joiner_and_only_singapore(db, organi
     india = _sg_employee(db, organization.id, "JIND", country_code="IN", date_of_joining=date(2026, 5, 18))
     service.generate_payslips_for_run(db, run, organization.id)
     by_emp = {i.employee_id: i for i in db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).all()}
-    assert joiner.id in by_emp and staff.id in by_emp and india.id not in by_emp   # other countries' selection unchanged
+    # Since 2026-12-29 every country pays a mid-period joiner (the days before joining unpaid); Singapore keeps MOM's formula.
+    assert joiner.id in by_emp and staff.id in by_emp and india.id in by_emp
+    assert by_emp[joiner.id].tax_rule_snapshot is None or "joining" not in (by_emp[joiner.id].tax_rule_snapshot or {})
     month = by_emp[joiner.id].sgp_calculation_trace["incompleteMonth"]
     assert (month["workingDaysInMonth"], month["daysWorked"], month["reasons"]) == ("21", "10", ["JOINED_AFTER_FIRST_DAY"])
     rate = D(month["monthlyGrossRate"])

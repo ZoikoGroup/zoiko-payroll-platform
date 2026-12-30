@@ -25,6 +25,7 @@ import os
 import os as _os
 import re
 import copy
+import functools
 import json
 import hashlib
 import logging
@@ -25080,7 +25081,7 @@ def _sg_run_employees(db: Session, run: PayrollRun) -> list:
         PayrollEmployee.status == EmployeeStatus.ACTIVE,
         or_(PayrollEmployee.date_of_joining == None, PayrollEmployee.date_of_joining <= run.period_start),  # noqa: E711
     ).all()
-    rows += _sg_mid_period_joiners(db, run.organization_id, run.period_start, run.period_end)
+    rows += _mid_period_joiners(db, run.organization_id, run.period_start, run.period_end)
     return [e for e in rows if _resolve_employee_country(db, run.organization_id, getattr(e, "country_code", None)) == "SG"]
 
 
@@ -28561,7 +28562,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             PayrollEmployee.date_of_joining <= (period_start or date.today()),
         ),
     ).all()
-    employees += _sg_mid_period_joiners(db, organization_id, period_start, period_end, employee_ids)
+    employees += _mid_period_joiners(db, organization_id, period_start, period_end, employee_ids)
 
     # Batch-fetch every employee's attendance rows for the period in ONE query
     # instead of 2 queries per employee (unpaid-leave count + rewards/bonus
@@ -28666,16 +28667,21 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                         db, organization_id, emp, "IN", _country_rate_cache[_ctc_key][0], allowance_components,
                         as_of=period_end or date.today(), calculation_mode=calculation_mode, includes_employer=True)
 
+            emp_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
+            # Mid-period joiner: same rule as the run (_compute_payslip_values) - days before joining unpaid, calendar-exact.
+            pre_joining = _pre_joining_unpaid(emp, period_start, period_end, emp_country)
             # Fixed 30-Day: count unpaid leave days from attendance records
             unpaid_leave_days = (
                 _count_unpaid_leave_days(
-                    db, organization_id, emp.id, period_start, period_end,
-                    records=attendance_by_employee.get(emp.id, []), employee=emp,
+                    db, organization_id, emp.id,
+                    date.fromisoformat(pre_joining["joiningDate"]) if pre_joining else period_start, period_end,
+                    records=_records_from_joining(attendance_by_employee.get(emp.id, []), pre_joining), employee=emp,
                 )
                 if period_start and period_end else 0
             )
-
-            emp_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
+            real_unpaid_leave_days = unpaid_leave_days
+            if pre_joining:
+                unpaid_leave_days = Decimal(str(unpaid_leave_days)) + pre_joining["unpaidDays"]
             # Full period salary split — no proration in the 30-day model
             basic, hra, special, allowance_items, allowance_total = _split_period_salary(
                 db, organization_id, emp, emp_country, monthly_gross, period_divisor, allowance_components,
@@ -28733,6 +28739,13 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 from app.modules.payroll import short_days as _short_days
                 _short_note = _short_days.run_note(*_short_days.pending_count(
                     db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end))
+            # Plan C (2026-12-29): hours worked under the expected day (standard day or category hours, per the Working hours switch).
+            # Information only: a shortfall is never deducted.
+            _hours_short = None
+            if is_active and period_start and period_end:
+                from app.modules.payroll import short_days as _short_days
+                _hours_short = _short_days.hours_shortfall(
+                    db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end)
 
             work_state = getattr(emp, "work_state", None)
             # Phase 7 fix (Germany) + Canada filing-status caching (main) both
@@ -29226,6 +29239,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                              for w in (getattr(calc, attr, None) or [])],
                 "overtimeNote": _ot_note,
                 "shortDaysNote": _short_note,
+                "hoursShortfall": _hours_short,
                 # Components skipped and set to 0 (EMPLOYER_ONLY / OPTIONAL / CHECK), each with its reason.
                 "skippedComponents": list(getattr(calc, "skipped_components", None) or []),
                 # Japan TEST mode: set only when this result came from the synthetic JP-TEST-SYNTHETIC pack (test organizations).
@@ -29291,6 +29305,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                                      calc.tds, calc.gross)
                 ),
             })
+            # A mid-period joiner's row as the payslip will show it: earned gross, LOP for real absences only (2026-12-29).
+            _row_joining = _joining_facts(pre_joining, real_unpaid_leave_days, calc.unpaid_leave_days, calc.attendance_deduction)
+            if _row_joining:
+                results[-1]["joining"] = _row_joining
+                _apply_joining_view(results[-1], _row_joining, gross_key="monthlyGross", deductions_key="monthlyContributions")
             if emp_country == "CH":
                 # Swiss lines/totals/trace (only CH rows carry the key)
                 results[-1]["switzerland"] = _switzerland_service.ch_payslip_snapshot(calc)
@@ -30017,6 +30036,95 @@ def _unpaid_days_number(halves: int):
     """Unpaid days from a count of half days: an int when whole (every existing whole-day figure keeps its type),
     else a Decimal ending in .5."""
     return halves // 2 if halves % 2 == 0 else Decimal(halves) / 2
+
+
+# Mid-period joiners (2026-12-29): the days of the period before the joining date are not paid. They count as unpaid days in
+# the fixed 30-day model, converted to calendar days (days before x 30 / days in the period) so the pay is exact - June,
+# joining on the 17th: 16 of 30 days unpaid, pays 14/30; July: 15.483871 unpaid, pays 15/31. Singapore (MOM incomplete-month
+# salary) and Hong Kong (its own pre-joining unpaid days, ZP-HK-ENG-001 §5) keep their own rules.
+_PRE_JOINING_OWN_RULE_COUNTRIES = frozenset({"SG", "HK"})
+_PRE_JOINING_DAYS_PLACES = Decimal("0.000001")
+
+
+def _pre_joining_unpaid(employee, period_start, period_end, country: Optional[str] = None) -> Optional[dict]:
+    """{joiningDate, daysBefore, employedDays, calendarDays, unpaidDays (Decimal)} for an employee who joins after the
+    period's first day and by its last day; None otherwise (and for Singapore / Hong Kong)."""
+    if employee is None or not period_start or not period_end or period_end < period_start:
+        return None
+    joined = getattr(employee, "date_of_joining", None)
+    if not joined or not (period_start < joined <= period_end):
+        return None
+    if (country or "").strip().upper() in _PRE_JOINING_OWN_RULE_COUNTRIES:
+        return None
+    calendar_days = (period_end - period_start).days + 1
+    before = (joined - period_start).days
+    unpaid = (Decimal(before) * Decimal(PAYROLL_DAYS) / Decimal(calendar_days)).quantize(_PRE_JOINING_DAYS_PLACES)
+    return {"joiningDate": joined.isoformat(), "daysBefore": before, "employedDays": calendar_days - before,
+            "calendarDays": calendar_days, "unpaidDays": unpaid}
+
+
+def _records_from_joining(records, pre_joining: Optional[dict]):
+    """The attendance rows the real unpaid-day count reads for a joiner: only days on or after the joining date (a stray
+    row before it must not be deducted twice). Unchanged for everyone else; None stays None (the counter queries)."""
+    if not pre_joining or records is None:
+        return records
+    joined = date.fromisoformat(pre_joining["joiningDate"])
+    return [r for r in records if getattr(r, "date", None) is None or r.date >= joined]
+
+
+def _joining_facts(pre_joining: Optional[dict], real_unpaid_days, total_unpaid_days, attendance_deduction) -> Optional[dict]:
+    """What a joiner's payslip stores (tax_rule_snapshot["joining"]) and shows: the part of the attendance deduction that is
+    the days before joining (its share of all unpaid days), and the real unpaid days after joining. JSON-safe."""
+    if not pre_joining:
+        return None
+    total = Decimal(str(total_unpaid_days or 0))
+    deduction = Decimal(str(attendance_deduction or 0))
+    amount = _round2(deduction * pre_joining["unpaidDays"] / total) if total > 0 else Decimal("0")
+    return {"joiningDate": pre_joining["joiningDate"], "daysBefore": pre_joining["daysBefore"],
+            "employedDays": pre_joining["employedDays"], "calendarDays": pre_joining["calendarDays"],
+            "unpaidDays": str(pre_joining["unpaidDays"]), "realUnpaidDays": str(Decimal(str(real_unpaid_days or 0))),
+            "amount": str(min(amount, deduction))}
+
+
+def _apply_joining_view(row: dict, joining: Optional[dict], *, gross_key: str, line_keys=(), deductions_key: Optional[str] = None) -> dict:
+    """A joiner's payslip / preview row as the employee sees it (owner decision 2026-12-29): the earnings at what was earned
+    (each salary line x earned / full; the first non-zero line absorbs the rounding, so the lines add up exactly), the LOP
+    deduction and days for real absences only, Working Days = the days employed and Paid Days = those less real LOP. The
+    days before joining are never shown. Net pay is unchanged (gross and deductions both drop by the same amount)."""
+    if not joining:
+        return row
+
+    def like(orig, value):
+        return float(value) if isinstance(orig, float) else value
+
+    amount = Decimal(str(joining.get("amount") or 0))
+    real_days = Decimal(str(joining.get("realUnpaidDays") or 0))
+    employed = Decimal(int(joining.get("employedDays") or 0))
+    allowances = [dict(a) for a in (row.get("allowanceItems") or [])]
+    parts = [(("line", k), Decimal(str(row.get(k) or 0))) for k in line_keys]
+    parts += [(("allowance", i), Decimal(str(a.get("amount") or 0))) for i, a in enumerate(allowances)]
+    regular = sum((v for _, v in parts), Decimal("0"))
+    if amount > 0:
+        if regular > 0:                                   # the preview row carries no Basic / HRA lines: only its gross drops
+            shown = max(regular - amount, Decimal("0"))
+            scaled = [(key, _round2(v * shown / regular)) for key, v in parts]
+            diff = shown - sum((v for _, v in scaled), Decimal("0"))
+            if diff:
+                i = next((n for n, (_, v) in enumerate(scaled) if v != 0), 0)
+                scaled[i] = (scaled[i][0], scaled[i][1] + diff)
+            for (kind, k), v in scaled:
+                if kind == "line":
+                    row[k] = like(row.get(k), v)
+                else:
+                    allowances[k]["amount"] = like(allowances[k].get("amount"), v)
+            row["allowanceItems"] = allowances
+        for key in (gross_key, "attendanceDeduction", deductions_key):
+            if key and row.get(key) is not None:
+                row[key] = like(row[key], Decimal(str(row[key])) - amount)
+    row["unpaidLeaveDays"] = _days_number(real_days)
+    row["totalWorkingDays"] = like(row.get("totalWorkingDays"), employed)
+    row["payableDays"] = like(row.get("payableDays"), max(employed - real_days, Decimal("0")))
+    return row
 
 
 def _days_number(value):
@@ -31902,13 +32010,11 @@ def _hk_left_before_period(db: Session, organization_id: int, employee, period_s
                 and _resolve_employee_country(db, organization_id, getattr(employee, "country_code", None)) == "HK")
 
 
-def _sg_mid_period_joiners(db: Session, organization_id: int, period_start, period_end, employee_ids=None) -> list:
-    """Active Singapore employees who join AFTER the period's first day but
-    within it (Phase 5.2). The shared selection keeps only employees who had
-    joined by the period start; a Singapore joiner is paid MOM's
-    incomplete-month salary for the month of joining, with CPF on it, so
-    they are added here — every other country's selection is unchanged
-    (only employees whose country resolves to SG are returned)."""
+def _mid_period_joiners(db: Session, organization_id: int, period_start, period_end, employee_ids=None) -> list:
+    """Active employees who join AFTER the period's first day but within it. The shared selection keeps employees who had
+    joined by the period start; these are added to it. Singapore pays MOM's incomplete-month salary (Phase 5.2) and Hong
+    Kong treats the days before joining as unpaid (ZP-HK-ENG-001 §5); since 2026-12-29 every other country is paid from
+    the joining date too - the days before it count as unpaid days, calendar-exact (_pre_joining_unpaid)."""
     if not period_start or not period_end:
         return []
     query = db.query(PayrollEmployee).filter(
@@ -31919,12 +32025,7 @@ def _sg_mid_period_joiners(db: Session, organization_id: int, period_start, peri
     )
     if employee_ids:
         query = query.filter(PayrollEmployee.id.in_(employee_ids))
-    # Hong Kong joins the same selection (ZP-HK-ENG-001 §5): MPF employer
-    # contributions run from the FIRST day of employment, so a mid-period
-    # joiner's first wage period must exist (the days before joining are
-    # unpaid — see _compute_payslip_values).
-    return [e for e in query.order_by(PayrollEmployee.id).all()
-            if _resolve_employee_country(db, organization_id, getattr(e, "country_code", None)) in ("SG", "HK")]
+    return query.order_by(PayrollEmployee.id).all()
 
 
 def _sg_overtime(db: Session, run: PayrollRun, employee, monthly_basic: Decimal, rate_map: dict, attendance_records=None,
@@ -35229,10 +35330,19 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         monthly_gross = _monthly_gross_for(db, run.organization_id, employee, country, rate_map, allowance_components,
                                            as_of=run.pay_date, calculation_mode=calculation_mode)
 
+    # Mid-period joiner (2026-12-29): the days before the joining date are unpaid, calendar-exact (_pre_joining_unpaid). The
+    # real unpaid days are counted from the joining date only. Mexico's aguinaldo run covers the year and is left alone.
+    pre_joining = (None if getattr(run, "mx_run_type", None) == "AGUINALDO"
+                   else _pre_joining_unpaid(employee, run.period_start, run.period_end, country))
     # Fixed 30-Day: count unpaid leave days only (no weekday/holiday logic)
     unpaid_leave_days = _count_unpaid_leave_days(
-        db, run.organization_id, employee.id, run.period_start, run.period_end, records=attendance_records, employee=employee,
+        db, run.organization_id, employee.id,
+        date.fromisoformat(pre_joining["joiningDate"]) if pre_joining else run.period_start, run.period_end,
+        records=_records_from_joining(attendance_records, pre_joining), employee=employee,
     )
+    real_unpaid_leave_days = unpaid_leave_days
+    if pre_joining:
+        unpaid_leave_days = Decimal(str(unpaid_leave_days)) + pre_joining["unpaidDays"]
 
     # Full period salary split — no proration in the 30-day model
     basic, hra, special, allowance_items, allowance_total = _split_period_salary(
@@ -35632,6 +35742,9 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         if result.overtime_tax:
             policy_overtime_facts = {**policy_overtime_facts, "tax": result.overtime_tax}
         tax_snapshot["tax_rule_snapshot"]["overtime_calculation"] = policy_overtime_facts
+    joining_facts = _joining_facts(pre_joining, real_unpaid_leave_days, result.unpaid_leave_days, result.attendance_deduction)
+    if joining_facts:
+        tax_snapshot["tax_rule_snapshot"]["joining"] = joining_facts
 
     return {
         "employee_name": employee_name,
@@ -37148,7 +37261,7 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
     # a still-ACTIVE leaver a full month after leaving.
     employees = [e for e in employees if not _hk_left_before_period(db, organization_id, e, run.period_start)]
     # Singapore joiners within the period (incomplete-month salary) — SG only.
-    employees += _sg_mid_period_joiners(db, organization_id, run.period_start, run.period_end, employee_ids)
+    employees += _mid_period_joiners(db, organization_id, run.period_start, run.period_end, employee_ids)
     # Mexico (Phase 9b): an AGUINALDO run covers the calendar year — a joiner
     # within it is owed the proportion for the part of the year. MX runs only.
     if getattr(run, "mx_run_type", None) == "AGUINALDO":
@@ -41031,7 +41144,8 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
         except Exception:
             pass
 
-    _notify_employee_created(db, employee, organization_id)
+    # No "Welcome to Zoiko Payroll" email on creating an employee (owner decision 2026-12-29): an employee hears from
+    # payroll when there is something to act on (their payslip), as bulk import already did.
 
     return employee
 
@@ -42035,9 +42149,10 @@ def _record_attendance_override(db: Session, run: PayrollRun, reason: str, actor
     )
 
 
-def _run_candidates(db: Session, organization_id: int, target_ids, period_start) -> tuple:
+def _run_candidates(db: Session, organization_id: int, target_ids, period_start, period_end=None) -> tuple:
     """Split the employees a run targets into (will be calculated, left out with reasons). Mirrors generate_payslips_for_run's
-    own filter (Active, and no date_of_joining after the period start) so nothing is dropped without a recorded reason."""
+    own filter (Active, and joined by the period END - a mid-period joiner is paid from the joining date since 2026-12-29) so
+    nothing is dropped without a recorded reason."""
     from app.core.authz.scopes import organization_scoped
 
     rows = organization_scoped(db, PayrollEmployee, organization_id).filter(
@@ -42047,9 +42162,10 @@ def _run_candidates(db: Session, organization_id: int, target_ids, period_start)
         if e.status != EmployeeStatus.ACTIVE:
             left_out.append({"employeeId": e.id, "name": e.name, "kind": "INACTIVE",
                              "reason": f"Employee status is {getattr(e.status, 'value', e.status)}, only Active employees are paid."})
-        elif e.date_of_joining and e.date_of_joining > period_start:
-            left_out.append({"employeeId": e.id, "name": e.name, "kind": "JOINS_AFTER_PERIOD_START",
-                             "reason": f"Joins on {e.date_of_joining.isoformat()}, after the period starts on {period_start.isoformat()}."})
+        elif e.date_of_joining and e.date_of_joining > (period_end or period_start):
+            left_out.append({"employeeId": e.id, "name": e.name, "kind": "JOINS_AFTER_PERIOD_END",
+                             "reason": f"Joins on {e.date_of_joining.isoformat()}, after this period ends on "
+                                       f"{(period_end or period_start).isoformat()}. Pay them in the next period."})
         else:
             keep.append(e)
     return keep, left_out
@@ -42111,7 +42227,7 @@ def _record_run_exclusions(db: Session, run: PayrollRun, organization_id: int, r
             PayrollEmployee.status == EmployeeStatus.ACTIVE).all()
         excluded += [{"employeeId": e.id, "name": e.name, "kind": "UNTICKED", "reason": "Left out of this run by the person who created it."}
                      for e in unticked if e.id not in in_run and e.id not in set(requested_ids)
-                     and not (e.date_of_joining and e.date_of_joining > run.period_start)]
+                     and not (e.date_of_joining and e.date_of_joining > (run.period_end or run.period_start))]
     run.excluded_employees = kept + excluded
     db.commit()
 
@@ -42325,7 +42441,7 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
         # across every selected employee" count, which let one employee's
         # attendance carry everyone else's run).
         if data.auto_generate_payslips:
-            _keep, _left_out = _run_candidates(db, organization_id, new_employee_ids, existing_run.period_start)
+            _keep, _left_out = _run_candidates(db, organization_id, new_employee_ids, existing_run.period_start, existing_run.period_end)
             _refuse_if_selected_employees_blocked(db, organization_id, _keep, data)
         override = enforce_attendance_readiness(
             db, organization_id, data.period_start, data.period_end, list(new_employee_ids),
@@ -42349,7 +42465,7 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     override = None
     _left_out: list = []
     if data.auto_generate_payslips:
-        _keep, _left_out = _run_candidates(db, organization_id, target_employee_ids, data.period_start)
+        _keep, _left_out = _run_candidates(db, organization_id, target_employee_ids, data.period_start, data.period_end)
         if not _keep:
             # Nobody in this request can be paid for the period: refuse instead of saving a run with 0 employees.
             reasons = "; ".join(f"{x['name']}: {x['reason']}" for x in _left_out[:5])
@@ -42665,29 +42781,6 @@ def _run_notifications_in_background(run_id: int, organization_id: int, kind: st
 # payroll action that triggered it — same discipline as the leave-review
 # status email below. Admin-facing sends go to the org's own contact address
 # (Organization.email); employee-facing sends to the employee's own address.
-
-def _notify_employee_created(db: Session, employee, organization_id: int) -> None:
-    import logging
-    logger = logging.getLogger("zoiko")
-    try:
-        if not employee or not employee.email:
-            return
-        from app.modules.communications.service import idempotency_key, queue_email
-        from app.services.email_service import send_employee_created_email
-        queue_email(
-            "payroll", "payroll.employee_created", None, employee.email,
-            idempotency_key(organization_id, "payroll.employee_created", employee.email, None, f"employee:{employee.id}"),
-            send_employee_created_email, employee.email, employee.name, employee.employee_code or "",
-            send_kwargs=dict(
-                department=employee.department or "", designation=employee.designation or "",
-                date_of_joining=str(employee.date_of_joining) if employee.date_of_joining else "",
-                organization_id=organization_id,
-            ),
-            organization_id=organization_id, db=db,
-        )
-    except Exception as exc:
-        logger.warning(f"[payroll-mail] employee-created email failed for org {organization_id}: {exc}")
-
 
 def _notify_employee_deleted(db: Session, employee_email: str, employee_name: str,
                              employee_code: str, organization_id: int, employee_id: int = None) -> None:
@@ -43085,7 +43178,7 @@ def advance_payroll_run_status(
                 listed = "; ".join(f"{name}: {n}" for name, n in waiting[:10])
                 raise HTTPException(
                     http_status.HTTP_409_CONFLICT,
-                    detail=f"{sum(n for _, n in waiting)} short day(s) below the category minimum hours need a choice before approval - {listed}. "
+                    detail=f"{sum(n for _, n in waiting)} short day(s) below the minimum hours need a choice before approval - {listed}. "
                            "Choose full day, half day or unpaid leave in Attendance > Review short days, then Recalculate the run.",
                 )
     # Approval history (Payslips › Review & Approval): written in the same
@@ -44844,6 +44937,10 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
                          if (item.country_code or country) == "FR" and item.fr_calculation_snapshot else None),
     }
     # The snapshot-only deduction lines the PDF prints (PL / MY / SE / IE / JP / FR), so the on-screen payslip lists the same lines.
+    # A mid-period joiner (2026-12-29): earnings at what was earned, LOP for real absences only, Working Days = days employed.
+    # Every screen, list and PDF reads this dict, so they all show the same figures; the stored calculation is unchanged.
+    _apply_joining_view(out, (getattr(item, "tax_rule_snapshot", None) or {}).get("joining"), gross_key="salary",
+                        line_keys=("basicPay", "hra", "specialAllowance"), deductions_key="totalDeductions")
     out["snapshotDeductionLines"] = _payslip_snapshot_deduction_lines(
         out, str(item.country_code or country or "").strip().upper())
     return out
@@ -45324,13 +45421,20 @@ def pdf_font_faces():
     letters). The first family whose regular face exists wins; a missing
     style falls back to the nearest one that exists (bold-italic -> bold or
     italic -> regular). A family with no files at all is omitted; when no
-    serif exists, serif text uses the sans faces. Read-only file checks."""
+    serif exists, serif text uses the sans faces. Read-only file checks.
+
+    Liberation Sans / Serif come first (2026-12-29): they have the same letter widths as Helvetica / Arial and Times, so a grid
+    imported from a PDF keeps its line breaks (DejaVu is wider, so a label that fitted its column could wrap). They are used only
+    when their regular face has the rupee sign and Polish letters; otherwise DejaVu is used as before."""
     import os
 
     win = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
     dejavu = "/usr/share/fonts/truetype/dejavu"
+    liberation = "/usr/share/fonts/truetype/liberation"
+    liberation2 = "/usr/share/fonts/truetype/liberation2"
     families = {
         "sans": [
+            *(tuple(f"{d}/LiberationSans-{s}.ttf" for s in ("Regular", "Bold", "Italic", "BoldItalic")) for d in (liberation2, liberation)),
             (f"{dejavu}/DejaVuSans.ttf", f"{dejavu}/DejaVuSans-Bold.ttf",
              f"{dejavu}/DejaVuSans-Oblique.ttf", f"{dejavu}/DejaVuSans-BoldOblique.ttf"),
             ("/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
@@ -45340,6 +45444,7 @@ def pdf_font_faces():
             tuple(os.path.join(win, n) for n in ("arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf")),
         ],
         "serif": [
+            *(tuple(f"{d}/LiberationSerif-{s}.ttf" for s in ("Regular", "Bold", "Italic", "BoldItalic")) for d in (liberation2, liberation)),
             (f"{dejavu}/DejaVuSerif.ttf", f"{dejavu}/DejaVuSerif-Bold.ttf",
              f"{dejavu}/DejaVuSerif-Italic.ttf", f"{dejavu}/DejaVuSerif-BoldItalic.ttf"),
             ("/usr/share/fonts/TTF/DejaVuSerif.ttf", "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf",
@@ -45356,6 +45461,8 @@ def pdf_font_faces():
             paths = tuple(paths)
             if not os.path.isfile(paths[0]):
                 continue
+            if "Liberation" in paths[0] and not _font_has_glyphs(paths[0]):
+                continue
             faces = {style: path for style, path in zip(_FONT_STYLES, paths) if os.path.isfile(path)}
             for style in _FONT_STYLES[1:]:
                 if style not in faces:
@@ -45365,6 +45472,20 @@ def pdf_font_faces():
     if "sans" in out and "serif" not in out:
         out["serif"] = dict(out["sans"])
     return out
+
+
+_REQUIRED_GLYPHS = (0x20B9, 0x0142, 0x0105, 0x017C)     # ₹ ł ą ż
+
+
+@functools.lru_cache(maxsize=32)
+def _font_has_glyphs(path: str) -> bool:
+    """True when the TTF at `path` draws the rupee sign and Polish letters (read once per file)."""
+    try:
+        from reportlab.pdfbase.ttfonts import TTFontFile
+        cmap = TTFontFile(path).charToGlyph
+        return all(cp in cmap for cp in _REQUIRED_GLYPHS)
+    except Exception:  # noqa: BLE001 - unreadable font: not used
+        return False
 
 
 def _register_rupee_font(c):
@@ -50560,10 +50681,46 @@ def _register_country_sections(db: Session, run: PayrollRun, items: list, organi
     return sections
 
 
+class _JoiningItemView:
+    """A PayslipItem as a mid-period joiner's payslip shows it - read-only, for the pay register: the overridden figures, and
+    every other attribute from the item itself."""
+
+    def __init__(self, item, overrides: dict):
+        self._item = item
+        self._overrides = overrides
+
+    def __getattr__(self, name):
+        overrides = self.__dict__.get("_overrides") or {}
+        return overrides[name] if name in overrides else getattr(self.__dict__["_item"], name)
+
+
+def _joining_item_view(item):
+    """The item unchanged, or for a mid-period joiner (tax_rule_snapshot["joining"]) the same figures _serialize_payslip shows:
+    earned Basic / HRA / Special / Gross, LOP for real absences only, Working Days = days employed."""
+    joining = (getattr(item, "tax_rule_snapshot", None) or {}).get("joining") if not isinstance(item, _JoiningItemView) else None
+    if not joining:
+        return item
+    z = Decimal("0")
+    row = {"salary": item.gross_pay or z, "basicPay": item.basic_salary or z, "hra": item.hra or z,
+           "specialAllowance": item.special_allowance or z,
+           "allowanceItems": [{"key": a.key, "label": a.label, "amount": a.amount or z} for a in (item.allowance_items or [])],
+           "attendanceDeduction": item.attendance_deduction or z, "totalDeductions": item.total_deductions or z,
+           "payableDays": item.payable_days, "totalWorkingDays": item.total_working_days}
+    _apply_joining_view(row, joining, gross_key="salary", line_keys=("basicPay", "hra", "specialAllowance"),
+                        deductions_key="totalDeductions")
+    return _JoiningItemView(item, {
+        "gross_pay": row["salary"], "basic_salary": row["basicPay"], "hra": row["hra"], "special_allowance": row["specialAllowance"],
+        "attendance_deduction": row["attendanceDeduction"], "total_deductions": row["totalDeductions"],
+        "payable_days": row["payableDays"], "total_working_days": row["totalWorkingDays"],
+        "unpaid_leave_days": Decimal(str(joining.get("realUnpaidDays") or 0)),
+    })
+
+
 def _render_register_pdf(db: Session, run, items: list, country: Optional[str], currency: Optional[str],
                          organization_id: Optional[int], section_label: Optional[str] = None) -> bytes:
     """One payroll register document for `items`, all in one `country` /
     `currency`. `run` is the PayrollRun or a per-country view of it."""
+    items = [_joining_item_view(it) for it in items]       # mid-period joiners as their payslip shows them (2026-12-29)
     from reportlab.lib.pagesizes import landscape, A4
     from reportlab.lib.units import mm
     from reportlab.lib import colors

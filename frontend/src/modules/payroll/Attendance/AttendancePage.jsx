@@ -1412,7 +1412,7 @@ export default function AttendancePage() {
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">1 Day =</label>
                 <div className="w-full rounded-[12px] border border-border bg-surface-muted px-3.5 py-2.5 text-[13px] font-bold text-foreground" data-testid="standard-day-readonly">
                   {formatStandardDay(standardDayMinutes)}
-                  <button type="button" onClick={() => navigate("/payroll/policy?tab=leave-overtime")} className="ml-3 text-[11px] font-semibold text-primary underline">Change in Policy</button>
+                  <button type="button" onClick={() => navigate("/payroll/policy?tab=categories")} className="ml-3 text-[11px] font-semibold text-primary underline">Change in Policy</button>
                 </div>
               </div>
             </div>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { CheckCircle2, Download, Eye, FileText, Inbox, Loader2, Send, TriangleAlert } from "lucide-react";
+import { CheckCircle2, Download, FileText, Inbox, Loader2, Send, TriangleAlert } from "lucide-react";
 import {
   acknowledgePublicPayslip, fetchPublicPayslipPdf, getPublicPayslips, raisePublicPayslipRequest,
 } from "../service/payrollService";
@@ -63,27 +63,20 @@ export default function PublicPayslipsPage() {
     return () => { cancelled = true; };
   }, [token]);
 
-  async function openPdf(p, download) {
-    setBusy(`${download ? "dl" : "view"}-${p.id}`);
+  // Download only (2026-12-29: the separate View button was removed; the downloaded PDF is the payslip).
+  async function downloadPdf(p) {
+    setBusy(`dl-${p.id}`);
     setNotice("");
-    // Opened before the request so the browser does not block it as a pop-up.
-    const win = download ? null : window.open("", "_blank");
     try {
-      const blob = await fetchPublicPayslipPdf(token, p.id, download);
+      const blob = await fetchPublicPayslipPdf(token, p.id, true);
       const url = URL.createObjectURL(blob);
-      if (download) {
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${p.payslipNumber || `payslip-${p.id}`}.pdf`;
-        a.click();
-      } else if (win) {
-        win.opener = null;
-        win.location.href = url;
-      }
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${p.payslipNumber || `payslip-${p.id}`}.pdf`;
+      a.click();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (err) {
-      win?.close();
-      setNotice(err.message || "The payslip could not be opened.");
+      setNotice(err.message || "The payslip could not be downloaded.");
     } finally {
       setBusy(null);
     }
@@ -166,11 +159,7 @@ export default function PublicPayslipsPage() {
                           {p.payslipNumber || `Payslip ${p.id}`} · paid {day(p.payDate)} · net {money(p.netPay, p.currency)}
                         </p>
                       </div>
-                      <button type="button" onClick={() => openPdf(p, false)} disabled={busy === `view-${p.id}`}
-                        className="flex items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[12px] font-semibold text-foreground hover:bg-surface-muted disabled:opacity-50">
-                        <Eye size={13} aria-hidden="true" /> View
-                      </button>
-                      <button type="button" onClick={() => openPdf(p, true)} disabled={busy === `dl-${p.id}`}
+                      <button type="button" onClick={() => downloadPdf(p)} disabled={busy === `dl-${p.id}`}
                         className="flex items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[12px] font-semibold text-foreground hover:bg-surface-muted disabled:opacity-50">
                         <Download size={13} aria-hidden="true" /> Download
                       </button>
