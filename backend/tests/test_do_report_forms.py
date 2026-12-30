@@ -364,6 +364,7 @@ def test_do_tss_novelties_lists_hires_and_exits_with_the_next_business_day(db, o
         ("Luis Exit", "EXIT", "2026-05-20", "2026-05-21"),
     ]
     assert generated.rendered_data["employerTotals"]["total_hires"] == 1
+    assert isinstance(generated.rendered_data["validation"], list)
     assert generated.rendered_data["employerTotals"]["total_exits"] == 1
 
 
@@ -399,6 +400,10 @@ def test_do_infotep_is_the_employer_one_percent(db, organization):
     assert row["infotepEmployer"] == 1000.0 == row["grossPay"] * 0.01
     assert generated.rendered_data["employerTotals"]["total_infotep_employer"] == 1000.0
     assert generated.rendered_data["dueDate"] == "2026-03-04"
+    from app.modules.payroll import caribbean_reports as cr
+    (missing,) = cr.do_missing_cedulas([{**row, "cedula": None}, {**row, "cedula": None}])
+    assert missing["fix"] == "employee" and len(missing["employees"]) == 1
+    assert ("CEDULA_MISSING" in [w["code"] for w in generated.rendered_data["validation"]]) == (not row["cedula"])
 
 
 def test_do_monthly_generators_refuse_other_template_types(db, organization):

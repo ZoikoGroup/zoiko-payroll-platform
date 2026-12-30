@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   getOrganizationDetails,
   updateOrganizationDetails,
@@ -584,9 +585,26 @@ export default function OrgAdminOrganizationPage() {
     setShowEdit(false);
   };
 
-  // Open at the top every time.
+  // ?edit=tax (a report's "Action needed"): open Edit organization at Tax & registration, once, when the page has loaded.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const wantsTaxEdit = searchParams.get("edit") === "tax";
+  const taxSectionRef = useRef(null);
+  const openAtTax = useRef(false);
   useEffect(() => {
-    if (showEdit && modalBodyRef.current) modalBodyRef.current.scrollTop = 0;
+    if (!wantsTaxEdit || !org) return;
+    openAtTax.current = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot: opens the window the link asked for
+    openEdit();
+    setSearchParams((prev) => { const next = new URLSearchParams(prev); next.delete("edit"); return next; }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot, once the organization has loaded
+  }, [wantsTaxEdit, org]);
+
+  // Open at the top every time, or at Tax & registration when a report sent the admin here.
+  useEffect(() => {
+    if (!showEdit || !modalBodyRef.current) return;
+    modalBodyRef.current.scrollTop = 0;
+    if (openAtTax.current) taxSectionRef.current?.scrollIntoView({ block: "start" });
+    openAtTax.current = false;
   }, [showEdit]);
 
   // Escape closes (re-bound each render so it sees the latest form).
@@ -1046,7 +1064,7 @@ export default function OrgAdminOrganizationPage() {
               </section>
 
               {editTaxFields.length > 0 && (
-                <section className="form-section">
+                <section className="form-section" ref={taxSectionRef}>
                   <h3 className="form-section-title">Tax &amp; registration</h3>
                   <p className="field-hint" style={{ marginTop: -4 }}>
                     Used on payslips, reports and statutory forms. Changes here also update Company Compliance.

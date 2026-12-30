@@ -545,6 +545,7 @@ export default function ReportsPage() {
             report={preview}
             formName={formNames[`${reportCountry(preview)}|${preview.reportType}`]}
             currencyCode={currencyOf(reportCountry(preview) || selectedCountry)}
+            onRegenerated={onGenerated}
           />
         </Modal>
       )}

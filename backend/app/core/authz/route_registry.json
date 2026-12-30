@@ -22292,6 +22292,7 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_generated_reports",
     "payslip_items"
    ],

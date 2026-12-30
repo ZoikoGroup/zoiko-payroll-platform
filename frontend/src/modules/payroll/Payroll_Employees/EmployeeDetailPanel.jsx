@@ -97,7 +97,7 @@ function DetailRow({ label, value }) {
 }
 
 export default function EmployeeDetailPanel({ employee, onClose, onUpdated, onDeleted, currencyInfo, orgCountryCode, openPanel = null }) {
-  const [mode, setMode] = useState("view");
+  const [mode, setMode] = useState(openPanel === "edit" ? "edit" : "view");   // ?focus=edit: a report's "Action needed"
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState(false);

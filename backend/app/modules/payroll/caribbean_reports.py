@@ -45,8 +45,35 @@ def names(rows: list, limit: int = 5) -> str:
     return ", ".join(listed) + (f" and {more} more" if more > 0 else "")
 
 
-def warning(level: str, code: str, message: str) -> dict:
-    return {"level": level, "code": code, "message": message}
+def _fix_target(message: str):
+    """Which screen a warning sends the administrator to, from the menu path its text names (None = nothing to enter)."""
+    if "-> Statutory records" in message:
+        return "records"
+    if EMPLOYER_FIX in message:
+        return "organization"
+    if EMPLOYEE_FIX in message:
+        return "employee"
+    return None
+
+
+def warning(level: str, code: str, message: str, who: list = ()) -> dict:
+    """One check on a report. `who`: the employees it is about ({employeeId, employeeName}). A WARNING whose text names
+    where to enter the value also carries `fix` (employee / organization / records): the report preview turns it into
+    "Action needed" with a button to that screen (2026-12-30)."""
+    out = {"level": level, "code": code, "message": message}
+    target = _fix_target(message) if level == "WARNING" else None
+    if target:
+        out["fix"] = target
+        people = [{"id": r["employeeId"], "name": r.get("employeeName") or "Employee"} for r in who if r.get("employeeId")]
+        if target == "employee" and people:
+            out["employees"] = list({p["id"]: p for p in people}.values())
+    return out
+
+
+def is_incomplete(validation: list) -> bool:
+    """True when a value the form itself needs (on the employee or the organization) is missing. A payment not recorded
+    yet does not count: the form is complete before it is paid."""
+    return any(isinstance(w, dict) and w.get("fix") in ("employee", "organization") for w in validation or [])
 
 
 def payment_rows(payments: list) -> list:
@@ -82,6 +109,11 @@ def payment_check(label: str, due: float, payments: list, payee: str, fix: str, 
         f"{label}: {payee} was paid {paid:,.2f}, {-balance:,.2f} more than the {due:,.2f} due for {period_label}.")]
 
 
+def payment_missing(payee: str, period_label: str, fix: str) -> dict:
+    return warning("WARNING", "PAYMENT_NOT_RECORDED",
+                   f"No payment to {payee} is recorded for {period_label}. Record it under {fix} once it is paid.")
+
+
 def employee_details(employer_name, ids: list) -> list:
     """formDetails: the employer and its numbers (label, value) - None shows as "Not recorded"."""
     details = [{"key": "employer", "label": "Employer", "value": employer_name or NOT_RECORDED}]
@@ -106,6 +138,15 @@ def do_missing_employer_ids(rnc, tss_number=None, need_tss=False) -> list:
     return out
 
 
+def do_missing_cedulas(rows: list) -> list:
+    missing = list({r["employeeId"]: r for r in rows if not r.get("cedula")}.values())
+    if not missing:
+        return []
+    return [warning("WARNING", "CEDULA_MISSING",
+                    f"No cedula is recorded for {names(missing)}. TSS identifies workers by it. Add it under "
+                    f"{EMPLOYEE_FIX}.", who=missing)]
+
+
 def do_ir4_sections(rows: list, months_in_year: int = 12) -> dict:
     """IR-4 (specimen: employee withholding detail): per employee the cedula, gross, TSS deducted, taxable salary,
     annualised taxable salary and ISR withheld, with totals. Taxable = gross - employee SFS - employee AFP (the payroll
@@ -125,7 +166,7 @@ def do_ir4_sections(rows: list, months_in_year: int = 12) -> dict:
     if no_id:
         warnings.append(warning("WARNING", "CEDULA_MISSING",
                                 f"No cedula is recorded for {names(no_id)}. DGII matches IR-4 lines by cedula. Add it "
-                                f"under {EMPLOYEE_FIX}."))
+                                f"under {EMPLOYEE_FIX}.", who=no_id))
     if not rows:
         warnings.append(warning("INFO", "NO_DO_PAY", "No finalized Dominican Republic pay in this month: IR-4 is nil."))
     sections = [{
@@ -230,7 +271,7 @@ def do_ir13_sections(rows: list, annual_tax, year_closed: bool, year: int) -> di
     no_id = [r for r in rows if not r.get("cedula")]
     if no_id:
         warnings.append(warning("WARNING", "CEDULA_MISSING",
-                                f"No cedula is recorded for {names(no_id)}. Add it under {EMPLOYEE_FIX}."))
+                                f"No cedula is recorded for {names(no_id)}. Add it under {EMPLOYEE_FIX}.", who=no_id))
     if not rows:
         warnings.append(warning("INFO", "NO_DO_PAY", f"No finalized Dominican Republic pay in {year}."))
     sections = [{
@@ -296,7 +337,7 @@ def do_tss_suir_sections(rows: list, ceilings: dict, novelties: list) -> dict:
     if no_nss:
         warnings.append(warning("WARNING", "NSS_MISSING",
                                 f"No NSS or cedula is recorded for {names(no_nss)}. TSS identifies workers by NSS. Add "
-                                f"it under {EMPLOYEE_FIX}."))
+                                f"it under {EMPLOYEE_FIX}.", who=no_nss))
     capped = [r for r in out_rows[:-1] if r["salary"] > min(ceilings.values())] if out_rows else []
     if not rows:
         warnings.append(warning("INFO", "NO_DO_PAY", "No finalized Dominican Republic pay in this month: TSS SUIR is nil."))
@@ -452,7 +493,7 @@ def bb_a47_004_sections(rows: list, payments: list, period_label: str) -> dict:
     no_tin = [r for r in rows if not r.get("tamisTin")]
     if no_tin:
         warnings.append(warning("WARNING", "TIN_MISSING_EMPLOYEE",
-                                f"No TAMIS TIN is recorded for {names(no_tin)}. Add it under {EMPLOYEE_FIX}."))
+                                f"No TAMIS TIN is recorded for {names(no_tin)}. Add it under {EMPLOYEE_FIX}.", who=no_tin))
     if not rows:
         warnings.append(warning("INFO", "NO_BB_PAY", "No finalized Barbados pay in this month: the A47:004 is nil."))
     summary = [
@@ -543,7 +584,7 @@ def bb_nis_schedule_sections(rows: list, ceiling: float, payments: list, period_
     no_nis = [r for r in rows if not r.get("nisNumber")]
     if no_nis:
         warnings.append(warning("WARNING", "NIS_MISSING",
-                                f"No NIS number is recorded for {names(no_nis)}. Add it under {EMPLOYEE_FIX}."))
+                                f"No NIS number is recorded for {names(no_nis)}. Add it under {EMPLOYEE_FIX}.", who=no_nis))
     warnings.append(warning("INFO", "NIS_FORM_NUMBER",
                             "No NIS form number is assumed: this is the contribution schedule in the specimen's layout. "
                             "File it in the format the National Insurance and Social Security Service asks for."))
@@ -605,7 +646,7 @@ def bs_c10_sections(rows: list, ceiling: float, payments: list, period_label: st
     no_nib = [r for r in rows if not r.get("nibNumber")]
     if no_nib:
         warnings.append(warning("WARNING", "NIB_MISSING",
-                                f"No NIB number is recorded for {names(no_nib)}. Add it under {EMPLOYEE_FIX}."))
+                                f"No NIB number is recorded for {names(no_nib)}. Add it under {EMPLOYEE_FIX}.", who=no_nib))
     if not rows:
         warnings.append(warning("INFO", "NO_BS_PAY", "No finalized Bahamas pay in this month: the C10 is nil."))
     summary = [
@@ -814,7 +855,7 @@ def ky_pension_schedule_sections(rows: list, monthly_cap: float, period_label: s
     if no_member:
         warnings.append(warning("WARNING", "PENSION_MEMBER_MISSING",
                                 f"No pension member number is recorded for {names(no_member)}. The provider matches "
-                                f"contributions by member number. Add it under {EMPLOYEE_FIX}."))
+                                f"contributions by member number. Add it under {EMPLOYEE_FIX}.", who=no_member))
     if not rows:
         warnings.append(warning("INFO", "NO_KY_PAY", f"No finalized Cayman Islands pay in {period_label}."))
     sections = [
@@ -836,7 +877,7 @@ def ky_pension_events_sections(events: list, missing_status: list, period_label:
     if missing_status:
         warnings.append(warning("WARNING", "KY_STATUS_MISSING",
                                 f"{names(missing_status)}: Caymanian or work-permit holder isn't recorded, so the "
-                                f"pension start date can't be worked out. Add it under {EMPLOYEE_FIX}."))
+                                f"pension start date can't be worked out. Add it under {EMPLOYEE_FIX}.", who=missing_status))
     if not events:
         warnings.append(warning("INFO", "NO_PENSION_EVENTS", f"No pension commencement or termination in {period_label}."))
     sections = [
@@ -944,7 +985,7 @@ def ky_health_register_sections(employees: list, as_of) -> dict:
         start, notice = f.get("health_effective_date"), f.get("health_notice_date")
         status = "Covered" if f.get("health_insurer") and f.get("health_policy_number") else "No cover recorded"
         if status != "Covered":
-            no_cover.append({"employeeName": e["name"]})
+            no_cover.append({"employeeId": e["employeeId"], "employeeName": e["name"]})
         elif _iso(start) and _iso(notice) and (_iso(notice) - _iso(start)).days > KY_HEALTH_NOTICE_DAYS:
             late.append({"employeeName": e["name"]})
             status = "Notice late"
@@ -956,7 +997,7 @@ def ky_health_register_sections(employees: list, as_of) -> dict:
     if no_cover:
         warnings.append(warning("WARNING", "HEALTH_COVER_MISSING",
                                 f"No health insurance is recorded for {names(no_cover)}. Every employee must be covered "
-                                f"by an approved insurer. Add the insurer and policy under {EMPLOYEE_FIX}."))
+                                f"by an approved insurer. Add the insurer and policy under {EMPLOYEE_FIX}.", who=no_cover))
     if late:
         warnings.append(warning("WARNING", "HEALTH_NOTICE_LATE",
                                 f"The health cover notice was given more than {KY_HEALTH_NOTICE_DAYS} days after cover "
@@ -973,36 +1014,59 @@ def ky_health_register_sections(employees: list, as_of) -> dict:
 
 
 def ky_health_premium_sections(employees: list, payments: list, period_label: str) -> dict:
-    """Health premium and recovery reconciliation (specimen): per employee the monthly premium, the share recovered
-    from the employee (the recovery % on the premium, 50% when blank), the employer's cost, and in total against the
-    premiums paid to the insurer. Report only: payroll does not deduct the premium."""
+    """Health premium and recovery reconciliation (specimen): per employee the monthly premium, the employee's share to
+    recover (the recovery % on the premium, 50% when blank), the employer's cost, and in total against the premiums
+    paid to the insurer. Report only: payroll does not deduct the premium.
+
+    Bug 56 (2026-12-30): an employee without a premium is listed as "Not recorded"; with none recorded at all the totals
+    are None / "Not recorded", never 0, and with some missing the result says how many are included."""
     rows, warnings, no_premium = [], [], []
     for e in employees:
         f = e["fields"]
+        row = {"employeeId": e["employeeId"], "employee": e["name"], "insurer": f.get("health_insurer") or NOT_RECORDED}
         if f.get("health_monthly_premium") in (None, ""):
-            no_premium.append({"employeeName": e["name"]})
+            no_premium.append({"employeeId": e["employeeId"], "employeeName": e["name"]})
+            rows.append({**row, "premium": NOT_RECORDED, "recoveryPct": "", "recovered": NOT_RECORDED,
+                         "employerCost": NOT_RECORDED})
             continue
         premium = money(f.get("health_monthly_premium"))
-        pct = float(f.get("health_recovery_pct") or 50)
+        pct_value = f.get("health_recovery_pct")
+        pct = 50.0 if pct_value in (None, "") else float(pct_value)
         recovered = money(premium * pct / 100)
-        rows.append({"employeeId": e["employeeId"], "employee": e["name"], "insurer": f.get("health_insurer") or NOT_RECORDED,
-                     "premium": premium, "recoveryPct": f"{pct:g}%", "recovered": recovered,
+        rows.append({**row, "premium": premium, "recoveryPct": f"{pct:g}%", "recovered": recovered,
                      "employerCost": money(premium - recovered)})
-    totals = {k: money(sum(r[k] for r in rows)) for k in ("premium", "recovered", "employerCost")}
-    if rows:
-        rows.append({"employee": "Total", "insurer": "", "recoveryPct": "", **totals, "total": True})
-    paid, balance, result, pay_warnings = payment_check("Health premium", totals["premium"], payments,
-                                                        "the health insurer", KY_RECORDS_FIX, period_label)
-    warnings += pay_warnings
+    keys = ("premium", "recovered", "employerCost")
+    with_premium = len(employees) - len(no_premium)
+    totals = {k: money(sum(r[k] for r in rows if r[k] != NOT_RECORDED)) if with_premium or not employees else None
+              for k in keys}
+    if with_premium:
+        rows.append({"employee": "Total" if not no_premium else f"Total ({with_premium} of {len(employees)} employees)",
+                     "insurer": "", "recoveryPct": "", **totals, "total": True})
     if no_premium:
         warnings.append(warning("WARNING", "HEALTH_PREMIUM_MISSING",
-                                f"No monthly health premium is recorded for {names(no_premium)}. Add it under "
-                                f"{EMPLOYEE_FIX}."))
+                                f"No monthly health premium is recorded for {len(no_premium)} of {len(employees)} "
+                                f"employees: {names(no_premium)}. The premiums, employee share and employer cost can't "
+                                f"be worked out without it. Add it under {EMPLOYEE_FIX}.", who=no_premium))
+        # The amount due isn't known yet, so what was paid is shown but not judged as under- or overpaid.
+        paid = money(sum(float((p.data or {}).get("amount") or 0) for p in payments)) if payments else None
+        balance = NOT_RECORDED
+        result = ("Premiums not recorded" if not with_premium
+                  else f"Incomplete: {with_premium} of {len(employees)} employees have a premium")
+        if with_premium and not payments:
+            warnings += payment_check("Health premium", totals["premium"], payments, "the health insurer", KY_RECORDS_FIX,
+                                      period_label)[3]
+    else:
+        paid, balance, result, pay_warnings = payment_check("Health premium", totals["premium"], payments,
+                                                            "the health insurer", KY_RECORDS_FIX, period_label)
+        warnings += pay_warnings
+    if not employees:
+        warnings.append(warning("INFO", "NO_KY_EMPLOYEES", "No Cayman Islands employees in employment."))
     warnings.append(warning("INFO", "PREMIUM_NOT_DEDUCTED",
                             "Report only: the employee's share is not deducted by payroll. Recover it as agreed with "
                             "the employee."))
     summary = [
-        {"key": "premium", "label": "Premiums for the month", "value": totals["premium"], "type": "currency"},
+        {"key": "premium", "label": "Premiums for the month",
+         "value": totals["premium"] if totals["premium"] is not None else NOT_RECORDED, "type": "currency"},
         {"key": "paid", "label": "Paid to the insurer (recorded)", "value": paid if paid is not None else NOT_RECORDED,
          "type": "currency"},
         {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
@@ -1011,7 +1075,8 @@ def ky_health_premium_sections(employees: list, payments: list, period_label: st
     sections = [
         {"key": "employees", "title": "Health premium and recovery (not deducted by payroll)", "kind": "table",
          "columns": [["employee", "Employee", "text"], ["insurer", "Insurer", "text"], ["premium", "Premium", "currency"],
-                     ["recoveryPct", "Recovered %", "text"], ["recovered", "Recovered from employee", "currency"],
+                     ["recoveryPct", "Employee share %", "text"],
+                     ["recovered", "Employee share (to recover)", "currency"],
                      ["employerCost", "Employer cost", "currency"]],
          "rows": rows},
         {"key": "payment", "title": "Paid to the insurer", "kind": "rows", "rows": summary},
@@ -1043,7 +1108,7 @@ def _pr_ssn_warning(rows: list) -> list:
         return []
     return [warning("WARNING", "SSN_MISSING",
                     f"No Social Security number is recorded for {names(no_ssn)}. Hacienda and the SSA match wages by "
-                    f"SSN. Add it under {EMPLOYEE_FIX}.")]
+                    f"SSN. Add it under {EMPLOYEE_FIX}.", who=no_ssn)]
 
 
 def pr_499r1a_sections(rows: list, payments: list, period_label: str) -> dict:
@@ -1284,8 +1349,8 @@ def pr_499r3_sections(quarters: list, w2pr_total, deposits: float, deposits_reco
          else NOT_RECORDED, "type": "currency"},
         {"key": "deposited", "label": "Deposited with Hacienda (recorded)",
          "value": money(deposits) if deposits_recorded else NOT_RECORDED, "type": "currency"},
-        {"key": "balance", "label": "Balance (withheld - deposited)", "value": money(withheld - deposits),
-         "type": "currency"},
+        {"key": "balance", "label": "Balance (withheld - deposited)",
+         "value": money(withheld - deposits) if deposits_recorded or not withheld else NOT_RECORDED, "type": "currency"},
     ]
     sections = [
         {"key": "quarters", "title": f"499R-3 annual reconciliation - {year}", "kind": "table",
@@ -1348,7 +1413,7 @@ def _tt_missing(rows: list, key: str, code: str, label: str, why: str) -> list:
     missing = [r for r in rows if not r.get(key)]
     if not missing:
         return []
-    return [warning("WARNING", code, f"No {label} is recorded for {names(missing)}. {why} Add it under {EMPLOYEE_FIX}.")]
+    return [warning("WARNING", code, f"No {label} is recorded for {names(missing)}. {why} Add it under {EMPLOYEE_FIX}.", who=missing)]
 
 
 def tt_monthly_return_sections(rows: list, payments: list, period_label: str) -> dict:
@@ -1408,8 +1473,8 @@ def tt_td4_summary_sections(rows: list, remitted: float, remitted_recorded: bool
         {"key": "withheld", "label": "PAYE and Health Surcharge withheld", "value": withheld, "type": "currency"},
         {"key": "remitted", "label": "Remitted to the BIR (recorded)",
          "value": money(remitted) if remitted_recorded else NOT_RECORDED, "type": "currency"},
-        {"key": "difference", "label": "Difference (withheld - remitted)", "value": money(withheld - remitted),
-         "type": "currency"},
+        {"key": "difference", "label": "Difference (withheld - remitted)",
+         "value": money(withheld - remitted) if remitted_recorded or not withheld else NOT_RECORDED, "type": "currency"},
     ]
     sections = [
         {"key": "employees", "title": f"TD4 Summary - {year}", "kind": "table", "columns": columns, "rows": out,
@@ -1503,7 +1568,7 @@ def _jm_trn_missing(rows: list) -> list:
     if not missing:
         return []
     return [warning("WARNING", "EMPLOYEE_TRN_MISSING",
-                    f"No TRN is recorded for {names(missing)}. TAJ matches every line by TRN. Add it under {EMPLOYEE_FIX}.")]
+                    f"No TRN is recorded for {names(missing)}. TAJ matches every line by TRN. Add it under {EMPLOYEE_FIX}.", who=missing)]
 
 
 def jm_so1_sections(rows: list, heart: float, payments: list, period_label: str) -> dict:
@@ -1713,7 +1778,7 @@ def _gy_missing(rows: list, key: str, code: str, label: str, why: str) -> list:
     missing = [r for r in rows if not r.get(key)]
     if not missing:
         return []
-    return [warning("WARNING", code, f"No {label} is recorded for {names(missing)}. {why} Add it under {EMPLOYEE_FIX}.")]
+    return [warning("WARNING", code, f"No {label} is recorded for {names(missing)}. {why} Add it under {EMPLOYEE_FIX}.", who=missing)]
 
 
 def _gy_paye_rows(rows: list, allowance: float, months: int = 1) -> tuple:

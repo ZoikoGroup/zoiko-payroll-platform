@@ -2244,7 +2244,7 @@ def _ky_templates(employer) -> list:
                          "insurer. Report only - payroll does not deduct the premium.",
              components=[employer, ("totals", "Premiums and Recovery", [
                  ("total_premium", "Premiums", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                 ("total_recovered", "Recovered from Employees", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_recovered", "Employee Share (to recover)", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                  ("total_employer_cost", "Employer Cost", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                  ("total_paid", "Paid to the Insurer", "currency", "PAYSLIP_ITEM", "gross_pay", None),
              ])]),

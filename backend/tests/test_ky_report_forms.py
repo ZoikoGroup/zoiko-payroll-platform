@@ -323,6 +323,84 @@ def test_ky_specimen_pension_and_health_reports(db, organization):
     _assert_form_pdfs_print(db, organization.id)
 
 
+def _ky_health_premium(employees, payments=()):
+    from app.modules.payroll import caribbean_reports as cr
+
+    built = cr.ky_health_premium_sections(employees, list(payments), "October 2026")
+    summary = {r["key"]: r["value"] for r in built["formSections"][1]["rows"]}
+    return built, summary, {w["code"]: w for w in built["warnings"]}
+
+
+def test_ky_health_premium_never_shows_a_missing_premium_as_zero():
+    """Bug 56: with no premium recorded the report said CI$0.00 and "Nothing due"."""
+    from types import SimpleNamespace
+
+    people = [{"employeeId": i, "name": f"Employee {i}", "fields": {}} for i in range(1, 8)]
+    built, summary, codes = _ky_health_premium(people)
+    assert built["totals"] == {"premium": None, "recovered": None, "employerCost": None}
+    assert summary["premium"] == "Not recorded" and summary["result"] == "Premiums not recorded"
+    rows = built["formSections"][0]["rows"]
+    assert len(rows) == 7 and {r["premium"] for r in rows} == {"Not recorded"}          # every employee is listed, no total
+    missing = codes["HEALTH_PREMIUM_MISSING"]
+    assert missing["fix"] == "employee" and [e["id"] for e in missing["employees"]] == [1, 2, 3, 4, 5, 6, 7]
+    assert "7 of 7 employees" in missing["message"]
+    # Money already paid is shown, but not called an overpayment while the premiums are unknown.
+    paid = SimpleNamespace(data={"amount": 900, "paidDate": "2026-10-20"})
+    _built, summary, codes = _ky_health_premium(people, [paid])
+    assert summary["paid"] == 900.0 and summary["balance"] == "Not recorded" and "PAYMENT_OVER" not in codes
+
+    # Some recorded: the totals say how many employees they cover. A 0% share is 0, not the 50% default.
+    people[0]["fields"] = {"health_monthly_premium": "400"}
+    people[1]["fields"] = {"health_monthly_premium": "300", "health_recovery_pct": "0"}
+    built, summary, codes = _ky_health_premium(people)
+    assert built["totals"] == {"premium": 700.0, "recovered": 200.0, "employerCost": 500.0}
+    assert summary["result"] == "Incomplete: 2 of 7 employees have a premium"
+    assert built["formSections"][0]["rows"][-1]["employee"] == "Total (2 of 7 employees)"
+    assert codes["PAYMENT_NOT_RECORDED"]["fix"] == "records"
+
+    # All recorded and paid.
+    built, summary, codes = _ky_health_premium(people[:2], [SimpleNamespace(data={"amount": 700})])
+    assert summary["result"] == "Paid in full" and set(codes) == {"PREMIUM_NOT_DEDUCTED"}
+
+
+def test_ky_health_reports_do_not_ask_for_pension_details(db, organization):
+    """Bug 56: the health reports go to the insurer. The preview and the PDF say the form is incomplete."""
+    from app.modules.payroll import caribbean_reports as cr, uk_ca_form_pdf
+
+    creator = _make_user(db, "creator_ky56@test.example.com")
+    approver = _make_user(db, "approver_ky56@test.example.com")
+    _make_company(db, organization.id, country="KY")
+    _make_ky_employee(db, organization.id, code="KY56A", name="Alex Morgan", country_code="KY",
+                      date_of_joining=date(2026, 1, 5), compliance_fields={})
+    for key, generate in (("KY_HEALTH_PREMIUM", service.generate_ky_health_premium),
+                          ("KY_HEALTH_REGISTER", service.generate_ky_health_register)):
+        report = generate(db, organization.id, _seed_ky_template(db, key, creator, approver).id, 2026, 10, actor_id=creator.id)
+        data = report.rendered_data
+        assert [d["key"] for d in data["formDetails"]] == ["employer", "period"]
+        assert "PENSION_EMPLOYER_MISSING" not in [w["code"] for w in data["validation"]]
+        assert cr.is_incomplete(data["validation"])
+        assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report).startswith(b"%PDF")
+        if key == "KY_HEALTH_PREMIUM":
+            assert data["employer"]["total_premium"] == "Not recorded" == data["employer"]["total_paid"]
+
+
+def test_caribbean_warnings_carry_the_screen_that_fixes_them():
+    from app.modules.payroll import caribbean_reports as cr
+
+    who = [{"employeeId": 4, "employeeName": "A"}, {"employeeId": 4, "employeeName": "A"}]
+    employee = cr.warning("WARNING", "X", f"Add it under {cr.EMPLOYEE_FIX}.", who=who)
+    assert employee["fix"] == "employee" and employee["employees"] == [{"id": 4, "name": "A"}]
+    records = cr.payment_missing("the BIR", "May 2026", f"{cr.TT_RECORDS_FIX} -> BIR payment")
+    assert records["fix"] == "records" and not cr.is_incomplete([records])       # complete before it is paid
+    for missing in (cr.do_missing_employer_ids(None), cr.bb_missing_employer_ids(None), cr.bs_missing_employer_ids(None),
+                    cr.pr_missing_ein(None), cr.tt_missing_employer_ids(None), cr.jm_missing_trn(None),
+                    cr.gy_missing_employer_ids(None)):
+        assert missing[0]["fix"] == "organization" and cr.is_incomplete(missing)
+    # Information and differences have nothing to enter.
+    assert "fix" not in cr.warning("INFO", "X", f"Add it under {cr.EMPLOYER_FIX}.")
+    assert "fix" not in cr.warning("WARNING", "X", "The totals differ.")
+
+
 def test_ky_filing_calendar_2026_pension_due_15th_of_next_month():
     """Caribbean reports P6: pension schedule and reconciliation for month M by the 15th of M+1 (weekend -> Monday)."""
     from scripts.seed_statutory_report_templates import ky_filing_calendar_2026

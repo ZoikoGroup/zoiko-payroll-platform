@@ -1,19 +1,102 @@
 import { useState } from "react";
-import { Download, CheckCircle2, AlertTriangle, FileArchive } from "lucide-react";
-import { currency as formatCurrency } from "./pdfGenerators";
+import { Link } from "react-router-dom";
+import { Download, CheckCircle2, AlertTriangle, ExternalLink, FileArchive, RefreshCw } from "lucide-react";
+import { currency as wholeCurrency } from "./pdfGenerators";
 import {
   buildReportSections, buildReportTable, downloadFormPdf, downloadGeneratedReportAs, downloadReportSectionAs, formPdfRegion,
 } from "./templateReportRenderer";
 import { downloadReportCertificatesZip } from "../../../service/payrollService";
 import { useToast } from "../ToastContext";
-import { getCountryNameFromCode } from "../../../utils/currency";
+import { formatMoneyForCountry, getCountryNameFromCode } from "../../../utils/currency";
 import { formatDateTimeShort } from "./reportsUi";
+import { CARIBBEAN_COUNTRIES, isIncomplete, splitValidation } from "./reportActions";
+import { regenerator } from "./regenerateReport";
+
+// Caribbean reports show cents, in the country's own money style (as payslips do); the others keep whole amounts.
+const moneyFor = (report) => (CARIBBEAN_COUNTRIES.has(report?.jurisdictionCountry)
+  ? (value, code) => formatMoneyForCountry(value, code, report.jurisdictionCountry)
+  : wholeCurrency);
+
+const actionLinkCls = "inline-flex items-center gap-1 rounded-[8px] border border-warning/40 bg-surface px-2.5 py-1 text-[12px] font-semibold text-foreground hover:bg-surface-muted";
+
+// The values nobody has entered yet, each with a button to the screen where it goes. The screens open in a new tab, so
+// the report stays here for "Generate again".
+function ActionNeeded({ report, onRegenerated }) {
+  const { addToast } = useToast() || {};
+  const [busy, setBusy] = useState(false);
+  const [showAll, setShowAll] = useState({});
+  const { actions } = splitValidation(report);
+  if (!actions.length) return null;
+  const incomplete = isIncomplete(report);
+  const again = onRegenerated ? regenerator(report) : null;
+
+  async function handleAgain() {
+    setBusy(true);
+    try {
+      const fresh = await again();
+      const left = splitValidation(fresh).actions.length;
+      addToast?.(left ? `Generated again as report #${fresh.id}. ${left} item${left === 1 ? "" : "s"} still to enter.`
+        : `Generated again as report #${fresh.id}. Nothing is missing.`, left ? "info" : "success");
+      onRegenerated(fresh);
+    } catch (err) {
+      addToast?.(err.message || "The report could not be generated again.", "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section role="alert" data-testid="report-action-needed" className="space-y-3 rounded-[14px] border border-warning/40 bg-warning/10 p-4">
+      <div>
+        <h4 className="flex items-center gap-2 text-[14px] font-bold text-foreground">
+          <AlertTriangle size={16} className="shrink-0 text-warning" aria-hidden="true" />
+          {incomplete ? "Action needed: this report is incomplete" : "Action needed"}
+        </h4>
+        <p className="mt-1 text-[12px] text-foreground-secondary">
+          Enter the values below, then generate the report again. Payroll is not affected.
+        </p>
+      </div>
+      <ul className="space-y-3">
+        {actions.map((a) => {
+          const key = `${a.code}-${a.message}`;
+          const links = showAll[key] ? [...a.links, ...a.more] : a.links;
+          return (
+            <li key={key} className="space-y-1.5">
+              <p className="text-[12px] text-foreground">{a.message}</p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {links.map((l) => (
+                  <Link key={l.to} to={l.to} target="_blank" rel="noopener" className={actionLinkCls}>
+                    {l.label} <ExternalLink size={11} aria-hidden="true" /><span className="sr-only">(opens in a new tab)</span>
+                  </Link>
+                ))}
+                {!showAll[key] && a.more.length > 0 && (
+                  <button type="button" onClick={() => setShowAll((s) => ({ ...s, [key]: true }))}
+                    className="px-1 text-[12px] font-semibold text-primary hover:underline">+ {a.more.length} more</button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {again ? (
+        <button type="button" onClick={handleAgain} disabled={busy} data-testid="report-generate-again"
+          className="inline-flex items-center gap-1.5 rounded-[12px] bg-primary px-3.5 py-2 text-[13px] font-bold text-white hover:bg-primary-hover disabled:opacity-50">
+          <RefreshCw size={12} className={busy ? "animate-spin" : ""} aria-hidden="true" /> {busy ? "Generating…" : "Generate again"}
+        </button>
+      ) : (
+        <p className="text-[12px] text-foreground-secondary">To update it, generate the report again from its form on the Reports page.</p>
+      )}
+    </section>
+  );
+}
 
 // Detail sections (deductee rows, monthly TDS, challans, reconciliation,
 // annexure, Part B) and the backend's validation messages — shown as stored,
 // each with its own CSV / Excel export.
 function ReportSections({ report, currencyCode }) {
-  const { sections, details, blocks, partB, partBNotRecorded, validation, notes } = buildReportSections(report);
+  const { sections, details, blocks, partB, partBNotRecorded, notes } = buildReportSections(report);
+  const validation = splitValidation(report).notes;      // the values still to enter are in "Action needed" above
+  const formatCurrency = moneyFor(report);
   if (!sections.length && !details.length && !blocks.length && !partB && !partBNotRecorded && !validation.length
       && !notes.length) return null;
   // A missing amount (e.g. a claim not yet allowed) shows "—", never ₹0.
@@ -130,11 +213,15 @@ function Row({ label, value }) {
 // returned, including templateVersion, which stays whatever version was
 // ACTUALLY used at generation time even if a newer one is published later
 // (see ReportsPage's history table, which applies the same rule).
-export default function GeneratedReportPreview({ report, formName, currencyCode = "INR" }) {
+export default function GeneratedReportPreview({ report, formName, currencyCode = "INR", onRegenerated }) {
   const { addToast } = useToast() || {};
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [downloadingForm, setDownloadingForm] = useState(false);
   if (!report) return null;
+  const formatCurrency = moneyFor(report);
+  // Text ("Not recorded") as stored and a missing amount as "—": neither is an amount of 0.
+  const cell = (value, type) => (value == null || value === "" ? "—"
+    : type === "currency" && !Number.isNaN(Number(value)) ? formatCurrency(value, currencyCode) : value);
   // India / UK / Canada forms: the form-style PDF is the download (one
   // employee per report, so never a ZIP; the plain table PDF would only list
   // the template's fields).
@@ -224,6 +311,8 @@ export default function GeneratedReportPreview({ report, formName, currencyCode 
         </div>
       </div>
 
+      <ActionNeeded key={report.id} report={report} onRegenerated={onRegenerated} />
+
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <Row label="Jurisdiction" value={`${getCountryNameFromCode(report.jurisdictionCountry) || report.jurisdictionCountry}${report.jurisdictionState ? ` / ${report.jurisdictionState}` : ""}`} />
         <Row label="Reporting Year" value={report.reportingYear} />
@@ -287,7 +376,7 @@ export default function GeneratedReportPreview({ report, formName, currencyCode 
                     const value = c.accessor(row);
                     return (
                       <td key={c.key} className="px-3 py-2 whitespace-nowrap text-foreground-secondary">
-                        {c.fieldType === "currency" ? formatCurrency(value, currencyCode) : (value ?? "—")}
+                        {cell(value, c.fieldType)}
                       </td>
                     );
                   })}

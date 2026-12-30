@@ -216,6 +216,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     from reportlab.lib.units import mm
     from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+    from app.modules.payroll.caribbean_reports import is_incomplete
     from app.modules.payroll.pdf_fonts import unicode_font
 
     if report.report_type not in FORMS:
@@ -255,10 +256,19 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     story = []
     status_note = "" if report.status == "Generated" else f"  -  {report.status.upper()}"
     year = report.reporting_year or data.get("taxYear") or "-"
+    # Caribbean forms (2026-12-30): the band names the form's own period ("October 2026"), and a form with an employee or
+    # employer value missing is marked INCOMPLETE, so it is not filed by mistake.
+    caribbean = country in ("DO", "BB", "BS", "KY", "PR", "TT", "JM", "GY")
+    incomplete = caribbean and is_incomplete(data.get("validation"))
+    period = next((d.get("value") for d in data.get("formDetails") or [] if d.get("key") == "period"), None) if caribbean else None
+    period_text = str(period) if period else (
+        f'{"Tax year" if country == "UK" else "Financial year" if country == "AU" else "Year"} {year}')
+    if incomplete:
+        status_note += "  -  INCOMPLETE"
     band = Table(
         [[Paragraph(f'<font color="white" size="14"><b>{escape(form)}</b></font>', ParagraphStyle("b1", parent=body, fontName=bold)),
-          Paragraph(f'<font color="white"><b>{escape(title)}</b><br/>{"Tax year" if country == "UK" else "Financial year" if country == "AU" else "Year"} '
-                    f'{escape(str(year))}{escape(status_note)}</font>',
+          Paragraph(f'<font color="white"><b>{escape(title)}</b><br/>'
+                    f'{escape(period_text)}{escape(status_note)}</font>',
                     ParagraphStyle("b2", parent=body, fontName=regular, fontSize=9.5, leading=12))]],
         colWidths=[48 * mm, width - 48 * mm])   # 48 mm: "P11D / P11D(b)" fits on one line in DejaVu Bold (the Linux font)
     band.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -369,6 +379,9 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     employer = values.get("employer_name") or next(
         (d.get("value") for d in data.get("formDetails") or [] if d.get("key") == "employer"), None) or "the employer"
     story.append(Paragraph("Declaration", heading))
+    if incomplete:
+        story.append(p("INCOMPLETE: values this form needs are missing (see the notes above). Add them and generate the "
+                       "form again before signing or sending it.", cell_bold))
     story.append(p(f"Prepared by {employer} from its finalized payroll records and the statutory records entered in "
                    f"Zoiko Payroll. I certify that the information given above is correct and complete."))
     generated_on = report.generated_at.date().isoformat() if getattr(report, "generated_at", None) else date.today().isoformat()

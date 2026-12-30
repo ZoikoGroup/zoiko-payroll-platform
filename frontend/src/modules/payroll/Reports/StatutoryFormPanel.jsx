@@ -120,6 +120,7 @@ import {
   generateUsW4Record,
   getApplicableReportTemplate,
 } from "../../../service/payrollService";
+import { actionNote } from "./reportActions";
 import INForm138Panel from "./INForm138Panel";
 import INTdsLedgerPanel from "./INTdsLedgerPanel";
 import IndiaStatutoryImportPanel from "./IndiaStatutoryImportPanel";
@@ -361,7 +362,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         ? await byTaxYear[form.generator]({ ...base, taxYear: year })
         : await generateIndiaForm130({ ...base, taxYear: year });
       setStatus("done");
-      setMessage(`Generated — report #${report.id} for this employee. It is listed in Report History.`);
+      setMessage(`Generated — report #${report.id} for this employee. It is listed in Report History.${actionNote(report)}`);
       onGenerated?.(report);
     } catch (err) {
       setStatus("error");
@@ -420,7 +421,7 @@ function YearFormPanel({ form, onGenerated }) {
       const warns = (report.renderedData?.validation || []).some((w) => w.level === "WARNING");
       const check = report.reconciliation?.status === "ATTENTION"
         ? " Some months have no matching Form 5 — see the report's Form 5 check."
-        : warns ? " Some checks need attention — see the report." : "";
+        : actionNote(report) || (warns ? " Some checks need attention — see the report." : "");
       setStatus("done");
       setMessage(`Generated — report #${report.id}. It is listed in Report History.${check}`);
       onGenerated?.(report);
@@ -449,8 +450,9 @@ function YearFormPanel({ form, onGenerated }) {
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-// Employer-wide forms generated for one month, quarter or calendar year.
-const PERIOD_GENERATORS = {
+// Employer-wide forms generated for one month, quarter or calendar year. Also used by "Generate again" (regenerateReport.js).
+// eslint-disable-next-line react-refresh/only-export-components
+export const PERIOD_GENERATORS = {
   BS_C10: ["month", generateBsC10],
   BS_NIB_PAYMENT_EVIDENCE: ["month", generateBsNibPaymentEvidence],
   BS_NIB_ARREARS: ["month", generateBsNibArrears],
@@ -698,7 +700,7 @@ function PeriodFormPanel({ form, onGenerated }) {
       if (kind !== "year") payload[kind] = Number(period);
       if (taxYearMonths && Number(period) >= 3) payload.year = Number(year) - 1;
       const report = await generate(payload);
-      const check = report.reconciliation?.status === "ATTENTION" ? " Some checks need attention — see the report." : "";
+      const check = actionNote(report) || (report.reconciliation?.status === "ATTENTION" ? " Some checks need attention — see the report." : "");
       setStatus("done");
       setMessage(`Generated — report #${report.id}. It is listed in Report History.${check}`);
       onGenerated?.(report);

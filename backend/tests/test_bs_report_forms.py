@@ -206,6 +206,8 @@ def test_bs_nib_payment_evidence_amounts_due_date_and_c10_link(db, organization)
     assert data["employer"]["total_nib_due"] == 19210.0
     assert data["payment"] == {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None}
     assert data["c10"] is None and any("No C10" in n for n in data["notes"])
+    fixes = {w["code"]: w.get("fix") for w in data["validation"]}
+    assert fixes["PAYMENT_NOT_RECORDED"] == "records" and fixes.get("NIB_EMPLOYER_MISSING") == "organization"
     assert first.reporting_period == "2026-12"
 
     c10_template = _build_bs_c10_template(db, creator, approver, key="BS-C10-EVIDENCE-LINK")
