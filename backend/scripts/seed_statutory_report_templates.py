@@ -3936,6 +3936,28 @@ def _za_form_templates():
                         ("totals", "Cancellations and Changes", [
                             _za_total("total_emp601", "Certificate Cancellations (EMP601)", field_type="number"),
                             _za_total("total_emp701", "Declaration Changes (EMP701)", field_type="number")])]),
+        "ZA-UIF-DECLARATION": dict(
+            name="UIF - Monthly Declaration", report_type="ZA_UIF_DECLARATION", scope="AGGREGATE",
+            authority="Department of Employment and Labour (UIF)",
+            description="Each employee's UIF remuneration (capped at the monthly ceiling) and the 1% employee and 1% "
+                        "employer contributions, with the employees excluded from UIF and why; declared on uFiling "
+                        "by the 7th of the next month.",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", "UIF Totals for the Month", [
+                            _za_total("total_employee_count", "Employee Count", field_type="number"),
+                            _za_total("total_uif_remuneration", "UIF Remuneration"),
+                            _za_total("total_uif_employee", "UIF Employee (1%)", "esi"),
+                            _za_total("total_uif_employer", "UIF Employer (1%)", "employer_esi"),
+                            _za_total("total_uif", "Total UIF")])]),
+        "ZA-UI19": dict(
+            name="UI-19 - Employees Who Started or Left", report_type="ZA_UI19", scope="AGGREGATE",
+            authority="Department of Employment and Labour (UIF)",
+            description="South African employees who started or left in the month, with the date, the month's pay "
+                        "and the reason for leaving.",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", "Starters and Leavers", [
+                            _za_total("total_starters", "Employees Who Started", field_type="number"),
+                            _za_total("total_leavers", "Employees Who Left", field_type="number")])]),
     }
 
 

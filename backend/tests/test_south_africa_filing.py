@@ -25,7 +25,8 @@ from app.modules.payroll.models import (
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "za_golden"
 PREPARER, APPROVER = 501, 502
 # South Africa statutory forms (Categories A and B of the 2026/27 specimen pack).
-ZA_FORM_TYPES = ("ZA_EMP201", "ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL", "ZA_IRP5", "ZA_EMP601_701")
+ZA_FORM_TYPES = ("ZA_EMP201", "ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL", "ZA_IRP5", "ZA_EMP601_701",
+                 "ZA_UIF_DECLARATION", "ZA_UI19")
 
 
 def _calc(fixture: str, **overrides):
@@ -583,3 +584,50 @@ def test_emp601_701_register_lists_replaced_declarations(db, organization, septe
         ("EMP201", 1, "Superseded"), ("EMP201", 2, "Validated")]
     assert emp701[1]["replaces"] == f"#{first.id}" and second.supersedes_id == first.id
     assert _section(report, "emp601")["rows"] == [] and "NO_CORRECTIONS" not in _codes(report)
+
+
+def test_uif_declaration_lists_contributions_and_exclusions(db, organization, september):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import EmployeeStatutoryProfile
+
+    part_timer = _employee(db, organization, "ZA-PT")
+    db.add(EmployeeStatutoryProfile(employee_id=part_timer.id, organization_id=organization.id, country_code="ZA",
+                                    effective_from=date(2026, 1, 1), za_uif_excluded=True,
+                                    za_uif_exclusion_reason="Works fewer than 24 hours a month"))
+    db.flush()
+    template = _active_za_form(db, "ZA_UIF_DECLARATION")
+    report = service.generate_za_uif_declaration(db, organization.id, template.id, 2026, 9)
+    rows = _section(report, "employees")["rows"]
+    assert len(rows) == 3 and rows[-1]["total"] is True
+    assert rows[-1]["uifBase"] == 35424.0 and rows[-1]["uifTotal"] == 708.48
+    assert all(r["uifEmployee"] == r["uifEmployer"] == 177.12 for r in rows[:-1])
+    assert rows[0]["idNumber"].endswith("9087") and rows[0]["idNumber"].startswith("X")
+    assert _section(report, "excluded")["rows"] == [{"employee": "Employee ZA-PT",
+                                                    "reason": "Works fewer than 24 hours a month"}]
+    declaration = {r["key"]: r["value"] for r in _section(report, "declaration")["rows"]}
+    assert declaration["total"] == 708.48 and declaration["ceiling"] == 17712.0
+    assert report.rendered_data["dueDate"] == "2026-10-07"
+    assert not {"UIF_NOT_ONE_PERCENT", "UIF_NOT_DEDUCTED", "ID_NUMBER_MISSING"} & _codes(report)
+
+
+def test_ui19_lists_starters_and_leavers_with_the_reason(db, organization, september):
+    from app.modules.payroll import service
+
+    _run_, e1, e2 = september
+    e1.date_of_leaving = date(2026, 9, 20)
+    e2.date_of_leaving = date(2026, 9, 25)
+    e2.compliance_fields = {**e2.compliance_fields, "za_ui19_reason": "Resigned"}
+    starter = _employee(db, organization, "ZA-NEW")
+    starter.date_of_joining = date(2026, 9, 10)
+    db.flush()
+    template = _active_za_form(db, "ZA_UI19")
+    report = service.generate_za_ui19(db, organization.id, template.id, 2026, 9)
+    rows = {(r["employee"], r["event"]): r for r in _section(report, "events")["rows"]}
+    assert rows[("Employee ZA-F2", "Left")]["reason"] == "Resigned"
+    assert rows[("Employee ZA-F1", "Left")]["reason"] == "Not recorded"
+    assert rows[("Employee ZA-F1", "Left")]["remuneration"] == 50000.0
+    assert rows[("Employee ZA-NEW", "Started")]["date"] == "2026-09-10"
+    assert rows[("Employee ZA-NEW", "Started")]["remuneration"] == "Not recorded"
+    assert "UI19_REASON_MISSING" in _codes(report)
+    quiet = service.generate_za_ui19(db, organization.id, template.id, 2026, 11)
+    assert _section(quiet, "events")["rows"] == [] and "NO_EVENTS" in _codes(quiet)

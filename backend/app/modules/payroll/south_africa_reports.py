@@ -392,3 +392,105 @@ def emp601_701_sections(artifacts: list, tax_year: int) -> dict:
             {"key": "emp701", "label": "Declaration changes (EMP701)", "value": len(emp701)}]},
     ]
     return {"formSections": sections, "warnings": warnings, "counts": (len(emp601), len(emp701))}
+
+
+# ── UIF declaration (P5) ─────────────────────────────────────────────────────────────────────────────────────────
+def uif_sections(rows: list, excluded: list, period_label: str) -> dict:
+    """UIF monthly declaration (specimen, uFiling): per employee the ID number, gross remuneration, UIF remuneration
+    (capped by the engine at the monthly ceiling), 1% employee and 1% employer; the employees excluded from UIF
+    with the reason. rows: _za_employee_rows; excluded: [{employeeName, reason}]."""
+    excluded_names = {e["employeeName"] for e in excluded}
+    out, odd, unexplained = [], [], []
+    for r in rows:
+        if r["employeeName"] in excluded_names and not (r["uifEmployee"] or r["uifEmployer"]):
+            continue
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "idNumber": mask_id(r.get("idNumber")),
+                    "gross": money(r["gross"]), "uifBase": money(r["uifBase"]),
+                    "uifEmployee": money(r["uifEmployee"]), "uifEmployer": money(r["uifEmployer"]),
+                    "uifTotal": money(r["uifEmployee"] + r["uifEmployer"])})
+        expected = money(r["uifBase"] * 0.01)
+        if r["uifBase"] and (abs(r["uifEmployee"] - expected) > 0.02 or abs(r["uifEmployer"] - expected) > 0.02):
+            odd.append(r)
+        if r["gross"] and not r["uifEmployee"]:
+            unexplained.append(r)
+    keys = ("gross", "uifBase", "uifEmployee", "uifEmployer", "uifTotal")
+    totals = {k: money(sum(r[k] for r in out)) for k in keys}
+    if out:
+        out.append({"employee": "Total", "idNumber": "", **totals, "total": True})
+    warnings = []
+    no_id = [r for r in rows if not r.get("idNumber") and r["employeeName"] not in excluded_names]
+    if no_id:
+        warnings.append(warning("WARNING", "ID_NUMBER_MISSING",
+                                f"No ID or passport number is recorded for {names(no_id)}. uFiling identifies the "
+                                f"employee by it; add it under {EMPLOYEE_FIX}."))
+    if odd:
+        warnings.append(warning("WARNING", "UIF_NOT_ONE_PERCENT",
+                                f"UIF for {names(odd)} is not 1% of the UIF remuneration on each side; check the payslip."))
+    if unexplained:
+        warnings.append(warning("WARNING", "UIF_NOT_DEDUCTED",
+                                f"{names(unexplained)} had pay but no UIF and is not marked as excluded from UIF. Record "
+                                "the exclusion and its reason on the employee's South African statutory profile, or "
+                                "check the payslip."))
+    if not rows:
+        warnings.append(warning("INFO", "NO_ZA_PAY", f"No finalized South African payroll was paid in {period_label}."))
+    declaration = [
+        {"key": "employees", "label": "Contributing employees", "value": len(out) - (1 if out else 0)},
+        {"key": "uifBase", "label": "Total UIF remuneration", "value": totals["uifBase"], "type": "currency"},
+        {"key": "employee", "label": "Employee contributions (1%)", "value": totals["uifEmployee"], "type": "currency"},
+        {"key": "employer", "label": "Employer contributions (1%)", "value": totals["uifEmployer"], "type": "currency"},
+        {"key": "total", "label": "Total UIF (paid with the EMP201)", "value": totals["uifTotal"], "type": "currency"},
+        {"key": "ceiling", "label": "Monthly remuneration ceiling (2026/27)", "value": UIF_MONTHLY_CEILING,
+         "type": "currency"},
+    ]
+    sections = [
+        {"key": "employees", "title": f"UIF contributions - {period_label}", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["idNumber", "ID / passport no.", "text"],
+                     ["gross", "Gross remuneration", "currency"], ["uifBase", "UIF remuneration", "currency"],
+                     ["uifEmployee", "Employee 1%", "currency"], ["uifEmployer", "Employer 1%", "currency"],
+                     ["uifTotal", "Total UIF", "currency"]],
+         "rows": out, "note": "From finalized South African payslips paid in the month; UIF remuneration is capped at "
+                              "the monthly ceiling by payroll."},
+        {"key": "declaration", "title": "UIF declaration", "kind": "rows", "rows": declaration},
+        {"key": "excluded", "title": "Employees excluded from UIF", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["reason", "Reason", "text"]],
+         "rows": [{"employee": e["employeeName"], "reason": e.get("reason") or NOT_RECORDED} for e in excluded],
+         "note": "From each employee's South African statutory profile."},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+# ── UI-19 starters and leavers (P5) ──────────────────────────────────────────────────────────────────────────────
+def ui19_sections(events: list, period_label: str) -> dict:
+    """UI-19 (specimen): employees who started or left in the month, with the start / end date, the remuneration
+    and, for leavers, the reason. events: [{employeeId, employeeName, idNumber, event, date, remuneration, reason}]."""
+    out = [{"employeeId": e["employeeId"], "employee": e["employeeName"], "idNumber": mask_id(e.get("idNumber")),
+            "event": e["event"], "date": e["date"],
+            "remuneration": money(e["remuneration"]) if e.get("remuneration") is not None else NOT_RECORDED,
+            "reason": (e.get("reason") or NOT_RECORDED) if e["event"] == "Left" else "-"} for e in events]
+    leavers = [e for e in events if e["event"] == "Left"]
+    starters = [e for e in events if e["event"] == "Started"]
+    warnings = []
+    no_reason = [e for e in leavers if not e.get("reason")]
+    if no_reason:
+        warnings.append(warning("WARNING", "UI19_REASON_MISSING",
+                                f"No leaving reason is recorded for {names(no_reason)}. Add it under {UI19_FIX}; the "
+                                "UI-19 needs it so the employee can claim UIF benefits."))
+    no_id = [e for e in events if not e.get("idNumber")]
+    if no_id:
+        warnings.append(warning("WARNING", "ID_NUMBER_MISSING",
+                                f"No ID or passport number is recorded for {names(no_id)}. Add it under {EMPLOYEE_FIX}."))
+    if not events:
+        warnings.append(warning("INFO", "NO_EVENTS",
+                                f"No South African employee started or left in {period_label}: no UI-19 is needed."))
+    summary = [{"key": "starters", "label": "Employees who started", "value": len(starters)},
+               {"key": "leavers", "label": "Employees who left", "value": len(leavers)}]
+    sections = [
+        {"key": "events", "title": f"Starters and leavers - {period_label}", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["idNumber", "ID / passport no.", "text"],
+                     ["event", "Event", "text"], ["date", "Date", "date"],
+                     ["remuneration", "Monthly remuneration", "currency"], ["reason", "Reason for leaving", "text"]],
+         "rows": out, "note": "Start and end dates from the employee records; remuneration is the month's finalized "
+                              "gross pay."},
+        {"key": "summary", "title": "Summary", "kind": "rows", "rows": summary},
+    ]
+    return {"formSections": sections, "warnings": warnings, "counts": (len(starters), len(leavers))}

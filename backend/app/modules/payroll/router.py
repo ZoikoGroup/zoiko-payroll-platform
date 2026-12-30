@@ -8572,3 +8572,25 @@ def generate_za_emp601_701(data: GYAnnualReportGenerateRequest, db: Session = De
                            current_user=Depends(get_current_user)):
     return service.generate_za_emp601_701(db, current_user.organization_id, data.report_template_id, data.year,
                                           actor_id=current_user.id)
+
+
+@payroll_router.post(
+    "/south-africa/reports/uif-declaration", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a South Africa UIF monthly declaration (1% employee + 1% employer) from finalized payroll",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_za_uif_declaration(data: GYMonthlyReportGenerateRequest, db: Session = Depends(get_db),
+                                current_user=Depends(get_current_user)):
+    return service.generate_za_uif_declaration(db, current_user.organization_id, data.report_template_id, data.year,
+                                               data.month, actor_id=current_user.id)
+
+
+@payroll_router.post(
+    "/south-africa/reports/ui19", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a South Africa UI-19 (employees who started or left in the month)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_za_ui19(data: GYMonthlyReportGenerateRequest, db: Session = Depends(get_db),
+                     current_user=Depends(get_current_user)):
+    return service.generate_za_ui19(db, current_user.organization_id, data.report_template_id, data.year, data.month,
+                                    actor_id=current_user.id)

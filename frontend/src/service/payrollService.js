@@ -4394,3 +4394,19 @@ export const generateZaEmp601701 = async (payload) => {
     year: payload.year,
   });
 };
+
+// UIF monthly declaration and UI-19 starters / leavers for a calendar month.
+export const generateZaUifDeclaration = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/uif-declaration", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+export const generateZaUi19 = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/ui19", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};

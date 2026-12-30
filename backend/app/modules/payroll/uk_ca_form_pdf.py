@@ -117,6 +117,8 @@ FORMS = {
     "ZA_EMP501_ANNUAL": ("ZA", "EMP501 (annual)", "Employer reconciliation declaration for the tax year", False),
     "ZA_IRP5": ("ZA", "IRP5 / IT3(a)", "Employee tax certificate", True),
     "ZA_EMP601_701": ("ZA", "EMP601 / EMP701", "Certificate cancellations and declaration changes", False),
+    "ZA_UIF_DECLARATION": ("ZA", "UIF declaration", "Monthly UIF contributions declaration (uFiling)", False),
+    "ZA_UI19": ("ZA", "UI-19", "Employees who started or left in the month", False),
 }
 UK_CA_FORM_TYPES = tuple(FORMS)
 
