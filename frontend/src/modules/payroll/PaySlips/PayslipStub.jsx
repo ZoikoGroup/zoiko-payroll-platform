@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { X, ListTree, LayoutTemplate, Table } from "lucide-react";
+import { X, ListTree } from "lucide-react";
 import StatutoryTraceDrawer from "../../../components/payroll/StatutoryTraceDrawer";
 import { formatMoneyForCountry, getCurrencyForJurisdiction } from "../../../utils/currency";
 import { earningLabels, netInWordsLine } from "../../../utils/payslipProfile";
@@ -9,7 +9,7 @@ import { leaveAndWelfareRows, reconcileDeductionRows } from "./deductionRows";
 import { payslipPaymentModeText, bankBtfLabel, combineRoutingValue } from "../Payroll_Employees/bankFieldsFor";
 import { nlEmployeeLines, nlEmployerLines } from "../PayRollRuns/nlPayslipLines";
 import { beDeductionRows, beEmployerLines, beObligationLines } from "../PayRollRuns/bePayslipLines";
-import { getPayslipById, getPayslipRenderedHtml } from "../../../service/payrollService";
+import { getPayslipById } from "../../../service/payrollService";
 import MexicoRecibo from "./MexicoRecibo";
 
 const printStyles = `
@@ -81,29 +81,6 @@ const ukDate = (iso) => {
 
 export default function PayslipStub({ payslip, onClose, currencyCode = "INR", company = null }) {
   const [traceOpen, setTraceOpen] = useState(false);
-  // Payslip templates: only when the organisation has assigned one (and the
-  // payslip can be shown through it) does the server return a rendered
-  // document; otherwise (404/409) the standard statutory payslip stays.
-  const [templateState, setTemplateState] = useState({ id: null, doc: null, fallback: "" });
-  const [viewMode, setViewMode] = useState("template");
-  useEffect(() => {
-    if (!payslip?.id) return undefined;
-    let cancelled = false;
-    getPayslipRenderedHtml(payslip.id)
-      .then((res) => { if (!cancelled && res?.renderedHtml) setTemplateState({ id: payslip.id, doc: res, fallback: "" }); })
-      .catch((err) => {
-        // 404: no template assigned (statutory view, nothing to say). 409: a template applies but this
-        // payslip can't be shown through it (mandatory item missing, blocked, mismatch) — say why.
-        if (cancelled || err?.status !== 409) return;
-        let reason = "";
-        try { reason = JSON.parse(err.message)?.message || ""; } catch { reason = err.message || ""; }
-        setTemplateState({ id: payslip.id, doc: null, fallback: reason });
-      });
-    return () => { cancelled = true; };
-  }, [payslip?.id]);
-  const templateDoc = templateState.id === payslip?.id ? templateState.doc : null;
-  const templateFallback = templateState.id === payslip?.id ? templateState.fallback : "";
-  const showTemplate = viewMode === "template" && !!templateDoc;
   // UK: tax code/basis, NI category, tax period, employer refs and
   // year-to-date totals come from the single-payslip API (ukPayslip).
   const [ukDetails, setUkDetails] = useState(null);
@@ -333,21 +310,6 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
               )}
             </div>
             <div className="flex items-center gap-2">
-              {templateDoc && (
-                <div className="ps-no-print flex items-center rounded-[10px] bg-white/10 p-0.5">
-                  <button type="button" onClick={() => setViewMode("template")}
-                    title={`Template: ${templateDoc.metadata?.templateName || ""} v${templateDoc.metadata?.versionNumber || ""}`}
-                    className={`flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-xs font-semibold transition-all duration-200 ${
-                      viewMode === "template" ? "bg-white text-brand-navy-deep" : "text-white/80 hover:text-white"}`}>
-                    <LayoutTemplate size={13} /> Template
-                  </button>
-                  <button type="button" onClick={() => setViewMode("standard")}
-                    className={`flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-xs font-semibold transition-all duration-200 ${
-                      viewMode === "standard" ? "bg-white text-brand-navy-deep" : "text-white/80 hover:text-white"}`}>
-                    <Table size={13} /> Standard
-                  </button>
-                </div>
-              )}
               {chSnapshot?.trace && (
                 <button type="button" onClick={() => setTraceOpen(true)}
                   className="ps-no-print flex items-center gap-1.5 rounded-[10px] bg-white/15 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/25 transition-all duration-200">
@@ -361,25 +323,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
           </div>
 
           {/* MAIN CONTENT */}
-          {showTemplate ? (
-            <div className="ps-main bg-white">
-              {/* Empty sandbox: no scripts, no same-origin access, no navigation.
-                  The document also carries its own script-blocking CSP. */}
-              <iframe
-                srcDoc={templateDoc.renderedHtml}
-                title="Payslip"
-                sandbox=""
-                referrerPolicy="no-referrer"
-                className="w-full h-[1000px] border-0 bg-white"
-              />
-            </div>
-          ) : (
           <div className="ps-main px-7 py-6">
-            {templateFallback && (
-              <div role="note" data-testid="template-fallback-note" className="ps-no-print mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
-                <span className="font-semibold">Standard payslip layout shown.</span> {templateFallback}
-              </div>
-            )}
             {payslip.jpCalculationSnapshot?.trace?.testPack && (
               <div role="alert" data-testid="jp-test-banner" className="mb-4 rounded-lg bg-red-700 px-3 py-2 text-center text-[12px] font-bold uppercase tracking-wide text-white">
                 {payslip.jpCalculationSnapshot.trace.testBanner || "TEST DATA – synthetic Japan values, not statutory"}
@@ -667,7 +611,6 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
               <p className="text-[11px] text-foreground-muted">This is a computer-generated payslip and does not require a signature.</p>
             </div>
           </div>
-          )}
         </div>
       </div>
       <StatutoryTraceDrawer open={traceOpen} onClose={() => setTraceOpen(false)} snapshot={chSnapshot}

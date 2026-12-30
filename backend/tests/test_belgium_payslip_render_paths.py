@@ -93,42 +93,6 @@ def test_a_belgian_payslip_without_snapshot_is_refused_never_generic(db, demo_mo
     assert raised.value.status_code == 409 and raised.value.detail["code"] == "BE_PAYSLIP_NO_SNAPSHOT"
 
 
-def test_templates_never_render_or_attach_to_a_belgian_payslip(db, demo_month):
-    from app.modules.payroll import payslip_template_service as tpl
-    from app.modules.payroll.models import PayslipItem, PayslipTemplateAssignment
-
-    t, out = demo_month
-    org, actor = t.org.id, t.users[0].id
-    for data in ({"name": "BE layout", "country": "BE"}, {"name": "BE layout", "country": "be"}):
-        with pytest.raises(HTTPException, match="do not apply to Belgium"):
-            tpl.create_template(db, org, actor, data)
-    created = tpl.create_template(db, org, actor, {"name": "All countries"})
-    template_id = created.get("id") or created.get("template", {}).get("id")
-    tpl.publish_template(db, org, template_id, actor)
-    with pytest.raises(HTTPException, match="do not apply to Belgium"):
-        tpl.assign_template(db, org, actor, template_id, "BE")
-    with pytest.raises(HTTPException, match="do not apply to Belgium"):
-        tpl.preview("<p>{{ employee.name }}</p>", None, None, "BE", db, org)
-    tpl.assign_template(db, org, actor, template_id, "ALL")                    # covers every country ...
-    db.commit()
-    assert db.query(PayslipTemplateAssignment).filter_by(organization_id=org).count() == 1
-    payslip_id = out["payslips"][0]
-    for render in (tpl.render_payslip, tpl.render_payslip_pdf):                 # ... but never a Belgian payslip
-        with pytest.raises(HTTPException) as raised:
-            render(db, org, payslip_id)
-        assert raised.value.status_code == 409 and "Belgium" in raised.value.detail["message"]
-    assert tpl.template_pdf_or_none(db, payslip_id, org) is None
-    from app.modules.payroll import service
-    from app.modules.payroll.models import PayrollRun
-
-    run = db.get(PayrollRun, db.get(PayslipItem, payslip_id).payroll_run_id)
-    tpl.freeze_run_templates(db, run)
-    db.commit()
-    assert all(i.template_version_id is None for i in db.query(PayslipItem).filter_by(payroll_run_id=run.id))
-    body = "\n".join(text for text, _ in _pdf_pages(service.generate_payslip_pdf_bytes(db, payslip_id, org)))
-    assert "Joint committee" in body and "NISS / BIS" in body                   # still the Belgian PDF
-
-
 def test_download_routes_serve_the_belgian_pdf(db, demo_month, monkeypatch):
     from app.modules.payroll import belgium_payslip_pdf as bpdf
     from app.modules.payroll import service

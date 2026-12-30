@@ -60,7 +60,7 @@ export function GeneralSettingsPanel({ sample }) {
         <button type="button" className={btnGhost} onClick={() => navigate("/payroll/policy")}><Settings2 size={12} /> Policy</button>
       </SectionHeader>
       <div className="divide-y divide-border/50 rounded-[12px] border border-border">
-        <Row label="Default template">Per country under Templates & Compliance › Jurisdiction mapping; otherwise the standard statutory payslip.</Row>
+        <Row label="Payslip layout">The platform&apos;s standard payslip for each employee&apos;s payroll country.</Row>
         <Row label="Payslip numbering" hint="Fixed format, unique per organisation.">
           Organisation code + PSL + year-month + 5-digit sequence{sample ? ` (e.g. ${sample})` : ""}
         </Row>

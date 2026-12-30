@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { BarChart3, ClipboardList, FileText, LayoutDashboard, LayoutTemplate, Send } from "lucide-react";
+import { BarChart3, ClipboardList, FileText, LayoutDashboard, Send } from "lucide-react";
 import { LoadError } from "../../../components/LoadState";
 import PayslipStub from "./PayslipStub";
 import { fetchRuns, getEmployees, getOpenPayslipRequestCount, getPayslipById, getPayslipSummary } from "../../../service/payrollService";
@@ -11,18 +11,16 @@ import { useToast } from "../ToastContext";
 import DashboardTab from "./tabs/DashboardTab";
 import ManagementTab from "./tabs/ManagementTab";
 import DistributionTab from "./tabs/DistributionTab";
-import TemplatesComplianceTab from "./tabs/TemplatesComplianceTab";
 import ReportsSettingsTab from "./tabs/ReportsSettingsTab";
-import { DISTRIBUTION_SUBS, MANAGEMENT_SUBS, REPORT_SUBS, TEMPLATE_SUBS } from "./tabs/payslipTabs";
+import { DISTRIBUTION_SUBS, MANAGEMENT_SUBS, REPORT_SUBS } from "./tabs/payslipTabs";
 
-// The five Payslips submodules. Which one is open (and its section, and an
+// The four Payslips submodules. Which one is open (and its section, and an
 // open payslip) lives in the URL — ?tab=&sub=&payslip= — so refresh, links
 // and the browser's back button all work.
 const TABS = [
   { id: "dashboard", label: "Payslip Dashboard", icon: LayoutDashboard, subs: null },
   { id: "management", label: "Payslip Management", icon: ClipboardList, subs: MANAGEMENT_SUBS },
   { id: "distribution", label: "Distribution & Employee Services", icon: Send, subs: DISTRIBUTION_SUBS },
-  { id: "templates", label: "Templates & Compliance", icon: LayoutTemplate, subs: TEMPLATE_SUBS },
   { id: "reports", label: "Reports, History & Settings", icon: BarChart3, subs: REPORT_SUBS },
 ];
 
@@ -174,7 +172,7 @@ export default function PayslipsPage() {
         </div>
       </div>
 
-      {error && tab.id !== "templates" ? (
+      {error ? (
         <LoadError message={error} onRetry={load} />
       ) : (
         <div role="tabpanel" aria-label={tab.label}>
@@ -183,7 +181,6 @@ export default function PayslipsPage() {
           {tab.id === "distribution" && (
             <DistributionTab sub={sub} onSub={setSub} data={data} initialStatus={params.get("status") || ""} onView={openPayslip} openRequests={openRequests} />
           )}
-          {tab.id === "templates" && <TemplatesComplianceTab sub={sub} onSub={setSub} />}
           {tab.id === "reports" && <ReportsSettingsTab sub={sub} onSub={setSub} data={data} onView={openPayslip} />}
         </div>
       )}

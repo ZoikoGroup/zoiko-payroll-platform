@@ -8,7 +8,7 @@
  * Payslip Detail (PayslipStub) still reachable, delete still Draft-only,
  * no hardcoded statistics, and planned features marked as planned.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -16,6 +16,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(__dirname, "..", "src");
 const DIR = "modules/payroll/PaySlips/";
 const read = (p) => readFileSync(resolve(SRC, p), "utf-8");
+const exists = (p) => existsSync(resolve(SRC, p));
 const load = (p) => import(pathToFileURL(resolve(SRC, p)).href);
 
 let passed = 0;
@@ -38,11 +39,11 @@ check("India FY is April-March", L.financialYearOf("2026-03-31", "IN") === "FY 2
   && L.financialYearOf("2026-04-01", "IN") === "FY 2026-27");
 check("other countries use the calendar year", L.financialYearOf("2026-03-31", "UK") === "FY 2026");
 
-// ── Source: five main tabs, URL state, detail preserved ───────────────────
+// ── Source: four main tabs, URL state, detail preserved ───────────────────
 const page = read(`${DIR}PayslipsPage.jsx`);
 const labels = ["Payslip Dashboard", "Payslip Management", "Distribution & Employee Services",
-  "Templates & Compliance", "Reports, History & Settings"];
-check("exactly five main tabs", (page.match(/\{ id: "[a-z]+", label: "/g) || []).length === 5
+  "Reports, History & Settings"];
+check("exactly four main tabs", (page.match(/\{ id: "[a-z]+", label: "/g) || []).length === 4
   && labels.every((l) => page.includes(`label: "${l}"`)));
 check("dashboard is the default tab", page.includes("|| TABS[0]") && page.indexOf('id: "dashboard"') < page.indexOf('id: "management"'));
 check("tab / section / payslip live in the URL", page.includes("useSearchParams") && page.includes('params.get("tab")')
@@ -57,7 +58,6 @@ const tabs = read(`${DIR}tabs/payslipTabs.js`);
 const subs = {
   MANAGEMENT_SUBS: ["All Payslips", "Generate Payslips", "Review & Approval", "Published Payslips", "Cancelled / Superseded"],
   DISTRIBUTION_SUBS: ["Distribution", "Email History", "Employee Requests", "Employee Access", "Acknowledgements"],
-  TEMPLATE_SUBS: ["Template Management", "Template Designer", "Preview", "Jurisdiction Mapping", "Compliance Validation"],
   REPORT_SUBS: ["Reports & Analytics", "Revision History", "Audit Logs", "General Settings", "Generation & Distribution", "Security & Access"],
 };
 for (const [name, list] of Object.entries(subs)) {
@@ -124,11 +124,11 @@ check("quick actions", ["Generate payslips", "Review pending payslips", "Publish
   .every((l) => dash.includes(l)));
 
 // ── Other tabs reuse what exists ──────────────────────────────────────────
-const tpl = read(`${DIR}tabs/TemplatesComplianceTab.jsx`);
-check("templates reuse the existing dashboard and modals", tpl.includes("<PayslipTemplateDashboard />")
-  && tpl.includes("<PayslipTemplateEditorModal") && tpl.includes("<PayslipTemplatePreviewModal")
-  && tpl.includes("<PayslipTemplateAssignmentModal"));
-check("compliance validation uses the server's checks", tpl.includes("previewPayslipTemplate("));
+check("organisation payslip templates are removed (standard layout per country only)",
+  !page.includes("TemplatesComplianceTab") && !page.includes('id: "templates"') && !tabs.includes("TEMPLATE_SUBS")
+  && !exists(`${DIR}templates`) && !exists(`${DIR}tabs/TemplatesComplianceTab.jsx`));
+const stub = read(`${DIR}PayslipStub.jsx`);
+check("payslip detail never asks for a template rendering", !stub.includes("getPayslipRenderedHtml") && !stub.includes("srcDoc="));
 const rep = read(`${DIR}tabs/ReportsSettingsTab.jsx`);
 check("register exports CSV / Excel / PDF", rep.includes("exportToCsv(") && rep.includes("exportToExcel(") && rep.includes("exportToPdf("));
 check("register is built from the server at export time", rep.includes("await listPayslips(period ? { period } : {})"));

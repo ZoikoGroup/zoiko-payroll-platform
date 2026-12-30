@@ -25,7 +25,6 @@ import os
 import os as _os
 import re
 import copy
-import functools
 import json
 import hashlib
 import logging
@@ -43366,11 +43365,6 @@ def advance_payroll_run_status(
     if next_status == PayrollStatus.APPROVED:
         run.approved_by = approver_id
         run.approved_at = datetime.utcnow()
-        # Payslip templates: freeze the org's assigned template version onto
-        # each payslip so a later template edit never changes an issued one.
-        # Presentation only — a failure here is logged and never blocks payroll.
-        from app.modules.payroll import payslip_template_service
-        payslip_template_service.freeze_run_templates(db, run)
     if next_status == PayrollStatus.AUTHORIZED:
         run.authorized_by = approver_id
         run.authorized_at = datetime.utcnow()
@@ -45586,83 +45580,6 @@ def unicode_font_candidates():
     ]
 
 
-_FONT_STYLES = ("regular", "bold", "italic", "bolditalic")
-
-
-def pdf_font_faces():
-    """{'sans': {style: path}, 'serif': {style: path}} for payslip-template
-    PDFs that ask for full fonts (exact-layout templates): regular, bold,
-    italic and bold-italic of a Unicode sans and serif family (₹, Polish
-    letters). The first family whose regular face exists wins; a missing
-    style falls back to the nearest one that exists (bold-italic -> bold or
-    italic -> regular). A family with no files at all is omitted; when no
-    serif exists, serif text uses the sans faces. Read-only file checks.
-
-    Liberation Sans / Serif come first (2026-12-29): they have the same letter widths as Helvetica / Arial and Times, so a grid
-    imported from a PDF keeps its line breaks (DejaVu is wider, so a label that fitted its column could wrap). They are used only
-    when their regular face has the rupee sign and Polish letters; otherwise DejaVu is used as before."""
-    import os
-
-    win = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
-    dejavu = "/usr/share/fonts/truetype/dejavu"
-    liberation = "/usr/share/fonts/truetype/liberation"
-    liberation2 = "/usr/share/fonts/truetype/liberation2"
-    families = {
-        "sans": [
-            *(tuple(f"{d}/LiberationSans-{s}.ttf" for s in ("Regular", "Bold", "Italic", "BoldItalic")) for d in (liberation2, liberation)),
-            (f"{dejavu}/DejaVuSans.ttf", f"{dejavu}/DejaVuSans-Bold.ttf",
-             f"{dejavu}/DejaVuSans-Oblique.ttf", f"{dejavu}/DejaVuSans-BoldOblique.ttf"),
-            ("/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-             "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf", "/usr/share/fonts/TTF/DejaVuSans-BoldOblique.ttf"),
-            tuple(f"/usr/share/fonts/truetype/liberation/LiberationSans-{s}.ttf"
-                  for s in ("Regular", "Bold", "Italic", "BoldItalic")),
-            tuple(os.path.join(win, n) for n in ("arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf")),
-        ],
-        "serif": [
-            *(tuple(f"{d}/LiberationSerif-{s}.ttf" for s in ("Regular", "Bold", "Italic", "BoldItalic")) for d in (liberation2, liberation)),
-            (f"{dejavu}/DejaVuSerif.ttf", f"{dejavu}/DejaVuSerif-Bold.ttf",
-             f"{dejavu}/DejaVuSerif-Italic.ttf", f"{dejavu}/DejaVuSerif-BoldItalic.ttf"),
-            ("/usr/share/fonts/TTF/DejaVuSerif.ttf", "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf",
-             "/usr/share/fonts/TTF/DejaVuSerif-Italic.ttf", "/usr/share/fonts/TTF/DejaVuSerif-BoldItalic.ttf"),
-            tuple(f"/usr/share/fonts/truetype/liberation/LiberationSerif-{s}.ttf"
-                  for s in ("Regular", "Bold", "Italic", "BoldItalic")),
-            tuple(os.path.join(win, n) for n in ("times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf")),
-        ],
-    }
-    fallback = {"bold": ("regular",), "italic": ("regular",), "bolditalic": ("bold", "italic", "regular")}
-    out = {}
-    for family, candidates in families.items():
-        for paths in candidates:
-            paths = tuple(paths)
-            if not os.path.isfile(paths[0]):
-                continue
-            if "Liberation" in paths[0] and not _font_has_glyphs(paths[0]):
-                continue
-            faces = {style: path for style, path in zip(_FONT_STYLES, paths) if os.path.isfile(path)}
-            for style in _FONT_STYLES[1:]:
-                if style not in faces:
-                    faces[style] = next(faces[s] for s in fallback[style] if s in faces)
-            out[family] = faces
-            break
-    if "sans" in out and "serif" not in out:
-        out["serif"] = dict(out["sans"])
-    return out
-
-
-_REQUIRED_GLYPHS = (0x20B9, 0x0142, 0x0105, 0x017C)     # ₹ ł ą ż
-
-
-@functools.lru_cache(maxsize=32)
-def _font_has_glyphs(path: str) -> bool:
-    """True when the TTF at `path` draws the rupee sign and Polish letters (read once per file)."""
-    try:
-        from reportlab.pdfbase.ttfonts import TTFontFile
-        cmap = TTFontFile(path).charToGlyph
-        return all(cp in cmap for cp in _REQUIRED_GLYPHS)
-    except Exception:  # noqa: BLE001 - unreadable font: not used
-        return False
-
-
 def _register_rupee_font(c):
     """Attempt to register a Unicode-capable TTF font (regular + bold) so the
     rupee symbol renders correctly.  Falls back silently to Helvetica if no
@@ -46524,13 +46441,10 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     from reportlab.lib import colors
     from reportlab.pdfgen import canvas
 
-    # Payslip templates: a payslip the organisation shows through its own
-    # template downloads (and is emailed) in that layout. No template, a
-    # payslip a template can't represent, or any template failure -> None,
-    # and the standard statutory PDF below is produced exactly as before.
-    # Belgium (ZP-BE-ENG-001 Block H1): a Belgian payslip is never rendered
-    # through an organisation template, and one without its frozen Belgian
-    # calculation is refused. Bug 24 (2026-12-24): page 1 is the standard
+    # The platform's own payslip layout for the payslip's country (organisation
+    # payslip templates were removed 2026-12-30). Belgium (ZP-BE-ENG-001
+    # Block H1): a Belgian payslip without its frozen Belgian calculation is
+    # refused. Bug 24 (2026-12-24): page 1 is the standard
     # layout below, like every other country (masked NISS, the deducted ONSS
     # and withholding lines); page 2 carries the Belgian detail; a DEMO
     # payslip is watermarked on every page.
@@ -46540,12 +46454,6 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         _be_query = _be_query.filter(PayslipItem.organization_id == organization_id)
     _be_row = _be_query.first()
     _is_be = _be_row is not None and (_be_row[0] or "").strip().upper() == "BE"
-
-    if not _is_be:
-        from app.modules.payroll import payslip_template_service as _payslip_templates
-        templated = _payslip_templates.template_pdf_or_none(db, payslip_id, organization_id)
-        if templated is not None:
-            return templated
 
     data, item, run = get_payslip_by_id(db, payslip_id, organization_id)
     _be_snapshot = _be_payslip_pdf.be_payslip_snapshot(item) if _is_be else None

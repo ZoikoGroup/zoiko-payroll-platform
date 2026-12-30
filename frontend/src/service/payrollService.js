@@ -4210,65 +4210,11 @@ export const explainPlParallelDifference = (id, reason) =>
   api.post(`${PL}/parallel-differences/${id}/explain`, { reason });
 export const acceptPlParallelDifference = (id) => api.post(`${PL}/parallel-differences/${id}/accept`, {});
 
-// ── Payslip templates (organisation-owned presentation layouts) ──────────
-const PST = "/api/payroll/payslip-templates";
-export const getPayslipTemplates = () => api.get(PST);
-export const getPayslipTemplate = (id) => api.get(`${PST}/${id}`);
-export const createPayslipTemplate = (payload) => api.post(PST, payload);
-export const updatePayslipTemplate = (id, payload) => api.put(`${PST}/${id}`, payload);
-export const publishPayslipTemplate = (id) => api.post(`${PST}/${id}/publish`, {});
-export const archivePayslipTemplate = (id) => api.delete(`${PST}/${id}`);
-export const previewPayslipTemplate = (payload) => api.post(`${PST}/preview`, payload);
-export const importPayslipTemplate = (formData) => api.post(`${PST}/import`, formData);
-// Lists the file's own placeholders ({{ x }}, [[x]], <<x>>) with a suggested field; nothing is stored.
-export const analyzePayslipTemplateImport = (formData) => api.post(`${PST}/import/analyze`, formData);
-// scope (optional): { scopeType: "ORG_DEFAULT" | "COUNTRY" | "CATEGORY" | "EMPLOYEE", employeeId?, category? }.
-export const assignPayslipTemplate = (templateId, country, scope = {}) =>
-  api.post(`${PST}/assignments`, { templateId, country: country || "ALL", ...scope });
-// key: a scope key from the assignments list (EMPLOYEE:42, CATEGORY:intern, COUNTRY:IN, ORG_DEFAULT) or a country / ALL.
-export const unassignPayslipTemplate = (key) =>
-  api.delete(`${PST}/assignments/${encodeURIComponent(key || "ALL")}`);
-export const getPayslipTemplateVersions = (id) => api.get(`${PST}/${id}/versions`);
-export const duplicatePayslipTemplate = (id) => api.post(`${PST}/${id}/duplicate`, {});
-export const deactivatePayslipTemplate = (id) => api.post(`${PST}/${id}/deactivate`, {});
-// 404 (no template assigned) / 409 (payslip not representable) -> show the standard payslip.
-export const getPayslipRenderedHtml = (payslipId) => api.get(`/api/payroll/payslips/${payslipId}/rendered`);
-// Sample PDF of a template (sample data): what a downloaded payslip will look like.
-export const downloadPayslipTemplateSamplePdf = async (payload) => {
-  const token = getAccessToken();
-  const res = await fetch(`${API_BASE_URL}${PST}/preview-pdf`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    let detail = "Could not create the sample PDF.";
-    try { detail = (await res.json())?.detail || detail; } catch { /* not JSON */ }
-    // 409 / 422 carry a diagnostic {code, message, detail}: why this payslip
-    // would use the standard format, or why the PDF engine failed.
-    const err = new Error(typeof detail === "string" ? detail : detail?.message || JSON.stringify(detail));
-    if (detail && typeof detail === "object" && detail.code) err.diagnostics = detail;
-    throw err;
-  }
-  const url = URL.createObjectURL(await res.blob());
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = payload?.payslipId ? `payslip-${payload.payslipId}-template.pdf` : "sample-payslip.pdf";
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 100);
-};
 export const downloadMxReciboDuplicate = (payslipId) =>
   mxPdf(`/api/payroll/mexico/payslips/${payslipId}/recibo/duplicate`, `recibo-${payslipId}-duplicado.pdf`);
 export const downloadMxPayHistory = (employeeId, start, end) =>
   mxPdf(`/api/payroll/mexico/employees/${employeeId}/pay-history?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}&format=pdf`,
     `historial-${employeeId}.pdf`);
-// PDF design-match import: analyse (nothing stored), then create a draft from the confirmed analysis.
-// mode "exact": rebuild the PDF's ruled grid cell for cell; "style": a flowing layout in its colours/wording.
-export const analyzePayslipPdf = (formData, mode = "style") =>
-  api.post(`${PST}/import-pdf/analyze?mode=${mode === "exact" ? "exact" : "style"}`, formData);
-export const createPayslipTemplateFromPdf = (payload) => api.post(`${PST}/import-pdf/create`, payload);
 
 // ── Malaysia (ZP-MY-ENG-001 Phase 8b) — organisation statutory setup ──────
 // Every route lives in my_org_router (/api/payroll/malaysia); 404 unless the
