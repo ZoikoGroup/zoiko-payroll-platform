@@ -4364,3 +4364,13 @@ export const getShortDays = async (startDate, endDate) => {
 export const decideShortDays = async (decisions, reason) => {
   return await api.post("/api/payroll/attendance/short-days/decisions", { decisions, ...(reason ? { reason } : {}) });
 };
+
+// South Africa statutory reports (2026/27 specimen pack, Categories A and B). Monthly forms take the calendar
+// year and month; the panel maps the SARS tax-year month (March - February) to it.
+export const generateZaEmp201 = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/emp201", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};

@@ -8527,3 +8527,15 @@ def transmit_ch_elm_submission(submission_id: int, ctx: ChWriteContext = Depends
                     actor_id=current_user.id, request={},
                     perform=lambda: switzerland_service.transmit_ch_elm_submission(
                         db, org_id, submission_id, current_user.id, ctx.correlation_id))
+
+
+# ── South Africa statutory reports (Categories A and B, 2026/27 specimen pack) ───────────────────────────────────
+@payroll_router.post(
+    "/south-africa/reports/emp201", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a South Africa EMP201 monthly employer declaration (PAYE, UIF, SDL, ETI) from finalized payroll",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_za_emp201(data: GYMonthlyReportGenerateRequest, db: Session = Depends(get_db),
+                       current_user=Depends(get_current_user)):
+    return service.generate_za_emp201(db, current_user.organization_id, data.report_template_id, data.year,
+                                      data.month, actor_id=current_user.id)

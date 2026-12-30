@@ -3868,6 +3868,35 @@ def _za_templates():
     }
 
 
+# South Africa statutory forms, Categories A and B of the 2026/27 specimen pack (South Africa reports P2-P6,
+# 2026-12-30). The real per-employee rows, declarations and checks are built by service.generate_za_*; the totals
+# fields' source_column is a placeholder (the schema needs one), the same convention as the Caribbean forms.
+_ZA_FORM_EMPLOYER = ("employer_info", "Employer Information", [
+    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+])
+
+
+def _za_total(field_key, label, column="gross_pay", field_type="currency"):
+    return (field_key, label, field_type, "PAYSLIP_ITEM", column, None)
+
+
+def _za_form_templates():
+    return {
+        "ZA-EMP201": dict(
+            name="EMP201 - Monthly Employer Declaration", report_type="ZA_EMP201", scope="AGGREGATE",
+            description="PAYE, UIF and SDL for the month per employee, less the Employment Tax Incentive, the total "
+                        "payable to SARS by the 7th of the next month, and the payment recorded against it.",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", "EMP201 Totals for the Month", [
+                            _za_total("total_employee_count", "Employee Count", field_type="number"),
+                            _za_total("total_paye", "PAYE (before ETI)", "tds"),
+                            _za_total("total_eti_utilised", "ETI Utilised"),
+                            _za_total("total_uif", "UIF (Employee + Employer)", "esi"),
+                            _za_total("total_sdl", "SDL", "employer_payroll_tax"),
+                            _za_total("total_amount_due", "Total Payable to SARS")])]),
+    }
+
+
 def seed_south_africa(db):
     print("Seeding South Africa report templates (ZP-ZA-ENG-001, Draft)...")
     seeded = []
@@ -3877,6 +3906,13 @@ def seed_south_africa(db):
             reporting_year=ZA_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"],
             description=t["description"], regulatory_authority="SARS",
             source_references="ZP-ZA-ENG-001 v1.0 §9 / §12"))
+    print("Seeding South Africa statutory forms (2026/27 specimen pack, Categories A and B; Draft)...")
+    for key, t in _za_form_templates().items():
+        seeded.append(_seed_template(
+            db, template_key=key, name=t["name"], report_type=t["report_type"], country="ZA",
+            reporting_year=ZA_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"],
+            description=t["description"], regulatory_authority=t.get("authority", "SARS"),
+            source_references="South Africa specimen pack 2026/27, Categories A and B"))
     print("Seeding South Africa 2026/27 filing calendar (EMP201, UIF, UI-19, EMP501, IRP5)...")
     za_rows = za_filing_calendar_2026_27()
     for report_type, period_key, period_label, due in za_rows:

@@ -80,7 +80,9 @@ export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "FPS", "EPS"
   "PR_499R1A", "PR_499R1B", "PR_499R3", "PR_941", "PR_940", "PR_W2PR",
   "TT_MONTHLY_RETURN", "TT_PAYE_ANNUAL_RETURN", "TD4", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE",
   "JM_S01", "JM_S02", "JM_C7", "JM_NHT", "JM_NIS_HISTORY", "JM_HEART",
-  "GY_FORM_5", "GY_FORM_2", "GY_NIS_SCHEDULE", "GY_NIS_F200F6", "GY_NIS_F200F3"];
+  "GY_FORM_5", "GY_FORM_2", "GY_NIS_SCHEDULE", "GY_NIS_F200F6", "GY_NIS_F200F3",
+  // South Africa specimen pack 2026/27, Categories A and B (2026-12-30).
+  "ZA_EMP201"];
 
 export function formPdfRegion(generatedReport) {
   const type = generatedReport?.reportType;

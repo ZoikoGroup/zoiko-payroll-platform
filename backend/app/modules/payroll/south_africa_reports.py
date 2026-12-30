@@ -86,3 +86,128 @@ def month_label(year: int, month: int) -> str:
 
 def tax_year_label(tax_year: int) -> str:
     return f"Tax year {tax_year} (1 March {tax_year - 1} - 28/29 February {tax_year})"
+
+
+# ── shared ───────────────────────────────────────────────────────────────────────────────────────────────────────
+EMPLOYER_IDS = (("paye", "PAYE reference (7xxxxxxxxx)"), ("uif", "UIF reference (Uxxxxxxxxx)"),
+                ("sdl", "SDL reference (Lxxxxxxxxx)"))
+
+
+def employer_details(name, ids: dict, period_text: str, due=None, keys=("paye", "uif", "sdl")) -> list:
+    details = [{"key": "employer", "label": "Employer", "value": name or NOT_RECORDED}]
+    for key, label in EMPLOYER_IDS:
+        if key in keys:
+            details.append({"key": key, "label": label, "value": ids.get(key) or NOT_RECORDED})
+    details.append({"key": "period", "label": "Period", "value": period_text})
+    if due:
+        details.append({"key": "dueDate", "label": "Due date", "value": due.isoformat(), "type": "date"})
+    return details
+
+
+def missing_employer_ids(ids: dict, keys=("paye",)) -> list:
+    out = []
+    labels = dict(EMPLOYER_IDS)
+    for key in keys:
+        if not ids.get(key):
+            out.append(warning("WARNING", f"{key.upper()}_REFERENCE_MISSING",
+                               f"No {labels[key].split(' (')[0]} is recorded for the employer. Add it under "
+                               f"{EMPLOYER_FIX} (or the approved SARS registration)."))
+    return out
+
+
+def missing_tax_numbers(rows: list) -> list:
+    missing = [r for r in rows if not r.get("taxNumber")]
+    if not missing:
+        return []
+    return [warning("WARNING", "TAX_NUMBER_MISSING",
+                    f"No SARS income-tax number is recorded for {names(missing)}. Add it under {EMPLOYEE_FIX}; SARS "
+                    "matches PAYE to the employee by it.")]
+
+
+def due_note(blocked_reason) -> list:
+    if not blocked_reason:
+        return []
+    return [warning("INFO", "HOLIDAYS_NOT_RECORDED",
+                    "The due date moves back over weekends only: " + blocked_reason + ". Add South African public "
+                    "holidays under Payroll -> Holidays to move it over holidays too.")]
+
+
+def payment_check(due: float, payments: list, period_label: str) -> tuple:
+    """(paid or None, balance or "Not recorded", result text, warnings). payments: [{paidDate, amount, reference}]."""
+    if not payments:
+        warnings = [] if not due else [warning(
+            "WARNING", "PAYMENT_NOT_RECORDED",
+            f"No payment to SARS is recorded for {period_label}. Record it under {SARS_FILING_FIX} once it is paid.")]
+        return None, NOT_RECORDED, "No payment recorded" if due else "Nothing due", warnings
+    paid = money(sum(float(p.get("amount") or 0) for p in payments))
+    balance = money(due - paid)
+    if abs(balance) < 0.01:
+        return paid, 0.0, "Paid in full", []
+    if balance > 0:
+        return paid, balance, "Underpaid", [warning(
+            "WARNING", "PAYMENT_SHORT",
+            f"SARS was paid R{paid:,.2f}, R{balance:,.2f} less than the R{due:,.2f} due for {period_label}.")]
+    return paid, balance, "Overpaid", [warning(
+        "WARNING", "PAYMENT_OVER",
+        f"SARS was paid R{paid:,.2f}, R{-balance:,.2f} more than the R{due:,.2f} due for {period_label}.")]
+
+
+PAYMENT_COLUMNS = [["paidDate", "Paid on", "date"], ["amount", "Amount", "currency"],
+                   ["reference", "Payment reference (PRN)", "text"]]
+
+
+# ── EMP201 (P2) ──────────────────────────────────────────────────────────────────────────────────────────────────
+def emp201_sections(rows: list, emp201: dict, payments: list, period_label: str) -> dict:
+    """EMP201 monthly employer declaration (specimen): each employee's remuneration, PAYE, UIF and SDL, the
+    declaration (PAYE less ETI, UIF, SDL, total payable) and the payment to SARS. emp201 is
+    south_africa_filing.build_za_emp201 for the month, so the totals are exactly what the SARS Filing tab shows."""
+    cols = ("remuneration", "paye", "uifEmployee", "uifEmployer", "sdl", "eti")
+    out = []
+    for r in rows:
+        out.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "taxNumber": mask_id(r.get("taxNumber")),
+                    **{k: money(r[k]) for k in cols}})
+    totals = {k: money(sum(r[k] for r in out)) for k in cols}
+    if out:
+        out.append({"employee": "Total", "taxNumber": "", **totals, "total": True})
+    paye, eti = money(emp201["paye"]), money(emp201["etiUtilised"])
+    uif, sdl, due = money(emp201["uif"]), money(emp201["sdl"]), money(emp201["amountDue"])
+    declaration = [
+        {"key": "payeBeforeEti", "label": "PAYE (before ETI)", "value": paye, "type": "currency"},
+        {"key": "eti", "label": "Less: Employment Tax Incentive utilised", "value": eti, "type": "currency"},
+        {"key": "payePayable", "label": "PAYE payable", "value": money(paye - eti), "type": "currency"},
+        {"key": "uif", "label": "UIF (employee 1% + employer 1%)", "value": uif, "type": "currency"},
+        {"key": "sdl", "label": "SDL (employer 1%)", "value": sdl, "type": "currency"},
+        {"key": "total", "label": "Total payable to SARS", "value": due, "type": "currency"},
+    ]
+    paid, balance, result, pay_warnings = payment_check(due, payments, period_label)
+    payment = [
+        {"key": "due", "label": "Total payable", "value": due, "type": "currency"},
+        {"key": "paid", "label": "Paid to SARS (recorded)", "value": paid if paid is not None else NOT_RECORDED,
+         "type": "currency"},
+        {"key": "balance", "label": "Balance", "value": balance, "type": "currency"},
+        {"key": "result", "label": "Result", "value": result},
+    ]
+    warnings = missing_tax_numbers(rows) + pay_warnings
+    if money(totals["eti"]) and not eti:
+        warnings.append(warning("INFO", "ETI_NOT_UTILISED",
+                                f"Payslips show R{totals['eti']:,.2f} ETI, but none is offset against PAYE: the ETI "
+                                "ledger has no claim for the month or the ETI offset policy is not set."))
+    for text in emp201.get("warnings") or []:
+        warnings.append(warning("INFO", "EMP201_NOTE", text))
+    if not rows:
+        warnings.append(warning("INFO", "NO_ZA_PAY", f"No finalized South African payroll was paid in {period_label}."))
+    sections = [
+        {"key": "employees", "title": f"Employees - {period_label}", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["taxNumber", "Income-tax no.", "text"],
+                     ["remuneration", "Remuneration", "currency"], ["paye", "PAYE", "currency"],
+                     ["uifEmployee", "UIF employee", "currency"], ["uifEmployer", "UIF employer", "currency"],
+                     ["sdl", "SDL", "currency"], ["eti", "ETI (payslip)", "currency"]],
+         "rows": out, "note": "From finalized South African payslips paid in the month (Approved, Authorized, Paid "
+                              "or Closed runs)."},
+        {"key": "declaration", "title": "EMP201 declaration", "kind": "rows", "rows": declaration},
+        {"key": "payment", "title": "Payment to SARS", "kind": "rows", "rows": payment},
+    ]
+    if payments:
+        sections.append({"key": "payments", "title": "Payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+                         "rows": payments})
+    return {"formSections": sections, "warnings": warnings, "totals": totals}

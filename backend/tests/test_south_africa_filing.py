@@ -24,6 +24,8 @@ from app.modules.payroll.models import (
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "za_golden"
 PREPARER, APPROVER = 501, 502
+# South Africa statutory forms (Categories A and B of the 2026/27 specimen pack).
+ZA_FORM_TYPES = ("ZA_EMP201",)
 
 
 def _calc(fixture: str, **overrides):
@@ -339,9 +341,9 @@ def test_za_report_templates_seed_as_drafts(db):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     seeded = module.seed_south_africa(db)
-    assert len(seeded) == 4
     assert {t.report_type for t in seeded} == {"ZA_PAYROLL_REGISTER", "ZA_EMP201_SUMMARY", "ZA_IRP5_PREVIEW",
-                                               "ZA_COIDA_EARNINGS"}
+                                               "ZA_COIDA_EARNINGS"} | set(ZA_FORM_TYPES)
+    assert len(seeded) == 4 + len(ZA_FORM_TYPES)
     assert all(t.status == "Draft" and t.jurisdiction_country == "ZA" for t in seeded)
 
 
@@ -398,3 +400,93 @@ def test_ui19_reason_is_an_optional_employee_choice():
 
     spec = ZAEmployeeValidation.FIELD_SPECS["za_ui19_reason"]
     assert spec["required"] is False and "Resigned" in spec["choices"] and "Retrenched" in spec["choices"]
+
+
+# ── South Africa statutory forms P2-P6 (2026/27 specimen pack, Categories A and B) ─────────────────────────────────
+def _active_za_form(db, report_type):
+    from app.modules.payroll import service
+    from scripts.seed_statutory_report_templates import ZA_TEMPLATE_YEAR, _seed_template, _za_form_templates
+    from tests.test_report_templates import _make_user
+
+    (key, t), = [(k, v) for k, v in _za_form_templates().items() if v["report_type"] == report_type]
+    template = _seed_template(db, template_key=key, name=t["name"], report_type=report_type, country="ZA",
+                              reporting_year=ZA_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"])
+    creator = _make_user(db, f"creator_{report_type.lower()}@test.example.com")
+    approver = _make_user(db, f"approver_{report_type.lower()}@test.example.com")
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _section(report, key):
+    return next(s for s in report.rendered_data["formSections"] if s["key"] == key)
+
+
+def _codes(report):
+    return {w["code"] for w in report.rendered_data["validation"]}
+
+
+def test_emp201_form_matches_the_filing_figures_and_checks_the_payment(db, organization, september):
+    from app.modules.payroll import service
+    from tests.test_report_templates import _make_company
+
+    _make_company(db, organization.id, country="ZA", tax_identifiers={
+        "paye_reference": "7123456789", "uif_reference": "U123456789", "sdl_reference": "L123456789"})
+    template = _active_za_form(db, "ZA_EMP201")
+    report = service.generate_za_emp201(db, organization.id, template.id, 2026, 9)
+    employees = _section(report, "employees")["rows"]
+    total = employees[-1]
+    assert total["total"] and (total["paye"], total["sdl"]) == (14190.83, 800.0)
+    assert round(total["uifEmployee"] + total["uifEmployer"], 2) == 708.48
+    assert all(r["taxNumber"].endswith("6789") and r["taxNumber"].startswith("X") for r in employees[:-1])
+    declaration = {r["key"]: r["value"] for r in _section(report, "declaration")["rows"]}
+    assert declaration["payePayable"] == 14190.83 and declaration["total"] == 15699.31
+    assert report.rendered_data["dueDate"] == "2026-10-07"
+    assert "PAYMENT_NOT_RECORDED" in _codes(report) and "PAYE_REFERENCE_MISSING" not in _codes(report)
+
+    filing.record_za_sars_payment(db, organization.id, period_key="2026-09", paid_on="2026-10-06", amount="15699.31",
+                                  payment_reference="PRN-SEP", allocation={"paye": "14190.83", "sdl": "800.00",
+                                                                           "uif": "708.48"})
+    again = service.generate_za_emp201(db, organization.id, template.id, 2026, 9)
+    payment = {r["key"]: r["value"] for r in _section(again, "payment")["rows"]}
+    assert payment["result"] == "Paid in full" and payment["balance"] == 0.0
+    assert "PAYMENT_NOT_RECORDED" not in _codes(again)
+    db.refresh(report)
+    assert report.status == "Superseded"
+
+
+def test_emp201_form_without_holidays_moves_over_weekends_and_says_so(db, organization):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_EMP201")
+    report = service.generate_za_emp201(db, organization.id, template.id, 2027, 2)
+    assert report.rendered_data["dueDate"] == "2027-03-05"
+    assert {"HOLIDAYS_NOT_RECORDED", "NO_ZA_PAY", "PAYE_REFERENCE_MISSING"} <= _codes(report)
+    assert _section(report, "employees")["rows"] == []
+
+
+def test_emp201_form_pdf_prints_the_full_tax_number(db, organization, september):
+    from app.modules.payroll import service, uk_ca_form_pdf
+
+    template = _active_za_form(db, "ZA_EMP201")
+    report = service.generate_za_emp201(db, organization.id, template.id, 2026, 9)
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
+    assert pdf[:4] == b"%PDF" and len(pdf) > 2000
+    assert uk_ca_form_pdf.FORMS["ZA_EMP201"][0] == "ZA" and uk_ca_form_pdf._SYMBOLS["ZA"] == "R"
+
+
+def test_every_za_form_is_wired_end_to_end():
+    """Each South Africa form has a catalog generator kind, a components entry, a form PDF and the frontend's PDF
+    type and panel entry."""
+    from app.modules.payroll import service, uk_ca_form_pdf
+
+    frontend = Path(__file__).resolve().parents[2] / "frontend" / "src" / "modules" / "payroll" / "Reports"
+    renderer = (frontend / "templateReportRenderer.js").read_text(encoding="utf-8")
+    panel = (frontend / "StatutoryFormPanel.jsx").read_text(encoding="utf-8")
+    for t in ZA_FORM_TYPES:
+        assert service._catalog_generator("ZA", t).startswith("za_"), t
+        assert t in service._REPORT_COMPONENTS_BY_TYPE, t
+        assert uk_ca_form_pdf.FORMS[t][0] == "ZA", t
+        assert f'"{t}"' in renderer, t
+        assert f"{t}: [" in panel or service._catalog_generator("ZA", t) == "za_employee_year", t
