@@ -240,6 +240,19 @@ def get_contribution_rates(
     db: Session, organization_id: int = None, *, country: str, tax_regime: str = None,
     filing_status: str = None, payroll_date=None,
 ) -> List[ContributionRate]:
+    rows = _filtered_contribution_rates(db, organization_id, country, tax_regime, filing_status)
+    if not rows and organization_id:
+        if not _seed_org_rates_for_country(db, organization_id, country, payroll_date=payroll_date):
+            _seed_contribution_rates(db, organization_id, country)
+        # Bug 26 (2026-12-30): the freshly seeded rows go through the SAME filing-status / regime filters. Read back
+        # unfiltered, every filing status's standard_deduction row was returned and the last one (Head of Household)
+        # won the dict collapse, so a new US organisation's first payslip used the wrong standard deduction.
+        rows = _filtered_contribution_rates(db, organization_id, country, tax_regime, filing_status)
+    return rows
+
+
+def _filtered_contribution_rates(db: Session, organization_id, country: str, tax_regime, filing_status) -> List[ContributionRate]:
+    """get_contribution_rates' query and filters (country level, filing status, tax regime), without seeding."""
     from app.modules.payroll.engine.tax_resolver import _normalize_regime_label, rate_applies_to_regime
 
     query = db.query(ContributionRate)
@@ -290,18 +303,6 @@ def get_contribution_rates(
         # (owner decision 2026-12-10, tax_resolver.rate_applies_to_regime).
         rows = [r for r in rows if rate_applies_to_regime(r, tax_regime, country)]
         rows.sort(key=lambda r: _normalize_regime_label(r.tax_regime) is not None)
-    if not rows and organization_id:
-        if not _seed_org_rates_for_country(db, organization_id, country, payroll_date=payroll_date):
-            _seed_contribution_rates(db, organization_id, country)
-        rows = (
-            db.query(ContributionRate)
-            .filter(
-                ContributionRate.organization_id == organization_id, ContributionRate.jurisdiction_country == country,
-                or_(ContributionRate.jurisdiction_state.is_(None), ContributionRate.jurisdiction_state == ""),
-            )
-            .order_by(ContributionRate.sort_order)
-            .all()
-        )
     return rows
 
 
@@ -12393,6 +12394,16 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # Admin sees the box structure) — the real per-employee rows are
     # computed by generate_bb_tamis_monthly_paye/generate_bb_nis_
     # earnings_schedule directly, same reasoning as GY_FORM_5 above.
+    # South Africa statutory reports (2026/27 specimen pack, P2-P6): employer-level components only; the per-employee
+    # rows, declaration and checks are built by the generate_za_* generators.
+    "ZA_EMP201": [("employer_info", "Employer Information"), ("totals", "EMP201 Totals for the Month")],
+    "ZA_EMP501_INTERIM": [("employer_info", "Employer Information"), ("totals", "EMP501 Totals (March - August)")],
+    "ZA_EMP501_ANNUAL": [("employer_info", "Employer Information"), ("totals", "EMP501 Totals for the Tax Year")],
+    "ZA_IRP5": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+                ("earnings", "Remuneration (Tax Year)"), ("tax", "PAYE (Tax Year)")],
+    "ZA_EMP601_701": [("employer_info", "Employer Information"), ("totals", "Cancellations and Changes")],
+    "ZA_UIF_DECLARATION": [("employer_info", "Employer Information"), ("totals", "UIF Totals for the Month")],
+    "ZA_UI19": [("employer_info", "Employer Information"), ("totals", "Starters and Leavers")],
     "BB_TAMIS_MONTHLY_PAYE": [
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (PAYE / NIS / R&R Levy)"),
@@ -14085,6 +14096,10 @@ _CATALOG_GENERATORS = {
     **{("US", t): "us_year" for t in ("940", "US_944_943_CHECK", "US_STATE_WH_ANNUAL", "US_LOCAL_EIT_ANNUAL", "W3", "W3C")},
     # US reports P5: the W-2, W-2c and W-4 record per employee and calendar year.
     ("US", "W2"): "us_w2", ("US", "W2C"): "us_w2c", ("US", "W4"): "us_w4",
+    # South Africa reports: months of the SARS tax year (March - February).
+    **{("ZA", t): "za_month" for t in ("ZA_EMP201", "ZA_UIF_DECLARATION", "ZA_UI19")},
+    **{("ZA", t): "za_year" for t in ("ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL", "ZA_EMP601_701")},
+    ("ZA", "ZA_IRP5"): "za_employee_year",
 }
 
 
@@ -14641,7 +14656,10 @@ def _compute_report_reconciliation(run: PayrollRun, rendered_data: dict, toleran
 
     row_count_run = len(run.payslip_items or [])
     row_count_report = len(rendered_data.get("employees", []))
-    if row_count_run != row_count_report:
+    # Bug 27 (2026-12-30): an employer-level report whose fields are all run totals (EPS/FPS: employer name, total
+    # employee / employer NI) has no employee rows at all; comparing its 0 rows with the run's payslips flagged
+    # "Needs attention" beside three £0 differences. Rows are compared only when the report lists employees.
+    if row_count_report and row_count_run != row_count_report:
         mismatch = True
 
     return {
@@ -28708,11 +28726,24 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # the batch-level `country` exactly like _resolve_employee_country
             # does for every other entry point), not the caller's top-level
             # argument unconditionally — see _country_rate_cache's comment above.
-            _emp_rate_date = (pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today())
-            _rate_key = (emp_country, getattr(emp, "tax_regime", None))
+            # Bug 26 (2026-12-30): rates are picked exactly as the run picks them (_resolve_employee_calc_inputs): on the pay
+            # date, for this employee's own state and W-4 filing status. Keyed by country + regime only, a US preview gave
+            # everyone the last filing-status row (Head of Household standard deduction) and no state income tax brackets.
+            _emp_rate_date = pay_date or period_end or date.today()
+            if emp_country == "SG" and pay_date and period_start and period_end:
+                # Singapore: the CPF wage month's last day, as the run uses (_sg_wage_date).
+                from types import SimpleNamespace as _NS
+                _emp_rate_date = _sg_wage_date(_NS(pay_date=pay_date, period_start=period_start, period_end=period_end))
+            elif emp_country == "SG":
+                _emp_rate_date = period_end or date.today()
+            _emp_resolution_state, _emp_poe_reason = _resolve_country_aware_state(
+                emp_country, emp, getattr(emp, "work_state", None), db=db, organization_id=organization_id)
+            _rate_key = (emp_country, getattr(emp, "tax_regime", None), _emp_resolution_state,
+                         getattr(emp, "w4_filing_status", None))
             if _rate_key not in _country_rate_cache:
                 _country_rate_cache[_rate_key] = _resolve_effective_rate_inputs(
-                    db, organization_id, emp_country, _emp_rate_date, org_opted_in, tax_regime=_rate_key[1],
+                    db, organization_id, emp_country, _emp_rate_date, org_opted_in, state=_rate_key[2],
+                    tax_regime=_rate_key[1], filing_status=_rate_key[3],
                 )
             emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[_rate_key]
 
@@ -28754,7 +28785,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # `country`, and key the cache by (country, state, filing_status)
             # so mixed-country AND mixed-filing-status batches both resolve
             # correctly per employee.
-            resolution_state, _poe_reason = _resolve_country_aware_state(emp_country, emp, work_state, db=db, organization_id=organization_id)
+            resolution_state, _poe_reason = _emp_resolution_state, _emp_poe_reason   # resolved above, before the rates
             emp_filing_status = getattr(emp, "w4_filing_status", None)
             emp_work_locality = getattr(emp, "work_locality", None)
             # work_locality included (India local-authority PT gap-closure
@@ -28775,7 +28806,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # per-employee date — so there is nothing for a missing
                 # date-key to accidentally collide across.
                 _state_scoped_cache[state_cache_key] = get_state_scoped_config(
-                    db, emp_country, resolution_state, as_of=period_end or date.today(), filing_status=emp_filing_status,
+                    db, emp_country, resolution_state, as_of=_emp_rate_date, filing_status=emp_filing_status,
                     locality=emp_work_locality,
                 )
             state_rate_map, state_slabs = _state_scoped_cache[state_cache_key]
@@ -29095,7 +29126,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 belgium_inputs=be_inputs,
                 mexico_inputs=mexico_inputs,
                 brazil_inputs=brazil_inputs,
-                pay_date=(pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today()),
+                pay_date=pay_date or period_end or date.today(),   # the run's pay date, as the run passes it (Bug 26)
                 ni_category_override=ni_category_override,
                 **ytd_inputs,
                 **org_levy_inputs,
@@ -31593,7 +31624,10 @@ def _resolve_se_calc_inputs(db: Session, organization_id: int, employee, payroll
 # Cayman's cap is a CALENDAR year (KY-008: "annual pensionable-earnings
 # cap... per calendar year"), so this uses its own tax-year key function
 # rather than _au_ytd_tax_year.
-_KY_PENSION_YTD_COMPONENT = "ky_mandatory_pensionable_earnings"
+# The key must fit PayrollYtdAccumulator.tax_component (String(30)). It was "ky_mandatory_pensionable_earnings" (33): SQLite
+# (local tests, CI) ignores the length, PostgreSQL refused the insert, so every Cayman run on production answered 500 and
+# saved nothing (2026-12-30). No row ever stored the old key, so nothing needs moving.
+_KY_PENSION_YTD_COMPONENT = "ky_pensionable_earnings"
 
 
 def _ky_ytd_tax_year(pay_date) -> str:
@@ -55647,3 +55681,359 @@ def upsert_se_leave_ledger(db: Session, organization_id: int, data, actor_id: Op
     db.commit()
     db.refresh(row)
     return row
+
+
+# ── South Africa statutory reports (Categories A and B, 2026/27 specimen pack; South Africa reports P2-P6) ─────────
+# Generators read finalized South African payslips through south_africa_filing (the same figures the SARS Filing tab
+# shows) and pass plain rows to the pure south_africa_reports module. Nothing here changes payroll.
+def _za_employer(db: Session, organization_id: int, on: date) -> tuple:
+    """(employer name, {"paye", "uif", "sdl"}): the ACTIVE SARS registration in force on `on`, else the
+    organisation's Tax & registration numbers."""
+    from app.modules.payroll.models import PayrollZaEmployerRegistration
+
+    reg = (db.query(PayrollZaEmployerRegistration)
+           .filter(PayrollZaEmployerRegistration.organization_id == organization_id,
+                   PayrollZaEmployerRegistration.status == "ACTIVE",
+                   PayrollZaEmployerRegistration.effective_from <= on,
+                   or_(PayrollZaEmployerRegistration.effective_to.is_(None),
+                       PayrollZaEmployerRegistration.effective_to >= on))
+           .order_by(PayrollZaEmployerRegistration.effective_from.desc()).first())
+    ids = employer_registration_ids(db, organization_id)
+    out = {"paye": (getattr(reg, "paye_reference", None) or ids.get("paye_reference") or "").strip() or None,
+           "uif": (getattr(reg, "uif_reference", None) or ids.get("uif_reference") or "").strip() or None,
+           "sdl": (getattr(reg, "sdl_reference", None) or ids.get("sdl_reference") or "").strip() or None}
+    return _report_employer_name(db, organization_id), out
+
+
+def _za_employee_rows(db: Session, organization_id: int, items) -> list:
+    """One row per employee from (PayslipItem, PayrollRun) pairs: remuneration (the PAYE base), PAYE, UIF remuneration
+    (capped) and both UIF shares, SDL, the payslip ETI, and the employee's numbers."""
+    from app.modules.payroll import south_africa_filing as zf
+
+    rows = {}
+    for item, _run in items:
+        snap = item.za_calculation_snapshot or {}
+        r = rows.setdefault(item.employee_id, {
+            "employeeId": item.employee_id, "employeeName": item.employee_name, "remuneration": 0.0, "paye": 0.0,
+            "uifBase": 0.0, "uifEmployee": 0.0, "uifEmployer": 0.0, "sdl": 0.0, "eti": 0.0, "gross": 0.0})
+        r["remuneration"] += float(zf._dec(snap.get("za_paye_remuneration", item.gross_pay)))
+        r["gross"] += float(zf._dec(item.gross_pay))
+        r["paye"] += float(zf._dec(item.tds))
+        # The UIF remuneration after the monthly ceiling, as the engine applied it (0 when excluded from UIF).
+        uif_trace = (snap.get("trace") or {}).get("uif") or {}
+        r["uifBase"] += float(zf._dec(uif_trace.get("cappedBase") if "cappedBase" in uif_trace
+                                      else 0 if uif_trace.get("status") == "EXCLUDED" else snap.get("za_uif_base")))
+        r["uifEmployee"] += float(zf._dec(item.esi))
+        r["uifEmployer"] += float(zf._dec(item.employer_esi))
+        r["sdl"] += float(zf._dec(item.employer_payroll_tax))
+        r["eti"] += float(zf._dec(snap.get("za_eti_amount")))
+    from app.core.authz.scopes import organization_scoped
+
+    employees = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id.in_(list(rows) or [0]))}
+    out = []
+    for employee_id, r in sorted(rows.items(), key=lambda kv: (kv[1]["employeeName"] or "", kv[0])):
+        e = employees.get(employee_id)
+        cf = (e.compliance_fields if e else None) or {}
+        r.update({k: round(v, 2) for k, v in r.items() if isinstance(v, float)})
+        r["employeeName"] = getattr(e, "name", None) or r["employeeName"]
+        r["taxNumber"] = cf.get("tax_number") or cf.get("za_tax_number")
+        r["idNumber"] = cf.get("national_id") or cf.get("passport_number")
+        out.append(r)
+    return out
+
+
+def _za_month_payments(db: Session, organization_id: int, period_key: str) -> list:
+    from app.modules.payroll.models import PayrollZaSarsPayment
+
+    rows = (db.query(PayrollZaSarsPayment)
+            .filter(PayrollZaSarsPayment.organization_id == organization_id,
+                    PayrollZaSarsPayment.period_key == period_key, PayrollZaSarsPayment.status != "REVERSED")
+            .order_by(PayrollZaSarsPayment.paid_on, PayrollZaSarsPayment.id).all())
+    return [{"paidDate": p.paid_on.isoformat(), "amount": float(p.amount), "reference": p.payment_reference}
+            for p in rows]
+
+
+def _za_month_due(db: Session, organization_id: int, year: int, month: int) -> tuple:
+    """(due date, blocked reason or None): the SARS Filing rule with the organisation's public holidays; with none
+    recorded for the year, the same rule over weekends only (and the report says so)."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+
+    due, blocked = zf.za_due_date(db, organization_id, f"{year}-{month:02d}")
+    return (due, None) if due else (zr.monthly_due_date(year, month), blocked)
+
+
+def _za_report(db: Session, template, box_values: dict, period: dict, extra: dict) -> dict:
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    return {"templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                                 "components": component_snapshots},
+            "employer": values, "period": period, "employerTotals": box_values, **extra}
+
+
+def generate_za_emp201(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                       actor_id: Optional[int] = None) -> GeneratedReport:
+    """EMP201 monthly employer declaration (South Africa reports P2): per employee remuneration, PAYE, UIF and SDL
+    from finalized South African payslips paid in the month; the declaration (PAYE less ETI, UIF, SDL, total) from
+    south_africa_filing.build_za_emp201; the due date (7th of the next month, preceding business day); and the SARS
+    payments recorded for the month."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+
+    template = _do_month_template(db, report_template_id, "ZA_EMP201", "generate_za_emp201")
+    period_start, period_end = _gy_month_date_range(year, month)
+    period_key, label = f"{year}-{month:02d}", zr.month_label(year, month)
+    rows = _za_employee_rows(db, organization_id, zf._committed_items(db, organization_id, period_start, period_end))
+    emp201 = zf.build_za_emp201(db, organization_id, period_key)
+    payments = _za_month_payments(db, organization_id, period_key)
+    built = zr.emp201_sections(rows, emp201, payments, label)
+    due, blocked = _za_month_due(db, organization_id, year, month)
+    name, ids = _za_employer(db, organization_id, period_end)
+    box_values = {
+        "employer_name": name, "paye_reference": ids["paye"], "total_employee_count": len(rows),
+        "total_paye": float(emp201["paye"]), "total_eti_utilised": float(emp201["etiUtilised"]),
+        "total_uif": float(emp201["uif"]), "total_sdl": float(emp201["sdl"]),
+        "total_amount_due": float(emp201["amountDue"]),
+    }
+    rendered = _za_report(db, template, box_values, {
+        "year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()}, {
+        "employeeRows": rows, "dueDate": due.isoformat(),
+        "formDetails": zr.employer_details(name, ids, label, due),
+        "formSections": built["formSections"],
+        "validation": zr.missing_employer_ids(ids, ("paye", "uif") + (("sdl",) if float(emp201["sdl"]) else ()))
+                      + zr.due_note(blocked) + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_za_emp501(db: Session, organization_id: int, report_template_id: int, year: int,
+                       actor_id: Optional[int] = None) -> GeneratedReport:
+    """EMP501 reconciliation (South Africa reports P3): interim (March - August) or annual (March - February) for
+    SARS tax year `year` (2027 = March 2026 - February 2027), from the template's type. Each month's EMP201 liability
+    against the SARS payments recorded, and the IRP5 / IT3(a) certificates against the PAYE declared."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+
+    template = get_report_template(db, report_template_id)
+    kinds = {"ZA_EMP501_INTERIM": "INTERIM", "ZA_EMP501_ANNUAL": "ANNUAL"}
+    if template.report_type not in kinds:
+        raise BadRequestException(f"generate_za_emp501 is only for ZA_EMP501_INTERIM / ZA_EMP501_ANNUAL templates, "
+                                  f"not {template.report_type!r}.")
+    if template.status != "Active":
+        raise BadRequestException(template_not_active_message(template))
+    kind = kinds[template.report_type]
+    period = f"{year}-{kind}"
+    month_keys = zf._tax_year_months(period)
+    months = []
+    for key in month_keys:
+        y, m = (int(p) for p in key.split("-"))
+        emp201 = zf.build_za_emp201(db, organization_id, key)
+        payments = _za_month_payments(db, organization_id, key)
+        months.append({"month": key, "label": zr.month_label(y, m), "paye": float(emp201["paye"]),
+                       "eti": float(emp201["etiUtilised"]), "uif": float(emp201["uif"]), "sdl": float(emp201["sdl"]),
+                       "liability": float(emp201["amountDue"]),
+                       "paid": round(sum(p["amount"] for p in payments), 2) if payments else None})
+    period_start = zf._month_bounds(month_keys[0])[0]
+    period_end = zf._month_bounds(month_keys[-1])[1]
+    certificates = zf.build_za_certificates(db, organization_id, period)
+    missing_tax = [{"employeeName": c["employeeName"]} for c in certificates if not c["taxNumberMasked"]]
+    label = (f"Interim {zr.month_label(year - 1, 3)} - {zr.month_label(year - 1, 8)}" if kind == "INTERIM"
+             else f"Tax year {year} ({zr.month_label(year - 1, 3)} - {zr.month_label(year, 2)})")
+    built = zr.emp501_sections(months, certificates, label, date.today() > period_end, missing_tax)
+    due = zr.emp501_interim_due(year) if kind == "INTERIM" else zr.emp501_annual_due(year)
+    name, ids = _za_employer(db, organization_id, period_end)
+    t = built["totals"]
+    box_values = {
+        "employer_name": name, "total_employee_count": t["certificates"], "total_paye": t["paye"],
+        "total_eti_utilised": t["eti"], "total_uif": t["uif"], "total_sdl": t["sdl"],
+        "total_liability": t["liability"], "total_paid": t["paid"], "total_certificate_paye": t["certificatePaye"],
+    }
+    rendered = _za_report(db, template, box_values, {
+        "year": year, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()}, {
+        "dueDate": due.isoformat(), "reconciliationStatus": "MATCHED" if t["matched"] else "MISMATCH",
+        "formDetails": zr.employer_details(name, ids, label, due),
+        "formSections": built["formSections"],
+        "validation": zr.missing_employer_ids(ids, ("paye",)) + built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), period, rendered,
+                               actor_id)
+
+
+def _za_tax_year(year) -> int:
+    text = str(year or "").strip()
+    if not (text.isdigit() and len(text) == 4):
+        raise BadRequestException("Choose the SARS tax year, e.g. 2027 (March 2026 - February 2027).")
+    return int(text)
+
+
+def generate_za_irp5(db: Session, organization_id: int, report_template_id: int, employee_id: int, year,
+                     actor_id: Optional[int] = None) -> GeneratedReport:
+    """IRP5 / IT3(a) certificate (South Africa reports P4): one employee's income, deductions, PAYE, UIF and SDL for
+    SARS tax year `year`, from south_africa_filing.build_za_certificates (the EMP501's own certificates) and the
+    employee's finalized payslips. IT3(a) when no PAYE was deducted."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "ZA_IRP5")
+    if (employee.country_code or "").upper() != "ZA":
+        raise BadRequestException("The IRP5 / IT3(a) is only for employees whose country is South Africa.")
+    y = _za_tax_year(year)
+    cert = next((c for c in zf.build_za_certificates(db, organization_id, f"{y}-ANNUAL")
+                 if c["employeeId"] == employee.id), None)
+    lines = {k: float(v) for k, v in ((cert or {}).get("lines") or {}).items()}
+    start, end, _months = zf._period_bounds(f"{y}-ANNUAL")
+    own = [(i, r) for i, r in zf._committed_items(db, organization_id, start, end) if i.employee_id == employee.id]
+    employer_uif = round(sum(float(zf._dec(i.employer_esi)) for i, _r in own), 2)
+    sdl = round(sum(float(zf._dec(i.employer_payroll_tax)) for i, _r in own), 2)
+    cf = employee.compliance_fields or {}
+    built = zr.irp5_sections({
+        "name": employee.name, "taxNumber": cf.get("tax_number") or cf.get("za_tax_number"),
+        "idNumber": cf.get("national_id") or cf.get("passport_number"),
+        "from": max(employee.date_of_joining, start).isoformat() if employee.date_of_joining else None,
+        "to": employee.date_of_leaving.isoformat() if employee.date_of_leaving and employee.date_of_leaving <= end
+        else None,
+    }, lines, employer_uif, sdl, y)
+    name, ids = _za_employer(db, organization_id, end)
+    due = zr.emp501_annual_due(y)
+    boxes = {"employee_name": employee.name, "gross_pay_ytd": built["gross"], "tds_ytd": built["paye"]}
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": component_snapshots},
+        "employer": values,
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": {**values, **boxes}}],
+        "taxYear": str(y), "dueDate": due.isoformat(), "certificateType": built["certificate"],
+        "formDetails": zr.employer_details(name, ids, zr.tax_year_label(y), due, keys=("paye",))
+                       + [{"key": "employee", "label": "Employee", "value": employee.name}],
+        "formSections": built["formSections"],
+        "validation": zr.missing_employer_ids(ids, ("paye",)) + built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(y), rendered, actor_id)
+
+
+def generate_za_emp601_701(db: Session, organization_id: int, report_template_id: int, year: int,
+                           actor_id: Optional[int] = None) -> GeneratedReport:
+    """EMP601 / EMP701 register (South Africa reports P4): every SARS document of tax year `year` recorded under SARS
+    Filing that was cancelled or replaced by a newer version - certificate cancellations (EMP601) and changed EMP201 /
+    EMP501 declarations (EMP701)."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+    from app.modules.payroll.models import PayrollZaSarsArtifact
+
+    template = _do_month_template(db, report_template_id, "ZA_EMP601_701", "generate_za_emp601_701")
+    y = _za_tax_year(year)
+    months = zf._tax_year_months(f"{y}-ANNUAL")
+    periods = set(months) | {f"{y}-INTERIM", f"{y}-ANNUAL"}
+    rows = (db.query(PayrollZaSarsArtifact)
+            .filter(PayrollZaSarsArtifact.organization_id == organization_id,
+                    PayrollZaSarsArtifact.period_key.in_(periods),
+                    or_(PayrollZaSarsArtifact.artifact_type == "CANCELLATION",
+                        PayrollZaSarsArtifact.status == "SUPERSEDED",
+                        PayrollZaSarsArtifact.supersedes_id.isnot(None)))
+            .order_by(PayrollZaSarsArtifact.period_key, PayrollZaSarsArtifact.artifact_type,
+                      PayrollZaSarsArtifact.version).all())
+    artifacts = [{"id": a.id, "type": a.artifact_type, "period": a.period_key, "version": a.version,
+                  "status": a.status, "supersedesId": a.supersedes_id, "receipt": a.receipt_ref,
+                  "createdAt": a.created_at.date().isoformat() if a.created_at else None} for a in rows]
+    built = zr.emp601_701_sections(artifacts, y)
+    start, end = zf._month_bounds(months[0])[0], zf._month_bounds(months[-1])[1]
+    name, ids = _za_employer(db, organization_id, end)
+    emp601, emp701 = built["counts"]
+    box_values = {"employer_name": name, "total_emp601": emp601, "total_emp701": emp701}
+    rendered = _za_report(db, template, box_values, {
+        "year": y, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "formDetails": zr.employer_details(name, ids, zr.tax_year_label(y), keys=("paye",)),
+        "formSections": built["formSections"], "validation": built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(y), f"{y}-CORRECTIONS", rendered,
+                               actor_id)
+
+
+def generate_za_uif_declaration(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                actor_id: Optional[int] = None) -> GeneratedReport:
+    """UIF monthly declaration (South Africa reports P5): per employee the ID number, gross and UIF remuneration and
+    the 1% employee / 1% employer contributions from finalized South African payslips paid in the month, and the
+    employees excluded from UIF (statutory profile) with the reason."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+
+    template = _do_month_template(db, report_template_id, "ZA_UIF_DECLARATION", "generate_za_uif_declaration")
+    period_start, period_end = _gy_month_date_range(year, month)
+    label = zr.month_label(year, month)
+    rows = _za_employee_rows(db, organization_id, zf._committed_items(db, organization_id, period_start, period_end))
+    from app.core.authz.scopes import organization_scoped
+
+    excluded = []
+    for employee in (organization_scoped(db, PayrollEmployee, organization_id)
+                     .filter(PayrollEmployee.country_code == "ZA").order_by(PayrollEmployee.name).all()):
+        profile = (db.query(EmployeeStatutoryProfile)
+                   .filter(EmployeeStatutoryProfile.employee_id == employee.id,
+                           EmployeeStatutoryProfile.country_code == "ZA",
+                           EmployeeStatutoryProfile.effective_from <= period_end,
+                           or_(EmployeeStatutoryProfile.effective_to.is_(None),
+                               EmployeeStatutoryProfile.effective_to >= period_start))
+                   .order_by(EmployeeStatutoryProfile.effective_from.desc()).first())
+        if profile is not None and profile.za_uif_excluded:
+            excluded.append({"employeeName": employee.name, "reason": profile.za_uif_exclusion_reason})
+    built = zr.uif_sections(rows, excluded, label)
+    due, blocked = _za_month_due(db, organization_id, year, month)
+    name, ids = _za_employer(db, organization_id, period_end)
+    t = built["totals"]
+    box_values = {"employer_name": name, "total_employee_count": len(rows), "total_uif_remuneration": t["uifBase"],
+                  "total_uif_employee": t["uifEmployee"], "total_uif_employer": t["uifEmployer"],
+                  "total_uif": t["uifTotal"]}
+    rendered = _za_report(db, template, box_values, {
+        "year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()}, {
+        "employeeRows": rows, "dueDate": due.isoformat(),
+        "formDetails": zr.employer_details(name, ids, label, due, keys=("uif", "paye")),
+        "formSections": built["formSections"],
+        "validation": zr.missing_employer_ids(ids, ("uif",)) + zr.due_note(blocked) + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_za_ui19(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                     actor_id: Optional[int] = None) -> GeneratedReport:
+    """UI-19 (South Africa reports P5): South African employees who started (date of joining) or left (date of
+    leaving) in the month, with the month's finalized gross pay and, for leavers, the UI-19 leaving reason."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+
+    template = _do_month_template(db, report_template_id, "ZA_UI19", "generate_za_ui19")
+    period_start, period_end = _gy_month_date_range(year, month)
+    label = zr.month_label(year, month)
+    gross = {r["employeeId"]: r["gross"] for r in _za_employee_rows(
+        db, organization_id, zf._committed_items(db, organization_id, period_start, period_end))}
+    from app.core.authz.scopes import organization_scoped
+
+    employees = (organization_scoped(db, PayrollEmployee, organization_id)
+                 .filter(PayrollEmployee.country_code == "ZA",
+                         or_(and_(PayrollEmployee.date_of_joining >= period_start,
+                                  PayrollEmployee.date_of_joining <= period_end),
+                             and_(PayrollEmployee.date_of_leaving >= period_start,
+                                  PayrollEmployee.date_of_leaving <= period_end)))
+                 .order_by(PayrollEmployee.name).all())
+    events = []
+    for e in employees:
+        cf = e.compliance_fields or {}
+        base = {"employeeId": e.id, "employeeName": e.name, "idNumber": cf.get("national_id") or cf.get("passport_number"),
+                "remuneration": gross.get(e.id)}
+        if e.date_of_joining and period_start <= e.date_of_joining <= period_end:
+            events.append({**base, "event": "Started", "date": e.date_of_joining.isoformat()})
+        if e.date_of_leaving and period_start <= e.date_of_leaving <= period_end:
+            events.append({**base, "event": "Left", "date": e.date_of_leaving.isoformat(),
+                           "reason": cf.get("za_ui19_reason")})
+    built = zr.ui19_sections(events, label)
+    due, blocked = _za_month_due(db, organization_id, year, month)
+    name, ids = _za_employer(db, organization_id, period_end)
+    starters, leavers = built["counts"]
+    box_values = {"employer_name": name, "total_starters": starters, "total_leavers": leavers}
+    rendered = _za_report(db, template, box_values, {
+        "year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": zr.employer_details(name, ids, label, due, keys=("uif",)),
+        "formSections": built["formSections"],
+        "validation": (zr.missing_employer_ids(ids, ("uif",)) if events else []) + zr.due_note(blocked)
+                      + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)

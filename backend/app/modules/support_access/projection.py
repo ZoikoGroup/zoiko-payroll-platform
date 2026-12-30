@@ -38,6 +38,31 @@ def _project(value: Any, allowed: FrozenSet[str], role: str) -> Any:
     return value
 
 
+# Employee record routes keep the strict allow-list even for a "modules" grant.
+_EMPLOYEE_RECORD_PREFIX = "/api/payroll/employees"
+
+
+def _project_module(value: Any, allowed: FrozenSet[str], role: str) -> Any:
+    """A "modules" grant (2026-12-30) reading a granted module's page (payslips, attendance, runs ...):
+    the organization chose to show that module, so its figures pass; at every nesting level, a key of a
+    personal field class the organization did not tick (contact, bank, tax, salary) is dropped and the
+    dedicated sensitive columns are masked even inside an allowed class."""
+    if isinstance(value, list):
+        return [_project_module(v, allowed, role) for v in value]
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            cls = fields.field_class_of(key)
+            if cls is not None and cls not in allowed:
+                continue
+            if fields.is_masked_for(role, key) and not isinstance(item, (dict, list)):
+                out[key] = fields.mask_value(item)
+            else:
+                out[key] = _project_module(item, allowed, role)
+        return out
+    return value
+
+
 async def project_support_response(request: Request, response: Response) -> Response:
     principal = getattr(request.state, "authz_principal", None)
     policy = getattr(request.state, "authz_policy", None)
@@ -58,6 +83,10 @@ async def project_support_response(request: Request, response: Response) -> Resp
             "success": False, "error": "ACCESS_DENIED",
             "message": "You do not have permission to perform this action.",
             "detail": "You do not have permission to perform this action."})
-    projected = _project(data, frozenset(allowed), principal.role)
+    module_grant = getattr(request.state, "support_scope_type", None) == "modules"
+    if module_grant and not (policy.path == _EMPLOYEE_RECORD_PREFIX or policy.path.startswith(_EMPLOYEE_RECORD_PREFIX + "/")):
+        projected = _project_module(data, frozenset(allowed), principal.role)
+    else:
+        projected = _project(data, frozenset(allowed), principal.role)
     headers = {k: v for k, v in response.headers.items() if k.lower() not in ("content-length", "content-type")}
     return JSONResponse(status_code=response.status_code, content=projected, headers=headers)

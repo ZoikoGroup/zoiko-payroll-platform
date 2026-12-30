@@ -380,16 +380,13 @@ def test_generate_de_payroll_summary_end_to_end(db, organization):
     # always computed straight from the run's own PayslipItem rows
     # regardless of which fields the template maps, so they tie out...
     assert generated.rendered_data["totals"]["gross_pay"] == float(item.gross_pay)
-    # ...but the row-count check inside _compute_report_reconciliation
-    # compares len(rendered_data["employees"]) against the run's real
-    # payslip count — an all-SUM_RUN template (this one, and the
-    # pre-existing UK-EPS-FPS-SUMMARY seed template — same shape) never
-    # populates any "employees" rows at all, so this is a genuine,
-    # pre-existing characteristic of the shared engine for a pure
-    # header-aggregate template, not a defect introduced here.
+    # ...and an all-SUM_RUN template (this one, and UK-EPS-FPS-SUMMARY, same
+    # shape) has no "employees" rows at all. Bug 27 (2026-12-30): the row
+    # count is compared only when the report lists employees, so it MATCHES
+    # (it used to read MISMATCH / "Needs attention" beside £0 differences).
     assert generated.reconciliation["rowCountReport"] == 0
     assert generated.reconciliation["rowCountRun"] == 1
-    assert generated.reconciliation["status"] == "MISMATCH"
+    assert generated.reconciliation["status"] == "MATCH"
     assert all(d["delta"] == 0 for d in generated.reconciliation["fieldDiffs"])
 
 

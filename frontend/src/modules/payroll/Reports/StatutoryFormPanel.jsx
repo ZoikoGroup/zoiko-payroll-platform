@@ -17,6 +17,12 @@ import {
   generateBsNibArrears,
   generateBsNibAnnualStatement,
   generateTtTd4,
+  generateZaEmp201,
+  generateZaEmp501,
+  generateZaIrp5,
+  generateZaEmp601701,
+  generateZaUifDeclaration,
+  generateZaUi19,
   generateJmS01,
   generateJmS02,
   generateJmNht,
@@ -164,6 +170,9 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   us_w2 / us_w2c / us_w4    US W-2, W-2c and W-4 record per employee and calendar year
 //   pr_employee_year          one W-2PR per employee and calendar year
 //   pr_certificate            one 499 R-4 / R-4.1 certificate statement per employee
+//   za_month / za_year       South Africa EMP201, UIF declaration, UI-19 per month of the SARS tax year (March -
+//                             February) / EMP501 interim and annual, EMP601 / EMP701 register per tax year
+//   za_employee_year          South Africa IRP5 / IT3(a) per employee and tax year
 //   generic_run / au_superstream / au_stp  one finalized payroll run of this country
 //   dedicated                 generated from the country's own workspace
 
@@ -328,7 +337,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
         au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
-        tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7,
+        tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7, za_employee_year: generateZaIrp5,
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
@@ -458,6 +467,12 @@ const PERIOD_GENERATORS = {
   DO_IR17: ["month", generateDoIr17],
   IR13: ["year", generateDoIr13Annual],
   TT_MONTHLY_RETURN: ["month", generateTtMonthlyReturn],
+  ZA_EMP201: ["month", generateZaEmp201],
+  ZA_EMP501_INTERIM: ["year", generateZaEmp501],
+  ZA_EMP501_ANNUAL: ["year", generateZaEmp501],
+  ZA_EMP601_701: ["year", generateZaEmp601701],
+  ZA_UIF_DECLARATION: ["month", generateZaUifDeclaration],
+  ZA_UI19: ["month", generateZaUi19],
   TT_NIBTT_DATA: ["month", generateTtNibttData],
   TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
   TT_PAYE_ANNUAL_RETURN: ["year", generateTtPayeAnnualReturn],
@@ -580,6 +595,8 @@ function AuBasFormPanel({ form, onGenerated }) {
 }
 
 const QUARTERS = ["Q1 (Jan–Mar)", "Q2 (Apr–Jun)", "Q3 (Jul–Sep)", "Q4 (Oct–Dec)"];
+// South Africa tax-year months (tax year 2027 = March 2026 - February 2027).
+const ZA_TAX_YEAR_MONTHS = ["March", "April", "May", "June", "July", "August", "September", "October", "November", "December", "January", "February"];
 
 const UK_TAX_MONTHS = Array.from({ length: 12 }, (_, i) => {
   const months = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr"];
@@ -666,7 +683,10 @@ function PeriodFormPanel({ form, onGenerated }) {
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
   const [kind, generate] = PERIOD_GENERATORS[form.reportType] || ["year", null];
-  const options = kind === "month" ? MONTHS : kind === "quarter" ? QUARTERS : [];
+  // South Africa: the reporting year is the SARS tax year (2027 = March 2026 - February 2027), so its months run
+  // March to February and March - December belong to the calendar year before.
+  const taxYearMonths = form.generator === "za_month";
+  const options = kind === "month" ? (taxYearMonths ? ZA_TAX_YEAR_MONTHS : MONTHS) : kind === "quarter" ? QUARTERS : [];
 
   async function handleGenerate() {
     setStatus("generating");
@@ -674,6 +694,7 @@ function PeriodFormPanel({ form, onGenerated }) {
     try {
       const payload = { reportTemplateId: selected.templateId, year: Number(year) };
       if (kind !== "year") payload[kind] = Number(period);
+      if (taxYearMonths && Number(period) >= 3) payload.year = Number(year) - 1;
       const report = await generate(payload);
       const check = report.reconciliation?.status === "ATTENTION" ? " Some checks need attention — see the report." : "";
       setStatus("done");
@@ -693,7 +714,7 @@ function PeriodFormPanel({ form, onGenerated }) {
           <Field label={kind === "month" ? "Month" : "Quarter"}>
             <select className={inputClass} value={period} onChange={(e) => setPeriod(e.target.value)}>
               <option value="">{kind === "month" ? "Select a month…" : "Select a quarter…"}</option>
-              {options.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+              {options.map((m, i) => <option key={m} value={taxYearMonths ? ((i + 2) % 12) + 1 : i + 1}>{m}</option>)}
             </select>
           </Field>
         )}
@@ -727,6 +748,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
     "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year", "jm_employee_year",
+    "za_employee_year",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -764,7 +786,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

@@ -48,6 +48,10 @@ function ApproveDialog({ grant, choices, defaults, onClose, onDone }) {
   const unresolved = grant.resolvedEmployees?.unresolved || [];
   const [fields, setFields] = useState(new Set(defaults));
   const [employees, setEmployees] = useState(new Set(resolved.map((e) => e.employeeId)));
+  // Scope "modules": the requested Org Admin modules; the organization can remove any, never add one.
+  const requestedModules = grant.modules || [];
+  const isModules = grant.scopeType === "modules";
+  const [modules, setModules] = useState(new Set(requestedModules.map((m) => m.key)));
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -67,6 +71,7 @@ function ApproveDialog({ grant, choices, defaults, onClose, onDone }) {
         note: note || undefined,
         fieldClasses: [...fields],
         employeeIds: grant.scopeType === "employees" ? [...employees] : undefined,
+        modules: isModules ? requestedModules.map((m) => m.key).filter((k) => modules.has(k)) : undefined,
       });
       onDone("Approved.");
       onClose();
@@ -77,7 +82,8 @@ function ApproveDialog({ grant, choices, defaults, onClose, onDone }) {
     }
   }
 
-  const scopeSummary = grant.scopeType === "employees" ? `${employees.size} named employee(s)` : scopeText(grant);
+  const scopeSummary = grant.scopeType === "employees" ? `${employees.size} named employee(s)`
+    : isModules ? `view-only access to ${modules.size} module(s)` : scopeText(grant);
   return (
     <Modal title="Approve support access" onClose={onClose} maxWidth="max-w-xl">
       <div className="space-y-4 text-sm">
@@ -86,6 +92,22 @@ function ApproveDialog({ grant, choices, defaults, onClose, onDone }) {
           {" "}and the fields you tick below. Your approval is the only one needed. Support then has 60 minutes to start
           the session; it stops automatically, and you can revoke it at any time.
         </p>
+        {isModules && (
+          <fieldset className="space-y-1" data-testid="approve-modules">
+            <legend className="font-medium text-foreground">Modules support may view (read-only)</legend>
+            {requestedModules.map((m) => (
+              <label key={m.key} className="flex items-start gap-2 text-foreground">
+                <input type="checkbox" className="mt-1" checked={modules.has(m.key)}
+                  onChange={() => toggle(modules, setModules, m.key)} data-testid={`approve-module-${m.key}`} />
+                <span>{m.label}<span className="block text-xs text-foreground-secondary">{m.description}</span></span>
+              </label>
+            ))}
+            <p className="text-xs text-foreground-secondary">
+              You can remove modules but not add others. Support can open these pages and switch their tabs, but
+              cannot add, edit, delete, approve, upload or download anything.
+            </p>
+          </fieldset>
+        )}
         {grant.scopeType === "employees" && (
           <fieldset className="space-y-1">
             <legend className="font-medium text-foreground">Employees named in the request</legend>
@@ -118,7 +140,7 @@ function ApproveDialog({ grant, choices, defaults, onClose, onDone }) {
         <div className="flex justify-end gap-2">
           <button type="button" className={subtle} onClick={onClose}>Cancel</button>
           <button type="button" className={primary} onClick={submit}
-            disabled={busy || (grant.scopeType === "employees" && employees.size === 0)}>
+            disabled={busy || (grant.scopeType === "employees" && employees.size === 0) || (isModules && modules.size === 0)}>
             {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />} Approve
           </button>
         </div>

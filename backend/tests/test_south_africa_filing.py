@@ -24,6 +24,9 @@ from app.modules.payroll.models import (
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "za_golden"
 PREPARER, APPROVER = 501, 502
+# South Africa statutory forms (Categories A and B of the 2026/27 specimen pack).
+ZA_FORM_TYPES = ("ZA_EMP201", "ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL", "ZA_IRP5", "ZA_EMP601_701",
+                 "ZA_UIF_DECLARATION", "ZA_UI19")
 
 
 def _calc(fixture: str, **overrides):
@@ -339,9 +342,9 @@ def test_za_report_templates_seed_as_drafts(db):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     seeded = module.seed_south_africa(db)
-    assert len(seeded) == 4
     assert {t.report_type for t in seeded} == {"ZA_PAYROLL_REGISTER", "ZA_EMP201_SUMMARY", "ZA_IRP5_PREVIEW",
-                                               "ZA_COIDA_EARNINGS"}
+                                               "ZA_COIDA_EARNINGS"} | set(ZA_FORM_TYPES)
+    assert len(seeded) == 4 + len(ZA_FORM_TYPES)
     assert all(t.status == "Draft" and t.jurisdiction_country == "ZA" for t in seeded)
 
 
@@ -360,3 +363,304 @@ def test_filing_routes_are_registered_behind_the_dormancy_guard():
                                           "coida", "variances")):
             deps = {getattr(d.call, "__name__", "") for d in route.dependant.dependencies}
             assert "_za_org" in deps, route.path
+
+
+# ── South Africa reports P1 (2026-12-30): calendar and UI-19 reason ─────────────────────────────────────────────────
+def test_report_due_dates_follow_the_specimen_calendar():
+    from app.modules.payroll import south_africa_reports as zr
+
+    # 7 Mar 2027 is a Sunday -> Friday 5 Mar; 7 Nov 2026 is a Saturday -> Friday 6 Nov; 7 Oct 2026 is a Wednesday.
+    assert zr.monthly_due_date(2027, 2) == date(2027, 3, 5)
+    assert zr.monthly_due_date(2026, 10) == date(2026, 11, 6)
+    assert zr.monthly_due_date(2026, 9) == date(2026, 10, 7)
+    assert zr.monthly_due_date(2026, 12) == date(2027, 1, 7)
+    # A public holiday on the 7th moves it back too.
+    assert zr.monthly_due_date(2026, 9, holidays={date(2026, 10, 7)}) == date(2026, 10, 6)
+    assert zr.tax_year_months(2027)[0] == (2026, 3) and zr.tax_year_months(2027)[-1] == (2027, 2)
+    assert zr.emp501_interim_due(2027) == date(2026, 10, 31) and zr.emp501_annual_due(2027) == date(2027, 5, 31)
+
+
+def test_za_filing_calendar_2026_27_seed_rows():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "seed_statutory_report_templates.py"
+    spec = importlib.util.spec_from_file_location("seed_templates", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    rows = module.za_filing_calendar_2026_27()
+    assert len(rows) == 12 * 3 + 3
+    by_key = {(r[0], r[1]): r[3] for r in rows}
+    assert by_key[("ZA_EMP201", "2026-09")] == date(2026, 10, 7)
+    assert by_key[("ZA_UI19", "2027-02")] == date(2027, 3, 5)
+    assert by_key[("ZA_EMP501_INTERIM", "INTERIM")] == date(2026, 10, 31)
+    assert by_key[("ZA_IRP5", "ANNUAL")] == date(2027, 5, 31)
+
+
+def test_ui19_reason_is_an_optional_employee_choice():
+    from app.modules.payroll.employee_validation import ZAEmployeeValidation
+
+    spec = ZAEmployeeValidation.FIELD_SPECS["za_ui19_reason"]
+    assert spec["required"] is False and "Resigned" in spec["choices"] and "Retrenched" in spec["choices"]
+
+
+# ── South Africa statutory forms P2-P6 (2026/27 specimen pack, Categories A and B) ─────────────────────────────────
+def _active_za_form(db, report_type):
+    from app.modules.payroll import service
+    from scripts.seed_statutory_report_templates import ZA_TEMPLATE_YEAR, _seed_template, _za_form_templates
+    from tests.test_report_templates import _make_user
+
+    (key, t), = [(k, v) for k, v in _za_form_templates().items() if v["report_type"] == report_type]
+    template = _seed_template(db, template_key=key, name=t["name"], report_type=report_type, country="ZA",
+                              reporting_year=ZA_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"])
+    creator = _make_user(db, f"creator_{report_type.lower()}@test.example.com")
+    approver = _make_user(db, f"approver_{report_type.lower()}@test.example.com")
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _section(report, key):
+    return next(s for s in report.rendered_data["formSections"] if s["key"] == key)
+
+
+def _codes(report):
+    return {w["code"] for w in report.rendered_data["validation"]}
+
+
+def test_emp201_form_matches_the_filing_figures_and_checks_the_payment(db, organization, september):
+    from app.modules.payroll import service
+    from tests.test_report_templates import _make_company
+
+    _make_company(db, organization.id, country="ZA", tax_identifiers={
+        "paye_reference": "7123456789", "uif_reference": "U123456789", "sdl_reference": "L123456789"})
+    template = _active_za_form(db, "ZA_EMP201")
+    report = service.generate_za_emp201(db, organization.id, template.id, 2026, 9)
+    employees = _section(report, "employees")["rows"]
+    total = employees[-1]
+    assert total["total"] and (total["paye"], total["sdl"]) == (14190.83, 800.0)
+    assert round(total["uifEmployee"] + total["uifEmployer"], 2) == 708.48
+    assert all(r["taxNumber"].endswith("6789") and r["taxNumber"].startswith("X") for r in employees[:-1])
+    declaration = {r["key"]: r["value"] for r in _section(report, "declaration")["rows"]}
+    assert declaration["payePayable"] == 14190.83 and declaration["total"] == 15699.31
+    assert report.rendered_data["dueDate"] == "2026-10-07"
+    assert "PAYMENT_NOT_RECORDED" in _codes(report) and "PAYE_REFERENCE_MISSING" not in _codes(report)
+
+    filing.record_za_sars_payment(db, organization.id, period_key="2026-09", paid_on="2026-10-06", amount="15699.31",
+                                  payment_reference="PRN-SEP", allocation={"paye": "14190.83", "sdl": "800.00",
+                                                                           "uif": "708.48"})
+    again = service.generate_za_emp201(db, organization.id, template.id, 2026, 9)
+    payment = {r["key"]: r["value"] for r in _section(again, "payment")["rows"]}
+    assert payment["result"] == "Paid in full" and payment["balance"] == 0.0
+    assert "PAYMENT_NOT_RECORDED" not in _codes(again)
+    db.refresh(report)
+    assert report.status == "Superseded"
+
+
+def test_emp201_form_without_holidays_moves_over_weekends_and_says_so(db, organization):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_EMP201")
+    report = service.generate_za_emp201(db, organization.id, template.id, 2027, 2)
+    assert report.rendered_data["dueDate"] == "2027-03-05"
+    assert {"HOLIDAYS_NOT_RECORDED", "NO_ZA_PAY", "PAYE_REFERENCE_MISSING"} <= _codes(report)
+    assert _section(report, "employees")["rows"] == []
+
+
+def test_emp201_form_pdf_prints_the_full_tax_number(db, organization, september):
+    from app.modules.payroll import service, uk_ca_form_pdf
+
+    template = _active_za_form(db, "ZA_EMP201")
+    report = service.generate_za_emp201(db, organization.id, template.id, 2026, 9)
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
+    assert pdf[:4] == b"%PDF" and len(pdf) > 2000
+    assert uk_ca_form_pdf.FORMS["ZA_EMP201"][0] == "ZA" and uk_ca_form_pdf._SYMBOLS["ZA"] == "R"
+
+
+def test_every_za_form_is_wired_end_to_end():
+    """Each South Africa form has a catalog generator kind, a components entry, a form PDF and the frontend's PDF
+    type and panel entry."""
+    from app.modules.payroll import service, uk_ca_form_pdf
+
+    frontend = Path(__file__).resolve().parents[2] / "frontend" / "src" / "modules" / "payroll" / "Reports"
+    renderer = (frontend / "templateReportRenderer.js").read_text(encoding="utf-8")
+    panel = (frontend / "StatutoryFormPanel.jsx").read_text(encoding="utf-8")
+    for t in ZA_FORM_TYPES:
+        assert service._catalog_generator("ZA", t).startswith("za_"), t
+        assert t in service._REPORT_COMPONENTS_BY_TYPE, t
+        assert uk_ca_form_pdf.FORMS[t][0] == "ZA", t
+        assert f'"{t}"' in renderer, t
+        assert f"{t}: [" in panel or service._catalog_generator("ZA", t) == "za_employee_year", t
+
+
+def test_emp501_annual_reconciles_emp201s_payments_and_certificates(db, organization, september):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_EMP501_ANNUAL")
+    report = service.generate_za_emp501(db, organization.id, template.id, 2027)
+    months = _section(report, "months")["rows"]
+    assert [r["month"] for r in months[:2]] == ["March 2026", "April 2026"] and months[-2]["month"] == "February 2027"
+    sep = next(r for r in months if r["month"] == "September 2026")
+    assert (sep["liability"], sep["paid"], sep["result"]) == (15699.31, "Not recorded", "No payment recorded")
+    summary = {r["key"]: r["value"] for r in _section(report, "reconciliation")["rows"]}
+    assert summary["certificatePaye"] == summary["declaredPaye"] == 14190.83
+    assert summary["certificates"] == "2 / 0" and summary["status"] == "Mismatch"
+    assert {"PAYMENT_NOT_RECORDED", "YEAR_NOT_CLOSED"} <= _codes(report)
+    assert report.reporting_period == "2027-ANNUAL" and report.rendered_data["dueDate"] == "2027-05-31"
+
+    filing.record_za_sars_payment(db, organization.id, period_key="2026-09", paid_on="2026-10-06", amount="15699.31",
+                                  payment_reference="PRN-SEP", allocation={"paye": "14190.83", "sdl": "800.00",
+                                                                           "uif": "708.48"})
+    again = service.generate_za_emp501(db, organization.id, template.id, 2027)
+    assert {r["key"]: r["value"] for r in _section(again, "reconciliation")["rows"]}["status"] == "Matched"
+    assert again.rendered_data["reconciliationStatus"] == "MATCHED"
+
+
+def test_emp501_interim_covers_march_to_august_only(db, organization, september):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_EMP501_INTERIM")
+    report = service.generate_za_emp501(db, organization.id, template.id, 2027)
+    months = _section(report, "months")["rows"]
+    assert [r["month"] for r in months[:-1]] == ["March 2026", "April 2026", "May 2026", "June 2026", "July 2026",
+                                                 "August 2026"]
+    assert months[-1]["liability"] == 0.0 and _section(report, "certificates")["rows"] == []
+    assert report.rendered_data["dueDate"] == "2026-10-31" and "YEAR_NOT_CLOSED" not in _codes(report)
+    with pytest.raises(BadRequestException):
+        service.generate_za_emp501(db, organization.id, _active_za_form(db, "ZA_EMP201").id, 2027)
+
+
+def test_irp5_certificate_for_one_employee(db, organization, september):
+    from app.modules.payroll import service, uk_ca_form_pdf
+
+    _run_, e1, _e2 = september
+    template = _active_za_form(db, "ZA_IRP5")
+    report = service.generate_za_irp5(db, organization.id, template.id, e1.id, "2027")
+    details = {r["key"]: r["value"] for r in _section(report, "details")["rows"]}
+    assert details["certificate"] == "IRP5" and details["taxNumber"].endswith("6789")
+    assert details["taxNumber"].startswith("X")
+    income = _section(report, "income")["rows"]
+    assert income[-1]["description"] == "Total remuneration" and income[-1]["amount"] == 50000.0
+    assert income[0]["code"] == "3601 (to confirm)"
+    taxes = {r["description"]: r["amount"] for r in _section(report, "taxes")["rows"]}
+    assert taxes["PAYE deducted"] == 11075.58 and taxes["UIF (employee + employer)"] == 354.24
+    assert taxes["SDL (employer)"] == 500.0
+    assert "SOURCE_CODES_TO_CONFIRM" in _codes(report) and report.rendered_data["dueDate"] == "2027-05-31"
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
+    assert pdf[:4] == b"%PDF"
+    with pytest.raises(BadRequestException):
+        service.generate_za_irp5(db, organization.id, template.id, e1.id, "27")
+
+
+def test_irp5_is_it3a_without_paye_and_refuses_other_countries(db, organization):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_IRP5")
+    nobody = _employee(db, organization, "ZA-NOPAY", tax_number=None)
+    report = service.generate_za_irp5(db, organization.id, template.id, nobody.id, "2027")
+    assert report.rendered_data["certificateType"] == "IT3(a)"
+    assert {"TAX_NUMBER_MISSING", "NO_ZA_PAY"} <= _codes(report)
+    other = PayrollEmployee(organization_id=organization.id, employee_code="GB-1", name="UK person",
+                            date_of_joining=date(2020, 1, 1), basic=Decimal("1000"), country_code="GB")
+    db.add(other)
+    db.flush()
+    with pytest.raises(BadRequestException, match="South Africa"):
+        service.generate_za_irp5(db, organization.id, template.id, other.id, "2027")
+
+
+def test_emp601_701_register_lists_replaced_declarations(db, organization, september):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_EMP601_701")
+    empty = service.generate_za_emp601_701(db, organization.id, template.id, 2027)
+    assert "NO_CORRECTIONS" in _codes(empty)
+    first = _emp201_artifact(db, organization)
+    run = _run(db, organization, date(2026, 9, 15))
+    _payslip(db, organization, run, _employee(db, organization, "ZA-LATE"), _calc("uif_below_ceiling_band_1"))
+    second = _emp201_artifact(db, organization)
+    report = service.generate_za_emp601_701(db, organization.id, template.id, 2027)
+    emp701 = _section(report, "emp701")["rows"]
+    assert [(r["document"], r["version"], r["status"]) for r in emp701] == [
+        ("EMP201", 1, "Superseded"), ("EMP201", 2, "Validated")]
+    assert emp701[1]["replaces"] == f"#{first.id}" and second.supersedes_id == first.id
+    assert _section(report, "emp601")["rows"] == [] and "NO_CORRECTIONS" not in _codes(report)
+
+
+def test_uif_declaration_lists_contributions_and_exclusions(db, organization, september):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import EmployeeStatutoryProfile
+
+    part_timer = _employee(db, organization, "ZA-PT")
+    db.add(EmployeeStatutoryProfile(employee_id=part_timer.id, organization_id=organization.id, country_code="ZA",
+                                    effective_from=date(2026, 1, 1), za_uif_excluded=True,
+                                    za_uif_exclusion_reason="Works fewer than 24 hours a month"))
+    db.flush()
+    template = _active_za_form(db, "ZA_UIF_DECLARATION")
+    report = service.generate_za_uif_declaration(db, organization.id, template.id, 2026, 9)
+    rows = _section(report, "employees")["rows"]
+    assert len(rows) == 3 and rows[-1]["total"] is True
+    assert rows[-1]["uifBase"] == 35424.0 and rows[-1]["uifTotal"] == 708.48
+    assert all(r["uifEmployee"] == r["uifEmployer"] == 177.12 for r in rows[:-1])
+    assert rows[0]["idNumber"].endswith("9087") and rows[0]["idNumber"].startswith("X")
+    assert _section(report, "excluded")["rows"] == [{"employee": "Employee ZA-PT",
+                                                    "reason": "Works fewer than 24 hours a month"}]
+    declaration = {r["key"]: r["value"] for r in _section(report, "declaration")["rows"]}
+    assert declaration["total"] == 708.48 and declaration["ceiling"] == 17712.0
+    assert report.rendered_data["dueDate"] == "2026-10-07"
+    assert not {"UIF_NOT_ONE_PERCENT", "UIF_NOT_DEDUCTED", "ID_NUMBER_MISSING"} & _codes(report)
+
+
+def test_ui19_lists_starters_and_leavers_with_the_reason(db, organization, september):
+    from app.modules.payroll import service
+
+    _run_, e1, e2 = september
+    e1.date_of_leaving = date(2026, 9, 20)
+    e2.date_of_leaving = date(2026, 9, 25)
+    e2.compliance_fields = {**e2.compliance_fields, "za_ui19_reason": "Resigned"}
+    starter = _employee(db, organization, "ZA-NEW")
+    starter.date_of_joining = date(2026, 9, 10)
+    db.flush()
+    template = _active_za_form(db, "ZA_UI19")
+    report = service.generate_za_ui19(db, organization.id, template.id, 2026, 9)
+    rows = {(r["employee"], r["event"]): r for r in _section(report, "events")["rows"]}
+    assert rows[("Employee ZA-F2", "Left")]["reason"] == "Resigned"
+    assert rows[("Employee ZA-F1", "Left")]["reason"] == "Not recorded"
+    assert rows[("Employee ZA-F1", "Left")]["remuneration"] == 50000.0
+    assert rows[("Employee ZA-NEW", "Started")]["date"] == "2026-09-10"
+    assert rows[("Employee ZA-NEW", "Started")]["remuneration"] == "Not recorded"
+    assert "UI19_REASON_MISSING" in _codes(report)
+    quiet = service.generate_za_ui19(db, organization.id, template.id, 2026, 11)
+    assert _section(quiet, "events")["rows"] == [] and "NO_EVENTS" in _codes(quiet)
+
+
+def test_every_za_form_generates_and_prints_its_pdf(db, organization, september):
+    """P6: each form generates for the September fixture and its form-style PDF renders with the full numbers."""
+    from app.modules.payroll import service, uk_ca_form_pdf
+
+    _run_, e1, _e2 = september
+    calls = {
+        "ZA_EMP201": lambda t: service.generate_za_emp201(db, organization.id, t, 2026, 9),
+        "ZA_EMP501_INTERIM": lambda t: service.generate_za_emp501(db, organization.id, t, 2027),
+        "ZA_EMP501_ANNUAL": lambda t: service.generate_za_emp501(db, organization.id, t, 2027),
+        "ZA_IRP5": lambda t: service.generate_za_irp5(db, organization.id, t, e1.id, "2027"),
+        "ZA_EMP601_701": lambda t: service.generate_za_emp601_701(db, organization.id, t, 2027),
+        "ZA_UIF_DECLARATION": lambda t: service.generate_za_uif_declaration(db, organization.id, t, 2026, 9),
+        "ZA_UI19": lambda t: service.generate_za_ui19(db, organization.id, t, 2026, 9),
+    }
+    assert set(calls) == set(ZA_FORM_TYPES)
+    for report_type, call in calls.items():
+        report = call(_active_za_form(db, report_type).id)
+        assert report.report_type == report_type and report.rendered_data["formSections"], report_type
+        assert all(w["level"] in ("WARNING", "INFO") for w in report.rendered_data["validation"]), report_type
+        pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
+        assert pdf[:4] == b"%PDF", report_type
+    full = uk_ca_form_pdf._full_ids(db, organization.id, [e1.id], uk_ca_form_pdf._ID_KEYS["ZA"]["taxNumber"])
+    assert full[e1.id] == "0123456789"
+
+
+def test_za_forms_are_registered_routes():
+    from app.modules.payroll.router import payroll_router
+
+    paths = {route.path for route in payroll_router.routes}
+    for p in ("emp201", "emp501", "irp5", "emp601-701", "uif-declaration", "ui19"):
+        assert f"/payroll/south-africa/reports/{p}" in paths, p

@@ -49,7 +49,7 @@ export default function GeneratedReportsHistoryTable({ state, reports, showCount
   async function handleDownload(report, format) {
     setDownloadingId(`${report.id}-${format}`);
     try {
-      downloadGeneratedReportAs(report, format);
+      await downloadGeneratedReportAs(report, format);   // PDF / Excel load on demand: a failure must reach the toast
       onDownloaded?.(report);
     } catch (err) {
       addToast?.(err?.message || "Failed to download report.", "error");

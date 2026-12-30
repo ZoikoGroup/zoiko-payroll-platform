@@ -42,7 +42,11 @@ export default function ProtectedRoute() {
     return allowed(pathname, PLATFORM_LIMITED_PREFIXES) ? <Outlet /> : <Navigate to="/super-admin/support-access" replace />;
   }
   if (role === "support_temp") {
-    return pathname === "/support-session" ? <Outlet /> : <Navigate to="/support-session" replace />;
+    // The session overview and the Org Admin module pages (2026-12-30); the shell shows only the granted
+    // modules and the server refuses every other module, every write and every other organization.
+    const supportPage = pathname === "/support-session" || pathname === "/payroll" || pathname.startsWith("/payroll/")
+      || pathname === "/organization-admin/organization";
+    return supportPage ? <Outlet /> : <Navigate to="/support-session" replace />;
   }
   if (role && !allowed(pathname, [...TENANT_PREFIXES, "/account/security"])) {
     return <Navigate to="/payroll" replace />;

@@ -4364,3 +4364,49 @@ export const getShortDays = async (startDate, endDate) => {
 export const decideShortDays = async (decisions, reason) => {
   return await api.post("/api/payroll/attendance/short-days/decisions", { decisions, ...(reason ? { reason } : {}) });
 };
+
+// South Africa statutory reports (2026/27 specimen pack, Categories A and B). Monthly forms take the calendar
+// year and month; the panel maps the SARS tax-year month (March - February) to it.
+export const generateZaEmp201 = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/emp201", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+// EMP501 interim or annual (from the template) for a SARS tax year (2027 = March 2026 - February 2027).
+export const generateZaEmp501 = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/emp501", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+// IRP5 / IT3(a) for one employee and SARS tax year; the EMP601 / EMP701 register for a tax year.
+export const generateZaIrp5 = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/south-africa/reports/irp5", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
+export const generateZaEmp601701 = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/emp601-701", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+// UIF monthly declaration and UI-19 starters / leavers for a calendar month.
+export const generateZaUifDeclaration = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/uif-declaration", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+export const generateZaUi19 = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/ui19", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};

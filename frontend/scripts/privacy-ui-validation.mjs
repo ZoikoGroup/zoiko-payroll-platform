@@ -114,7 +114,10 @@ check("one approval only: no Zoiko approval queue or call", () =>
   !op.includes("zoikoApprove") && !op.includes('"approvals"') && !svc.includes("zoiko-approve"));
 check("approved grants need Start session before the temporary login exists", () =>
   op.includes("svc.start(active.id)") && op.includes('active.status === "approved"') && svc.includes("/start`"));
-check("employee codes are never kept after submit", () => op.includes('setCodes(""); // codes are never kept'));
+// 2026-12-30: the scope is the organization's Org Admin modules (read-only), not record filters.
+check("request scope = Org Admin modules (checkboxes), no record filters", () =>
+  op.includes('scopeType: "modules"') && op.includes("support-module-scope") && op.includes("toggleModule") &&
+  !op.includes('"diagnostics", "entity", "pay_group", "employees"') && !op.includes("employeeCodes"));
 check("write actions blocked on small screens", () => op.includes("innerWidth < 640") && op.includes("NarrowNotice"));
 check("break-glass needs incident, reason and acknowledgement (two-step verification is off)", () =>
   op.includes("incidentReference") && op.includes("acknowledged: ack") && !op.includes("mfaCode"));
@@ -132,6 +135,9 @@ check("My Access leaves the loading screen after the first refresh", () =>
 const org = read("modules/organization-admin/SupportAccessPage.jsx");
 check("approve sends field classes and (narrowed) employees", () =>
   org.includes("fieldClasses: [...fields]") && org.includes("employeeIds:") && org.includes("but not add others"));
+check("approve dialog lists the requested modules; they can be removed, never added", () =>
+  org.includes("approve-modules") && org.includes("requestedModules.map((m) => m.key).filter((k) => modules.has(k))") &&
+  org.includes("You can remove modules but not add others"));
 check("approve dialog explains exactly what happens", () =>
   org.includes("temporary, read-only login for") && org.includes("you can revoke it at any time"));
 check("decline and revoke require a reason", () =>
@@ -198,8 +204,16 @@ check("routes exist for every new page", () =>
   ["/super-admin/support-access", "/organization-admin/support-access", "/organization-admin/scope",
     "/payroll/employer-statutory", "/account/security", "/support-session"].every((p) => app.includes(`"${p}"`)));
 const guard = read("components/ProtectedRoute.jsx");
-check("temporary support logins are confined to the support session", () =>
-  guard.includes('role === "support_temp"') && guard.includes('"/support-session"'));
+check("temporary support logins are confined to the support session and the Org Admin module pages", () =>
+  guard.includes('role === "support_temp"') && guard.includes('"/support-session"') &&
+  guard.includes('pathname.startsWith("/payroll/")') && guard.includes('"/organization-admin/organization"'));
+check("support logins see Org Admin pages inside the view-only SupportShell, granted modules only", () => {
+  const shell = read("components/PayrollShell.jsx");
+  const support = read("components/SupportShell.jsx");
+  return shell.includes("ROLES.SUPPORT_TEMP) return <SupportShell>") &&
+    support.includes("support-module-not-granted") && support.includes("<ReadOnlyBoundary>") &&
+    support.includes('el.getAttribute("role") === "tab"') && support.includes('addEventListener("submit", stop, true)');
+});
 
 // ── SOURCE: security & privacy plane (ZP-PRIV D/E/F) ───────────────────────
 const SEC_SA_ROUTES = ["/super-admin/audit-explorer", "/super-admin/privileged-inventory",

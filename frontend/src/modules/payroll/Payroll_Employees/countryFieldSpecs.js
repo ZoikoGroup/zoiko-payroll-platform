@@ -643,6 +643,8 @@ export const COUNTRY_FIELD_SPECS = {
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.ZA).
     { key: "branch_code", label: "Branch code", type: "text", placeholder: "6 digits", strip: " -", pattern: /^\d{6}$/, error: "Branch code must be 6 digits." },
     { key: "account_number", label: "Account number", type: "text", placeholder: "7–11 digits", strip: " -", pattern: /^\d{7,11}$/, error: "Account number must be 7-11 digits." },
+    // Why the employee left, for the UI-19 (report only; payroll never reads it).
+    { key: "za_ui19_reason", label: "UI-19 leaving reason (leavers only)", type: "select", choices: ["Resigned", "Dismissed", "Contract expired", "Retrenched", "Retired", "Deceased", "Constructive dismissal", "Insolvency / liquidation", "Maternity / adoption", "Illness / medically boarded", "Transfer to another branch", "Absconded", "Business closed", "Voluntary severance package", "Reduced working time", "Parental leave", "Commissioning parental"] },
     ...REGISTRY_FIELD_SPECS.ZA,
   ],
   // Poland — mirrors backend PLEmployeeValidation. PESEL and NIP are held ONLY

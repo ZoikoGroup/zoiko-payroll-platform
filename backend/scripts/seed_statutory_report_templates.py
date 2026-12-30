@@ -242,6 +242,25 @@ def jm_filing_calendar_2026():
     return rows
 
 
+def za_filing_calendar_2026_27():
+    """(report_type, period_key, period_label, due_date) for South Africa's 2026/27 tax year (1 March 2026 - 28
+    February 2027; South Africa reports P1, 2026-12-30), per the specimen pack: EMP201, the UIF declaration and UI-19
+    by the 7th of the next month, moved back to the preceding business day (no 7th in this year is a public holiday,
+    so only weekends move it); the interim EMP501 by 31 October 2026; the annual EMP501 and the IRP5 / IT3(a)
+    certificates by 31 May 2027. The reports work out the same dates (south_africa_reports)."""
+    from app.modules.payroll import south_africa_reports as zr
+
+    rows = []
+    for year, month in zr.tax_year_months(2027):
+        for report_type in ("ZA_EMP201", "ZA_UIF_DECLARATION", "ZA_UI19"):
+            rows.append((report_type, f"{year}-{month:02d}", zr.month_label(year, month),
+                         zr.monthly_due_date(year, month)))
+    rows.append(("ZA_EMP501_INTERIM", "INTERIM", "March - August 2026", zr.emp501_interim_due(2027)))
+    for report_type in ("ZA_EMP501_ANNUAL", "ZA_IRP5"):
+        rows.append((report_type, "ANNUAL", "Tax year 2027 (March 2026 - February 2027)", zr.emp501_annual_due(2027)))
+    return rows
+
+
 def bs_filing_calendar_2026():
     """(report_type, period_key, period_label, due_date) for The Bahamas's
     2026 C10 returns: the C10 for month M (and its NIB payment) is due on
@@ -3849,6 +3868,99 @@ def _za_templates():
     }
 
 
+# South Africa statutory forms, Categories A and B of the 2026/27 specimen pack (South Africa reports P2-P6,
+# 2026-12-30). The real per-employee rows, declarations and checks are built by service.generate_za_*; the totals
+# fields' source_column is a placeholder (the schema needs one), the same convention as the Caribbean forms.
+_ZA_FORM_EMPLOYER = ("employer_info", "Employer Information", [
+    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+])
+
+
+def _za_total(field_key, label, column="gross_pay", field_type="currency"):
+    return (field_key, label, field_type, "PAYSLIP_ITEM", column, None)
+
+
+def _za_form_templates():
+    return {
+        "ZA-EMP201": dict(
+            name="EMP201 - Monthly Employer Declaration", report_type="ZA_EMP201", scope="AGGREGATE",
+            description="PAYE, UIF and SDL for the month per employee, less the Employment Tax Incentive, the total "
+                        "payable to SARS by the 7th of the next month, and the payment recorded against it.",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", "EMP201 Totals for the Month", [
+                            _za_total("total_employee_count", "Employee Count", field_type="number"),
+                            _za_total("total_paye", "PAYE (before ETI)", "tds"),
+                            _za_total("total_eti_utilised", "ETI Utilised"),
+                            _za_total("total_uif", "UIF (Employee + Employer)", "esi"),
+                            _za_total("total_sdl", "SDL", "employer_payroll_tax"),
+                            _za_total("total_amount_due", "Total Payable to SARS")])]),
+        **{key: dict(
+            name=name, report_type=report_type, scope="AGGREGATE", description=description,
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", label, [
+                            _za_total("total_employee_count", "Certificates", field_type="number"),
+                            _za_total("total_paye", "PAYE Declared (before ETI)", "tds"),
+                            _za_total("total_eti_utilised", "ETI Utilised"),
+                            _za_total("total_uif", "UIF (Employee + Employer)", "esi"),
+                            _za_total("total_sdl", "SDL", "employer_payroll_tax"),
+                            _za_total("total_liability", "EMP201 Liability"),
+                            _za_total("total_paid", "Paid to SARS"),
+                            _za_total("total_certificate_paye", "PAYE on Certificates", "tds")])])
+           for key, name, report_type, label, description in (
+               ("ZA-EMP501-INTERIM", "EMP501 - Interim Reconciliation (March - August)", "ZA_EMP501_INTERIM",
+                "EMP501 Totals (March - August)",
+                "The six EMP201s from March to August against the payments to SARS and the interim IRP5 / IT3(a) "
+                "certificates; due by 31 October."),
+               ("ZA-EMP501-ANNUAL", "EMP501 - Annual Reconciliation", "ZA_EMP501_ANNUAL",
+                "EMP501 Totals for the Tax Year",
+                "The twelve EMP201s of the tax year against the payments to SARS and the IRP5 / IT3(a) certificates; "
+                "filing season 1 April - 31 May."))},
+        "ZA-IRP5": dict(
+            name="IRP5 / IT3(a) - Employee Tax Certificate", report_type="ZA_IRP5", scope="PER_EMPLOYEE",
+            description="One employee's income by SARS source code, retirement contributions, medical credit, PAYE, "
+                        "UIF and SDL for the tax year (IT3(a) when no PAYE was deducted); source codes shown to "
+                        "confirm against the SARS list.",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("employee_info", "Employee Information", [
+                            ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None)]),
+                        ("earnings", "Remuneration (Tax Year)", [
+                            ("gross_pay_ytd", "Total Remuneration", "currency", "PAYSLIP_ITEM", "gross_pay", None)]),
+                        ("tax", "PAYE (Tax Year)", [
+                            ("tds_ytd", "PAYE Deducted", "currency", "PAYSLIP_ITEM", "tds", None)])]),
+        "ZA-EMP601-701": dict(
+            name="EMP601 / EMP701 - Cancellations and Declaration Changes", report_type="ZA_EMP601_701",
+            scope="AGGREGATE",
+            description="Register of the tax year's IRP5 / IT3(a) certificates cancelled or replaced (EMP601) and "
+                        "EMP201 / EMP501 declarations replaced by a newer version (EMP701).",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", "Cancellations and Changes", [
+                            _za_total("total_emp601", "Certificate Cancellations (EMP601)", field_type="number"),
+                            _za_total("total_emp701", "Declaration Changes (EMP701)", field_type="number")])]),
+        "ZA-UIF-DECLARATION": dict(
+            name="UIF - Monthly Declaration", report_type="ZA_UIF_DECLARATION", scope="AGGREGATE",
+            authority="Department of Employment and Labour (UIF)",
+            description="Each employee's UIF remuneration (capped at the monthly ceiling) and the 1% employee and 1% "
+                        "employer contributions, with the employees excluded from UIF and why; declared on uFiling "
+                        "by the 7th of the next month.",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", "UIF Totals for the Month", [
+                            _za_total("total_employee_count", "Employee Count", field_type="number"),
+                            _za_total("total_uif_remuneration", "UIF Remuneration"),
+                            _za_total("total_uif_employee", "UIF Employee (1%)", "esi"),
+                            _za_total("total_uif_employer", "UIF Employer (1%)", "employer_esi"),
+                            _za_total("total_uif", "Total UIF")])]),
+        "ZA-UI19": dict(
+            name="UI-19 - Employees Who Started or Left", report_type="ZA_UI19", scope="AGGREGATE",
+            authority="Department of Employment and Labour (UIF)",
+            description="South African employees who started or left in the month, with the date, the month's pay "
+                        "and the reason for leaving.",
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", "Starters and Leavers", [
+                            _za_total("total_starters", "Employees Who Started", field_type="number"),
+                            _za_total("total_leavers", "Employees Who Left", field_type="number")])]),
+    }
+
+
 def seed_south_africa(db):
     print("Seeding South Africa report templates (ZP-ZA-ENG-001, Draft)...")
     seeded = []
@@ -3858,6 +3970,23 @@ def seed_south_africa(db):
             reporting_year=ZA_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"],
             description=t["description"], regulatory_authority="SARS",
             source_references="ZP-ZA-ENG-001 v1.0 §9 / §12"))
+    print("Seeding South Africa statutory forms (2026/27 specimen pack, Categories A and B; Draft)...")
+    for key, t in _za_form_templates().items():
+        seeded.append(_seed_template(
+            db, template_key=key, name=t["name"], report_type=t["report_type"], country="ZA",
+            reporting_year=ZA_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"],
+            description=t["description"], regulatory_authority=t.get("authority", "SARS"),
+            source_references="South Africa specimen pack 2026/27, Categories A and B"))
+    print("Seeding South Africa 2026/27 filing calendar (EMP201, UIF, UI-19, EMP501, IRP5)...")
+    za_rows = za_filing_calendar_2026_27()
+    for report_type, period_key, period_label, due in za_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="ZA", reportType=report_type, reportingYear=ZA_TEMPLATE_YEAR,
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  seeded {len(za_rows)} South Africa due dates (Draft).")
     return seeded
 
 

@@ -476,6 +476,31 @@ check("Belgium maps release-readiness to its Release Readiness tab",
     && cal.includes("go live automatically when this report template is made Active"));
 }
 
+{
+  // Bug 27 (2026-12-30): the report PDF button did nothing. pdfmake 0.3's fonts module registers its files only when
+  // pdfmake is already loaded; loaded in parallel (on demand) the fonts came first and every PDF failed, silently.
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const fontsModule = require("pdfmake/build/vfs_fonts.js");          // the fonts module first, as the race can order it
+  const pdfMake = require("pdfmake/build/pdfmake.js");
+  const { registerPdfFonts } = await load("utils/exportTable.js");
+  registerPdfFonts(pdfMake, fontsModule);
+  let built = 0;
+  try {
+    built = (await pdfMake.createPdf({ content: ["Employer Payment Summary (EPS/FPS) £62,142"] }).getBuffer()).length;
+  } catch (err) {
+    built = 0;
+  }
+  check("table PDF builds when the fonts module loads before pdfmake", built > 0);
+  const preview = read("modules/payroll/Reports/GeneratedReportPreview.jsx");
+  const history = read("modules/payroll/Reports/GeneratedReportsHistoryTable.jsx");
+  check("report preview waits for the download, so a failure shows a message",
+    preview.includes("await downloadGeneratedReportAs(report, format)"));
+  check("generated reports table waits for the download, so a failure shows a message",
+    history.includes("await downloadGeneratedReportAs(report, format)"));
+  check("exportToPdf waits for pdfmake's download", read("utils/exportTable.js").includes("await pdfMake.createPdf(docDefinition).download("));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

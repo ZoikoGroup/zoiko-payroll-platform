@@ -56,6 +56,8 @@ class SupportAccessRequest(_Camel):
     scope_entity_id: Optional[int] = Field(None, alias="scopeEntityId")
     scope_pay_group_id: Optional[int] = Field(None, alias="scopePayGroupId")
     employee_codes: Optional[List[str]] = Field(None, alias="employeeCodes")
+    # Scope "modules": the Org Admin modules the read-only login may view (support_access/modules.py).
+    modules: Optional[List[str]] = None
 
 
 class ReasonBody(_Camel):
@@ -66,6 +68,8 @@ class ApproveBody(_Camel):
     note: Optional[str] = None
     field_classes: Optional[List[str]] = Field(None, alias="fieldClasses")
     employee_ids: Optional[List[int]] = Field(None, alias="employeeIds")
+    # Scope "modules": the modules kept (a subset of the request; omitted = all requested).
+    modules: Optional[List[str]] = None
 
 
 class BreakGlassBody(_Camel):
@@ -146,6 +150,7 @@ def grant_view(db: Session, grant: M.SupportAccessGrant, audience: str) -> Dict[
         "requestedMinutes": grant.requested_minutes,
         "scopeType": grant.scope_type,
         "scopeLabel": service.scope_label(grant),
+        "modules": service.module_views(grant),
         "employeeCount": (len(grant.requested_employee_codes or [])
                           if grant.scope_type == M.SCOPE_EMPLOYEES else None),
         "allowedFieldClasses": grant.allowed_field_classes or list(service.DEFAULT_FIELD_CLASSES),
@@ -232,6 +237,7 @@ def _organization_id(db: Session, organization_id: Optional[int], organization_c
 @operator_router.get("/config", summary="Allowed durations, scopes and field classes")
 def support_access_config(current_user=Depends(get_current_support_requester)):
     from app.config import settings
+    from app.modules.support_access import modules as support_modules
 
     return {
         "allowedMinutes": service.allowed_minutes(),
@@ -240,6 +246,9 @@ def support_access_config(current_user=Depends(get_current_support_requester)):
         "breakGlassMinutes": settings.SUPPORT_ACCESS_BREAK_GLASS_MINUTES,
         "maxEmployees": settings.SUPPORT_ACCESS_MAX_EMPLOYEES,
         "scopeTypes": list(M.SCOPE_TYPES),
+        # The request form's scope: Org Admin modules, read-only.
+        "modules": [{"key": k, "label": label, "description": text}
+                    for k, label, text in support_modules.SUPPORT_MODULES],
         "reasons": list(service.REQUEST_REASONS),
         "role": service._role(current_user),
     }
@@ -331,7 +340,8 @@ def request_access(body: SupportAccessRequest, request: Request,
     grant = service.request_grant(
         db, current_user, organization_id=org_id, reason=body.reason, ticket_reference=body.ticket_reference,
         minutes=body.minutes, scope_type=body.scope_type, scope_entity_id=body.scope_entity_id,
-        scope_pay_group_id=body.scope_pay_group_id, employee_codes=body.employee_codes, request=request)
+        scope_pay_group_id=body.scope_pay_group_id, employee_codes=body.employee_codes, modules=body.modules,
+        request=request)
     return grant_view(db, grant, "operator")
 
 
@@ -424,6 +434,8 @@ def _tenant_admin(current_user=Depends(get_current_org_admin)):
 
 @tenant_router.get("/", summary="Support access requests and sessions for your organization")
 def tenant_list(current_user=Depends(_tenant_admin), db: Session = Depends(get_db)):
+    from app.modules.support_access import modules as support_modules
+
     grants = service.tenant_grants(db, current_user)
     return {
         "pending": [tenant_grant_view(db, g) for g in grants if g.status == M.PENDING],
@@ -433,6 +445,8 @@ def tenant_list(current_user=Depends(_tenant_admin), db: Session = Depends(get_d
         "history": [tenant_grant_view(db, g) for g in grants if g.status in M.ENDED_STATUSES],
         "fieldClassChoices": list(service.FIELD_CLASS_CHOICES),
         "defaultFieldClasses": list(service.DEFAULT_FIELD_CLASSES),
+        "moduleChoices": [{"key": k, "label": label, "description": text}
+                          for k, label, text in support_modules.SUPPORT_MODULES],
     }
 
 
@@ -440,7 +454,7 @@ def tenant_list(current_user=Depends(_tenant_admin), db: Session = Depends(get_d
 def tenant_approve(grant_id: int, body: ApproveBody, request: Request, current_user=Depends(_tenant_admin),
                    _mfa=Depends(require_recent_mfa), db: Session = Depends(get_db)):
     grant = service.approve(db, current_user, grant_id, note=body.note, field_classes=body.field_classes,
-                            employee_ids=body.employee_ids, request=request)
+                            employee_ids=body.employee_ids, modules=body.modules, request=request)
     return tenant_grant_view(db, grant)
 
 
