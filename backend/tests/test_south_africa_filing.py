@@ -631,3 +631,36 @@ def test_ui19_lists_starters_and_leavers_with_the_reason(db, organization, septe
     assert "UI19_REASON_MISSING" in _codes(report)
     quiet = service.generate_za_ui19(db, organization.id, template.id, 2026, 11)
     assert _section(quiet, "events")["rows"] == [] and "NO_EVENTS" in _codes(quiet)
+
+
+def test_every_za_form_generates_and_prints_its_pdf(db, organization, september):
+    """P6: each form generates for the September fixture and its form-style PDF renders with the full numbers."""
+    from app.modules.payroll import service, uk_ca_form_pdf
+
+    _run_, e1, _e2 = september
+    calls = {
+        "ZA_EMP201": lambda t: service.generate_za_emp201(db, organization.id, t, 2026, 9),
+        "ZA_EMP501_INTERIM": lambda t: service.generate_za_emp501(db, organization.id, t, 2027),
+        "ZA_EMP501_ANNUAL": lambda t: service.generate_za_emp501(db, organization.id, t, 2027),
+        "ZA_IRP5": lambda t: service.generate_za_irp5(db, organization.id, t, e1.id, "2027"),
+        "ZA_EMP601_701": lambda t: service.generate_za_emp601_701(db, organization.id, t, 2027),
+        "ZA_UIF_DECLARATION": lambda t: service.generate_za_uif_declaration(db, organization.id, t, 2026, 9),
+        "ZA_UI19": lambda t: service.generate_za_ui19(db, organization.id, t, 2026, 9),
+    }
+    assert set(calls) == set(ZA_FORM_TYPES)
+    for report_type, call in calls.items():
+        report = call(_active_za_form(db, report_type).id)
+        assert report.report_type == report_type and report.rendered_data["formSections"], report_type
+        assert all(w["level"] in ("WARNING", "INFO") for w in report.rendered_data["validation"]), report_type
+        pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
+        assert pdf[:4] == b"%PDF", report_type
+    full = uk_ca_form_pdf._full_ids(db, organization.id, [e1.id], uk_ca_form_pdf._ID_KEYS["ZA"]["taxNumber"])
+    assert full[e1.id] == "0123456789"
+
+
+def test_za_forms_are_registered_routes():
+    from app.modules.payroll.router import payroll_router
+
+    paths = {route.path for route in payroll_router.routes}
+    for p in ("emp201", "emp501", "irp5", "emp601-701", "uif-declaration", "ui19"):
+        assert f"/payroll/south-africa/reports/{p}" in paths, p

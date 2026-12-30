@@ -55727,8 +55727,10 @@ def _za_employee_rows(db: Session, organization_id: int, items) -> list:
         r["uifEmployer"] += float(zf._dec(item.employer_esi))
         r["sdl"] += float(zf._dec(item.employer_payroll_tax))
         r["eti"] += float(zf._dec(snap.get("za_eti_amount")))
-    employees = {e.id: e for e in db.query(PayrollEmployee).filter(
-        PayrollEmployee.organization_id == organization_id, PayrollEmployee.id.in_(list(rows) or [0]))}
+    from app.core.authz.scopes import organization_scoped
+
+    employees = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id.in_(list(rows) or [0]))}
     out = []
     for employee_id, r in sorted(rows.items(), key=lambda kv: (kv[1]["employeeName"] or "", kv[0])):
         e = employees.get(employee_id)
@@ -55959,10 +55961,11 @@ def generate_za_uif_declaration(db: Session, organization_id: int, report_templa
     period_start, period_end = _gy_month_date_range(year, month)
     label = zr.month_label(year, month)
     rows = _za_employee_rows(db, organization_id, zf._committed_items(db, organization_id, period_start, period_end))
+    from app.core.authz.scopes import organization_scoped
+
     excluded = []
-    for employee in (db.query(PayrollEmployee)
-                     .filter(PayrollEmployee.organization_id == organization_id, PayrollEmployee.country_code == "ZA")
-                     .order_by(PayrollEmployee.name).all()):
+    for employee in (organization_scoped(db, PayrollEmployee, organization_id)
+                     .filter(PayrollEmployee.country_code == "ZA").order_by(PayrollEmployee.name).all()):
         profile = (db.query(EmployeeStatutoryProfile)
                    .filter(EmployeeStatutoryProfile.employee_id == employee.id,
                            EmployeeStatutoryProfile.country_code == "ZA",
@@ -56001,8 +56004,10 @@ def generate_za_ui19(db: Session, organization_id: int, report_template_id: int,
     label = zr.month_label(year, month)
     gross = {r["employeeId"]: r["gross"] for r in _za_employee_rows(
         db, organization_id, zf._committed_items(db, organization_id, period_start, period_end))}
-    employees = (db.query(PayrollEmployee)
-                 .filter(PayrollEmployee.organization_id == organization_id, PayrollEmployee.country_code == "ZA",
+    from app.core.authz.scopes import organization_scoped
+
+    employees = (organization_scoped(db, PayrollEmployee, organization_id)
+                 .filter(PayrollEmployee.country_code == "ZA",
                          or_(and_(PayrollEmployee.date_of_joining >= period_start,
                                   PayrollEmployee.date_of_joining <= period_end),
                              and_(PayrollEmployee.date_of_leaving >= period_start,
