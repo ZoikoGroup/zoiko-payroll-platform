@@ -341,7 +341,9 @@ def get_current_org_admin(current_user=Depends(get_current_org_scoped_principal)
     return current_user
 
 
-def get_current_payroll_operator(request: Request, current_user=Depends(get_current_org_scoped_principal)):
+def get_current_payroll_operator(
+    current_user=Depends(get_current_org_scoped_principal), request: Request = None
+):
     """Org-scoped payroll operator: org_admin or payroll_admin. Platform roles
     (super_admin) are deliberately excluded (ZP-PRIV A05) - this gate replaces
     the old platform's get_current_org_admin for payroll ops.
@@ -351,7 +353,7 @@ def get_current_payroll_operator(request: Request, current_user=Depends(get_curr
     read for the grant's organization and granted modules, and refused every
     write, export and other module. It never passes for any other method."""
     role = _role_value(current_user)
-    if role == ROLE_SUPPORT_TEMP and request.method in ("GET", "HEAD"):
+    if role == ROLE_SUPPORT_TEMP and request is not None and request.method in ("GET", "HEAD"):
         return current_user
     if role not in (ROLE_ORG_ADMIN, ROLE_PAYROLL_ADMIN):
         raise ForbiddenException(
