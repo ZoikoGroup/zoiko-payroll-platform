@@ -83,7 +83,7 @@ def test_upsert_updates_existing_row_not_duplicate(db, organization):
     db.commit()
 
     rows = db.query(PayrollYtdAccumulator).filter(
-        PayrollYtdAccumulator.employee_id == emp.id, PayrollYtdAccumulator.tax_component == "ky_mandatory_pensionable_earnings",
+        PayrollYtdAccumulator.employee_id == emp.id, PayrollYtdAccumulator.tax_component == service._KY_PENSION_YTD_COMPONENT,
     ).all()
     assert len(rows) == 1  # updated in place, not a second row
     assert rows[0].ytd_taxable_wages == Decimal("12000.00")
@@ -200,3 +200,19 @@ def test_generate_payslips_for_run_works_for_a_real_ky_employee(db, organization
     ).first()
     assert accumulator is not None
     assert accumulator.ytd_taxable_wages == Decimal("6000.00")
+
+
+def test_every_ytd_component_key_fits_the_column():
+    """2026-12-30: the Cayman key was 33 characters for a String(30) column. SQLite (tests, CI) stores it anyway; PostgreSQL
+    refused the insert, so every Cayman run on production answered 500. Pin every YTD key (any country) to the column size."""
+    limit = PayrollYtdAccumulator.__table__.c.tax_component.type.length
+    keys = []
+    for name in dir(service):
+        if "YTD" in name and "COMPONENT" in name:
+            value = getattr(service, name)
+            values = value.values() if isinstance(value, dict) else [value] if isinstance(value, str) else value
+            keys += [(name, k) for k in values if isinstance(k, str)]
+    assert ("_KY_PENSION_YTD_COMPONENT", "ky_pensionable_earnings") in keys
+    too_long = [(n, k, len(k)) for n, k in keys if len(k) > limit]
+    assert not too_long, f"YTD keys longer than tax_component ({limit}): {too_long}"
+

@@ -31593,7 +31593,10 @@ def _resolve_se_calc_inputs(db: Session, organization_id: int, employee, payroll
 # Cayman's cap is a CALENDAR year (KY-008: "annual pensionable-earnings
 # cap... per calendar year"), so this uses its own tax-year key function
 # rather than _au_ytd_tax_year.
-_KY_PENSION_YTD_COMPONENT = "ky_mandatory_pensionable_earnings"
+# The key must fit PayrollYtdAccumulator.tax_component (String(30)). It was "ky_mandatory_pensionable_earnings" (33): SQLite
+# (local tests, CI) ignores the length, PostgreSQL refused the insert, so every Cayman run on production answered 500 and
+# saved nothing (2026-12-30). No row ever stored the old key, so nothing needs moving.
+_KY_PENSION_YTD_COMPONENT = "ky_pensionable_earnings"
 
 
 def _ky_ytd_tax_year(pay_date) -> str:
