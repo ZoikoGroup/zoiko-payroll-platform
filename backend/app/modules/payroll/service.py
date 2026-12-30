@@ -12397,6 +12397,8 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # South Africa statutory reports (2026/27 specimen pack, P2-P6): employer-level components only; the per-employee
     # rows, declaration and checks are built by the generate_za_* generators.
     "ZA_EMP201": [("employer_info", "Employer Information"), ("totals", "EMP201 Totals for the Month")],
+    "ZA_EMP501_INTERIM": [("employer_info", "Employer Information"), ("totals", "EMP501 Totals (March - August)")],
+    "ZA_EMP501_ANNUAL": [("employer_info", "Employer Information"), ("totals", "EMP501 Totals for the Tax Year")],
     "BB_TAMIS_MONTHLY_PAYE": [
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (PAYE / NIS / R&R Levy)"),
@@ -14091,6 +14093,7 @@ _CATALOG_GENERATORS = {
     ("US", "W2"): "us_w2", ("US", "W2C"): "us_w2c", ("US", "W4"): "us_w4",
     # South Africa reports: months of the SARS tax year (March - February).
     ("ZA", "ZA_EMP201"): "za_month",
+    **{("ZA", t): "za_year" for t in ("ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL")},
 }
 
 
@@ -55790,3 +55793,56 @@ def generate_za_emp201(db: Session, organization_id: int, report_template_id: in
                       + zr.due_note(blocked) + built["warnings"],
     })
     return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_za_emp501(db: Session, organization_id: int, report_template_id: int, year: int,
+                       actor_id: Optional[int] = None) -> GeneratedReport:
+    """EMP501 reconciliation (South Africa reports P3): interim (March - August) or annual (March - February) for
+    SARS tax year `year` (2027 = March 2026 - February 2027), from the template's type. Each month's EMP201 liability
+    against the SARS payments recorded, and the IRP5 / IT3(a) certificates against the PAYE declared."""
+    from app.modules.payroll import south_africa_filing as zf
+    from app.modules.payroll import south_africa_reports as zr
+
+    template = get_report_template(db, report_template_id)
+    kinds = {"ZA_EMP501_INTERIM": "INTERIM", "ZA_EMP501_ANNUAL": "ANNUAL"}
+    if template.report_type not in kinds:
+        raise BadRequestException(f"generate_za_emp501 is only for ZA_EMP501_INTERIM / ZA_EMP501_ANNUAL templates, "
+                                  f"not {template.report_type!r}.")
+    if template.status != "Active":
+        raise BadRequestException(template_not_active_message(template))
+    kind = kinds[template.report_type]
+    period = f"{year}-{kind}"
+    month_keys = zf._tax_year_months(period)
+    months = []
+    for key in month_keys:
+        y, m = (int(p) for p in key.split("-"))
+        emp201 = zf.build_za_emp201(db, organization_id, key)
+        payments = _za_month_payments(db, organization_id, key)
+        months.append({"month": key, "label": zr.month_label(y, m), "paye": float(emp201["paye"]),
+                       "eti": float(emp201["etiUtilised"]), "uif": float(emp201["uif"]), "sdl": float(emp201["sdl"]),
+                       "liability": float(emp201["amountDue"]),
+                       "paid": round(sum(p["amount"] for p in payments), 2) if payments else None})
+    period_start = zf._month_bounds(month_keys[0])[0]
+    period_end = zf._month_bounds(month_keys[-1])[1]
+    certificates = zf.build_za_certificates(db, organization_id, period)
+    missing_tax = [{"employeeName": c["employeeName"]} for c in certificates if not c["taxNumberMasked"]]
+    label = (f"Interim {zr.month_label(year - 1, 3)} - {zr.month_label(year - 1, 8)}" if kind == "INTERIM"
+             else f"Tax year {year} ({zr.month_label(year - 1, 3)} - {zr.month_label(year, 2)})")
+    built = zr.emp501_sections(months, certificates, label, date.today() > period_end, missing_tax)
+    due = zr.emp501_interim_due(year) if kind == "INTERIM" else zr.emp501_annual_due(year)
+    name, ids = _za_employer(db, organization_id, period_end)
+    t = built["totals"]
+    box_values = {
+        "employer_name": name, "total_employee_count": t["certificates"], "total_paye": t["paye"],
+        "total_eti_utilised": t["eti"], "total_uif": t["uif"], "total_sdl": t["sdl"],
+        "total_liability": t["liability"], "total_paid": t["paid"], "total_certificate_paye": t["certificatePaye"],
+    }
+    rendered = _za_report(db, template, box_values, {
+        "year": year, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()}, {
+        "dueDate": due.isoformat(), "reconciliationStatus": "MATCHED" if t["matched"] else "MISMATCH",
+        "formDetails": zr.employer_details(name, ids, label, due),
+        "formSections": built["formSections"],
+        "validation": zr.missing_employer_ids(ids, ("paye",)) + built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), period, rendered,
+                               actor_id)

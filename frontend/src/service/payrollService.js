@@ -4374,3 +4374,11 @@ export const generateZaEmp201 = async (payload) => {
     month: payload.month,
   });
 };
+
+// EMP501 interim or annual (from the template) for a SARS tax year (2027 = March 2026 - February 2027).
+export const generateZaEmp501 = async (payload) => {
+  return await api.post("/api/payroll/south-africa/reports/emp501", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};

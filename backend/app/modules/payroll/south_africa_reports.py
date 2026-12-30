@@ -211,3 +211,85 @@ def emp201_sections(rows: list, emp201: dict, payments: list, period_label: str)
         sections.append({"key": "payments", "title": "Payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
                          "rows": payments})
     return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+# ── EMP501 interim / annual (P3) ─────────────────────────────────────────────────────────────────────────────────
+def emp501_sections(months: list, certificates: list, period_label: str, closed: bool, missing_tax: list) -> dict:
+    """EMP501 reconciliation (specimen): month by month the EMP201 liability (PAYE less ETI, UIF, SDL) against the
+    payments to SARS, then the IRP5 / IT3(a) certificates against the PAYE declared. months: [{month, label, paye,
+    eti, uif, sdl, liability, paid (None = not recorded)}]; certificates: south_africa_filing.build_za_certificates."""
+    out, unpaid, short = [], [], []
+    for m in months:
+        paid = m["paid"]
+        diff = money(m["liability"] - (paid or 0))
+        out.append({"month": m["label"], "paye": money(m["paye"]), "eti": money(m["eti"]), "uif": money(m["uif"]),
+                    "sdl": money(m["sdl"]), "liability": money(m["liability"]),
+                    "paid": money(paid) if paid is not None else NOT_RECORDED, "difference": diff,
+                    "result": ("Nothing due" if not m["liability"] and not paid else
+                               "Matched" if abs(diff) < 0.01 else "No payment recorded" if paid is None else
+                               "Underpaid" if diff > 0 else "Overpaid")})
+        if m["liability"] and paid is None:
+            unpaid.append(m["label"])
+        elif abs(diff) >= 0.01:
+            short.append(f"{m['label']} ({diff:,.2f})")
+    keys = ("paye", "eti", "uif", "sdl", "liability")
+    totals = {k: money(sum(r[k] for r in out)) for k in keys}
+    totals["paid"] = money(sum(r["paid"] for r in out if isinstance(r["paid"], float)))
+    totals["difference"] = money(totals["liability"] - totals["paid"])
+    if out:
+        out.append({"month": "Total", **totals, "result": "", "total": True})
+    cert_paye = money(sum(float(c["lines"]["PAYE"]) for c in certificates))
+    irp5 = sum(1 for c in certificates if c["certificateType"] == "IRP5")
+    cert_diff = money(cert_paye - totals["paye"])
+    matched = not unpaid and not short and abs(cert_diff) < 0.01 and not missing_tax
+    summary = [
+        {"key": "certificates", "label": "Certificates (IRP5 / IT3(a))", "value": f"{irp5} / {len(certificates) - irp5}"},
+        {"key": "certificatePaye", "label": "PAYE on the certificates", "value": cert_paye, "type": "currency"},
+        {"key": "declaredPaye", "label": "PAYE declared on the EMP201s (before ETI)", "value": totals["paye"],
+         "type": "currency"},
+        {"key": "certificateDifference", "label": "Difference (certificates - EMP201s)", "value": cert_diff,
+         "type": "currency"},
+        {"key": "liability", "label": "EMP201 liability for the period", "value": totals["liability"], "type": "currency"},
+        {"key": "paid", "label": "Paid to SARS (recorded)", "value": totals["paid"], "type": "currency"},
+        {"key": "status", "label": "Reconciliation", "value": "Matched" if matched else "Mismatch"},
+    ]
+    warnings = []
+    if unpaid:
+        warnings.append(warning("WARNING", "PAYMENT_NOT_RECORDED",
+                                f"No payment to SARS is recorded for {', '.join(unpaid)}. Record each one under "
+                                f"{SARS_FILING_FIX}."))
+    if short:
+        warnings.append(warning("WARNING", "PAYMENT_DIFFERS",
+                                "Payments to SARS differ from the EMP201 liability for " + ", ".join(short) + "."))
+    if abs(cert_diff) >= 0.01:
+        warnings.append(warning("WARNING", "CERTIFICATES_DIFFER",
+                                f"PAYE on the certificates is R{cert_paye:,.2f}; the EMP201s declare "
+                                f"R{totals['paye']:,.2f}."))
+    if missing_tax:
+        warnings.append(warning("WARNING", "TAX_NUMBER_MISSING",
+                                f"No SARS income-tax number is recorded for {names(missing_tax)}. Every IRP5 / IT3(a) "
+                                f"needs it; add it under {EMPLOYEE_FIX}."))
+    if not closed:
+        warnings.append(warning("INFO", "YEAR_NOT_CLOSED",
+                                f"{period_label} isn't finished yet: this shows the months so far. Generate it again "
+                                "after the last month's payroll is finalized."))
+    cert_rows = [{"employeeId": c["employeeId"], "employee": c["employeeName"], "taxNumber": c["taxNumberMasked"]
+                  or NOT_RECORDED, "type": c["certificateType"], "paye": money(c["lines"]["PAYE"]),
+                  "uif": money(c["lines"]["UIF_EMPLOYEE"])} for c in certificates]
+    sections = [
+        {"key": "months", "title": f"EMP201s and payments - {period_label}", "kind": "table",
+         "columns": [["month", "Month", "text"], ["paye", "PAYE", "currency"], ["eti", "ETI", "currency"],
+                     ["uif", "UIF", "currency"], ["sdl", "SDL", "currency"], ["liability", "Liability", "currency"],
+                     ["paid", "Paid", "currency"], ["difference", "Difference", "currency"],
+                     ["result", "Result", "text"]],
+         "rows": out, "note": "Each month's EMP201 from finalized South African payslips paid in that month; payments "
+                              "are those recorded under SARS Filing."},
+        {"key": "reconciliation", "title": "Reconciliation", "kind": "rows", "rows": summary},
+        {"key": "certificates", "title": "Certificates in this reconciliation", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["taxNumber", "Income-tax no.", "text"],
+                     ["type", "Certificate", "text"], ["paye", "PAYE", "currency"], ["uif", "UIF (employee)", "currency"]],
+         "rows": cert_rows},
+    ]
+    return {"formSections": sections, "warnings": warnings, "totals": {**totals, "certificatePaye": cert_paye,
+                                                                         "certificates": len(certificates),
+                                                                         "matched": matched}}

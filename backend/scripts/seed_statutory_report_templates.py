@@ -3894,6 +3894,27 @@ def _za_form_templates():
                             _za_total("total_uif", "UIF (Employee + Employer)", "esi"),
                             _za_total("total_sdl", "SDL", "employer_payroll_tax"),
                             _za_total("total_amount_due", "Total Payable to SARS")])]),
+        **{key: dict(
+            name=name, report_type=report_type, scope="AGGREGATE", description=description,
+            components=[_ZA_FORM_EMPLOYER,
+                        ("totals", label, [
+                            _za_total("total_employee_count", "Certificates", field_type="number"),
+                            _za_total("total_paye", "PAYE Declared (before ETI)", "tds"),
+                            _za_total("total_eti_utilised", "ETI Utilised"),
+                            _za_total("total_uif", "UIF (Employee + Employer)", "esi"),
+                            _za_total("total_sdl", "SDL", "employer_payroll_tax"),
+                            _za_total("total_liability", "EMP201 Liability"),
+                            _za_total("total_paid", "Paid to SARS"),
+                            _za_total("total_certificate_paye", "PAYE on Certificates", "tds")])])
+           for key, name, report_type, label, description in (
+               ("ZA-EMP501-INTERIM", "EMP501 - Interim Reconciliation (March - August)", "ZA_EMP501_INTERIM",
+                "EMP501 Totals (March - August)",
+                "The six EMP201s from March to August against the payments to SARS and the interim IRP5 / IT3(a) "
+                "certificates; due by 31 October."),
+               ("ZA-EMP501-ANNUAL", "EMP501 - Annual Reconciliation", "ZA_EMP501_ANNUAL",
+                "EMP501 Totals for the Tax Year",
+                "The twelve EMP201s of the tax year against the payments to SARS and the IRP5 / IT3(a) certificates; "
+                "filing season 1 April - 31 May."))},
     }
 
 

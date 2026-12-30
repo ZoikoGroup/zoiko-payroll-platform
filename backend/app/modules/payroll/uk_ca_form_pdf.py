@@ -113,6 +113,8 @@ FORMS = {
     "GY_NIS_F200F3": ("GY", "F200F3", "NIS contribution summary", False),
     # South Africa specimen pack 2026/27, Categories A and B.
     "ZA_EMP201": ("ZA", "EMP201", "Monthly employer declaration (PAYE, UIF, SDL)", False),
+    "ZA_EMP501_INTERIM": ("ZA", "EMP501 (interim)", "Employer reconciliation declaration, March - August", False),
+    "ZA_EMP501_ANNUAL": ("ZA", "EMP501 (annual)", "Employer reconciliation declaration for the tax year", False),
 }
 UK_CA_FORM_TYPES = tuple(FORMS)
 

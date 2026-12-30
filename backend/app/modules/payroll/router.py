@@ -8539,3 +8539,14 @@ def generate_za_emp201(data: GYMonthlyReportGenerateRequest, db: Session = Depen
                        current_user=Depends(get_current_user)):
     return service.generate_za_emp201(db, current_user.organization_id, data.report_template_id, data.year,
                                       data.month, actor_id=current_user.id)
+
+
+@payroll_router.post(
+    "/south-africa/reports/emp501", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a South Africa EMP501 reconciliation (interim or annual, from the template) for a SARS tax year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_za_emp501(data: GYAnnualReportGenerateRequest, db: Session = Depends(get_db),
+                       current_user=Depends(get_current_user)):
+    return service.generate_za_emp501(db, current_user.organization_id, data.report_template_id, data.year,
+                                      actor_id=current_user.id)

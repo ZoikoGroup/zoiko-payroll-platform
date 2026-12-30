@@ -25,7 +25,7 @@ from app.modules.payroll.models import (
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "za_golden"
 PREPARER, APPROVER = 501, 502
 # South Africa statutory forms (Categories A and B of the 2026/27 specimen pack).
-ZA_FORM_TYPES = ("ZA_EMP201",)
+ZA_FORM_TYPES = ("ZA_EMP201", "ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL")
 
 
 def _calc(fixture: str, **overrides):
@@ -490,3 +490,40 @@ def test_every_za_form_is_wired_end_to_end():
         assert uk_ca_form_pdf.FORMS[t][0] == "ZA", t
         assert f'"{t}"' in renderer, t
         assert f"{t}: [" in panel or service._catalog_generator("ZA", t) == "za_employee_year", t
+
+
+def test_emp501_annual_reconciles_emp201s_payments_and_certificates(db, organization, september):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_EMP501_ANNUAL")
+    report = service.generate_za_emp501(db, organization.id, template.id, 2027)
+    months = _section(report, "months")["rows"]
+    assert [r["month"] for r in months[:2]] == ["March 2026", "April 2026"] and months[-2]["month"] == "February 2027"
+    sep = next(r for r in months if r["month"] == "September 2026")
+    assert (sep["liability"], sep["paid"], sep["result"]) == (15699.31, "Not recorded", "No payment recorded")
+    summary = {r["key"]: r["value"] for r in _section(report, "reconciliation")["rows"]}
+    assert summary["certificatePaye"] == summary["declaredPaye"] == 14190.83
+    assert summary["certificates"] == "2 / 0" and summary["status"] == "Mismatch"
+    assert {"PAYMENT_NOT_RECORDED", "YEAR_NOT_CLOSED"} <= _codes(report)
+    assert report.reporting_period == "2027-ANNUAL" and report.rendered_data["dueDate"] == "2027-05-31"
+
+    filing.record_za_sars_payment(db, organization.id, period_key="2026-09", paid_on="2026-10-06", amount="15699.31",
+                                  payment_reference="PRN-SEP", allocation={"paye": "14190.83", "sdl": "800.00",
+                                                                           "uif": "708.48"})
+    again = service.generate_za_emp501(db, organization.id, template.id, 2027)
+    assert {r["key"]: r["value"] for r in _section(again, "reconciliation")["rows"]}["status"] == "Matched"
+    assert again.rendered_data["reconciliationStatus"] == "MATCHED"
+
+
+def test_emp501_interim_covers_march_to_august_only(db, organization, september):
+    from app.modules.payroll import service
+
+    template = _active_za_form(db, "ZA_EMP501_INTERIM")
+    report = service.generate_za_emp501(db, organization.id, template.id, 2027)
+    months = _section(report, "months")["rows"]
+    assert [r["month"] for r in months[:-1]] == ["March 2026", "April 2026", "May 2026", "June 2026", "July 2026",
+                                                 "August 2026"]
+    assert months[-1]["liability"] == 0.0 and _section(report, "certificates")["rows"] == []
+    assert report.rendered_data["dueDate"] == "2026-10-31" and "YEAR_NOT_CLOSED" not in _codes(report)
+    with pytest.raises(BadRequestException):
+        service.generate_za_emp501(db, organization.id, _active_za_form(db, "ZA_EMP201").id, 2027)
