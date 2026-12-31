@@ -36,9 +36,23 @@ const spec = { basicPay: 25000, hra: 5000, specialAllowance: 0, overtime: 0, all
   pf: 3000, professionalTax: 200, tds: 0, esi: 0, totalDeductions: 3200, netPay: 26800 };
 const inEarn = inps.earningRows(spec);
 const inDed = inps.deductionRows(spec, "Karnataka");
-check("India earnings show Overtime at 0.00", inEarn.some((r) => r.label === "Overtime" && r.amount === 0));
-check("India deductions show PF, PT with its state, TDS and ESI (zeros included)",
-  eq(inDed.map((r) => r.label), ["Provident Fund (PF)", "Professional Tax — Karnataka", "Income Tax (TDS)", "Employee State Insurance (ESI)"]));
+check("India earnings: Basic pay, HRA, Special, Dearness and Overtime pay always, in the reference order",
+  eq(inEarn.map((r) => r.label), ["Basic pay", "House rent allowance", "Special allowance", "Dearness allowance", "Overtime pay"])
+  && inEarn[3].amount === 0 && inEarn[4].amount === 0);
+check("a stored Dearness allowance fills its fixed row, other allowances follow",
+  eq(inps.earningRows({ ...spec, allowanceItems: [{ key: "proj", label: "Project", amount: 5 }, { key: "da", label: "Dearness Allowance", amount: 7 }] })
+    .map((r) => [r.label, r.amount]).slice(3), [["Dearness allowance", 7], ["Overtime pay", 0], ["Project", 5]]));
+check("India deductions: PF, PT with its state, TDS, ESI and Other deductions always (zeros included)",
+  eq(inDed.map((r) => r.label), ["Provident fund (EPF)", "Professional tax — Karnataka", "Income tax (TDS)", "Employee State Insurance", "Other deductions"])
+  && inDed[4].amount === 0);
+check("an unexplained part of the total goes in Other deductions, LOP follows",
+  eq(inps.deductionRows({ ...spec, attendanceDeduction: 100, unpaidLeaveDays: 1, totalDeductions: 3600, netPay: 26400 }, "Karnataka")
+    .map((r) => [r.label, r.amount]).slice(4), [["Other deductions", 300], ["LOP Deduction (1 day)", 100]]));
+check("no logo: initials badge letters", inps.initials("Tester-India 2") === "TI" && inps.initials("Zoiko Industries Ltd") === "ZI"
+  && inps.initials("2 Brothers Traders") === "BT" && inps.initials("") === "?");
+check("pay period text matches the PDF", inps.payPeriodText("2026-11-01", "2026-11-30") === "01–30 Nov 2026"
+  && inps.payPeriodText("2026-10-15", "2026-11-14") === "15 Oct–14 Nov 2026"
+  && inps.payPeriodText("2026-12-15", "2027-01-14") === "15 Dec 2026–14 Jan 2027");
 check("spec example adds up (net 26,800)", inps.totalsProblems(inEarn, inDed, spec).length === 0);
 check("a total mismatch is reported, not adjusted", inps.totalsProblems(inEarn, inDed, { ...spec, netPay: 26000 }).length === 1);
 {
@@ -55,7 +69,7 @@ check("a total mismatch is reported, not adjusted", inps.totalsProblems(inEarn, 
 check("amount in words", inps.amountInWords(26800) === "Rupees Twenty-Six Thousand Eight Hundred Only"
   && inps.amountInWords(0) === "Rupees Zero Only" && inps.amountInWords(1.01) === "Rupees One and Paise One Only"
   && inps.amountInWords(123456.78) === "Rupees One Lakh Twenty-Three Thousand Four Hundred Fifty-Six and Paise Seventy-Eight Only");
-check("guardian label follows the relationship", eq(inps.guardianRow({ guardian_name: "R Mehta", guardian_relationship: "Spouse" }), ["Spouse's Name", "R Mehta"])
+check("guardian label follows the relationship", eq(inps.guardianRow({ guardian_name: "R Mehta", guardian_relationship: "Spouse" }), ["Spouse's name", "R Mehta"])
   && inps.guardianRow({ guardian_name: "R Mehta" }) === null);
 check("work location falls back to the organisation's registered state",
   inps.workLocation({}, { jurisdictionCountry: "IN", jurisdictionState: "Karnataka" }) === "Karnataka"

@@ -20630,6 +20630,7 @@
     "payroll_mx_document_access_events",
     "payroll_mx_payment_items",
     "payroll_personal_data_access_events",
+    "payslip_access_links",
     "payslip_audit_events",
     "payslip_items",
     "payslip_revisions"
@@ -20770,6 +20771,7 @@
     "payroll_mx_document_access_events",
     "payroll_mx_payment_items",
     "payroll_personal_data_access_events",
+    "payslip_access_links",
     "payslip_audit_events",
     "payslip_items",
     "payslip_revisions"
@@ -22360,6 +22362,7 @@
     "payroll_mx_payment_items",
     "payroll_statutory_records",
     "payslip_access_events",
+    "payslip_access_links",
     "payslip_audit_events",
     "payslip_items",
     "payslip_revisions"
@@ -22797,6 +22800,7 @@
     "payroll_mx_document_access_events",
     "payroll_mx_payment_items",
     "payroll_personal_data_access_events",
+    "payslip_access_links",
     "payslip_items",
     "payslip_revisions"
    ],

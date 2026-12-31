@@ -40,8 +40,9 @@ PINNED = {
     # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".
     "HK": "fe67a47762f305a9c10cc7743ad277faa4840c1d686e774d40ff69695e49c544",
     "SG": "96ed1c64e6395a8874d5e3ad9de1392aaa9aebbcf0477c3eb768ec75f07722a6",
-    # IN re-recorded 2026-12-31: India has its own payslip layout (ZP-IN-PSL-001, india_payslip_pdf.py), in the Vera font like the others.
-    "IN": "a7aae30982d73c02d8a93a8222e5bb0f33e41cb4e73d26d17d76c9a31e397b97",
+    # IN re-recorded 2026-12-31: India has its own payslip layout (ZP-IN-PSL-001, india_payslip_pdf.py), in the Vera font like the others;
+    # re-recorded again 2026-12-31 for the exact reference layout (initials badge, icons, rounded boxes, Powered-by logo).
+    "IN": "ee75ef62cd319a9d3f7809bac66234bf45925388759728b47ae796235ba5fe92",
     # NL re-recorded 2026-12-13 (QA bug 11): Dutch money style (€ 3.500,00, 3.000,00), same as the screen and run preview.
     "NL": "c6e95e833e24c240b0eefb2a1f8e7fceeaf037177c5853bd19260f099565b23d",
 }

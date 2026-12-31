@@ -1,8 +1,10 @@
-Issued by Golden Co · Powered by Zoiko Payroll
+Issued by Golden Co · Detailed statutory wage-slip data available in secure employee record · Powered by
 Generated <time> · Payslip GPSL00001 · Page 1
+GC
 Golden Co
- MONTHLY PAYSLIP
- INDIA · NOVEMBER 2026
+MONTHLY PAYSLIP
+INDIA · NOVEMBER 2026
+Golden Co
 1 Test Street
 PAY PERIOD
 01–30 Nov 2026
@@ -19,16 +21,14 @@ Designation
 Analyst
 Department
 Ops
-Date of joining
+Joined
 01 Apr 2024
 Work location
--
+Not provided
+Parent / spouse
+Not provided
 UAN
 100200300400
-PAN
-ABCDE1234F
-Bank
-Test Bank
 Bank account
 Ending 9012
 Payment method
@@ -45,22 +45,26 @@ SUMMARY
  0 h
 EARNINGS
 EMPLOYEE DEDUCTIONS
-Basic Salary
+Basic pay
  ₹10,000.00
-Provident Fund (PF)
+Provident fund (EPF)
  ₹1,200.00
-House Rent Allowance (HRA)
+House rent allowance
  ₹4,000.00
-Professional Tax
+Professional tax
  ₹200.00
-Special Allowance
+Special allowance
  ₹6,000.00
-Income Tax (TDS)
+Income tax (TDS)
  ₹0.00
-Overtime
+Dearness allowance
  ₹0.00
-Employee State Insurance (ESI)
+Employee State Insurance
  ₹150.00
+Overtime pay
+ ₹0.00
+Other deductions
+ ₹0.00
 GROSS EARNINGS
  ₹20,000.00
 TOTAL DEDUCTIONS
