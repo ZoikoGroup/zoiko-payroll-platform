@@ -732,3 +732,60 @@ def test_belgium_onss_employee_shows_the_108_percent_base_for_blue_collar():
     assert table[-1]["total"] and built["warnings"] == []
     built = bsf.onss_employee_sections([{**row, "ledger": {**row["ledger"], "ONSS_EMPLOYEE_BASE": 3000}}], "March 2026")
     assert built["warnings"][0]["code"] == "BE_MANUAL_BASE_NOT_108"
+
+
+# ── Belgium forms P5: DmfA, ONSS payment, holiday contribution ──────────────
+def test_belgium_dmfa_and_onss_payment_follow_the_quarter(world):
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    employee = _ledger_total(w, "ONSS_EMPLOYEE")
+
+    dmfa_template = _active_be_form(w.db, "BE_DMFA")
+    dmfa = service.generate_be_dmfa(w.db, w.org, dmfa_template.id, 2026, 1, actor_id=w.a)
+    status = {r["key"]: r["value"] for r in _form_section(dmfa, "status")["rows"]}
+    assert status["employee"] == pytest.approx(employee) and status["filing"] == "Not filed"
+    assert dmfa.reporting_period == "2026Q1" and dmfa.rendered_data["dueDate"] == "2026-04-30"
+    assert {v["code"] for v in dmfa.rendered_data["validation"]} >= {"BE_FILING_NOT_BUILT", "BE_DMFA_CODES_PENDING"}
+
+    filing, obligations = _bf().build_be_dmfa(w.db, w.org, "2026Q1", None, w.a)
+    w.db.commit()
+    assert float(filing.payload["totals"]["onssDue"]) == pytest.approx(status["due"])    # same figure as Compliances
+    pay_template = _active_be_form(w.db, "BE_ONSS_PAYMENT")
+    payment = service.generate_be_onss_payment(w.db, w.org, pay_template.id, 2026, 1, actor_id=w.a)
+    q1 = next(r for r in _form_section(payment, "quarters")["rows"] if r["selected"])
+    assert q1["liability"] == pytest.approx(status["due"]) and q1["paid"] == 0 and q1["status"] == "Due"
+    assert [r["status"] for r in _form_section(payment, "quarters")["rows"]][1:] == ["Nothing due"] * 3
+    assert "BE_PAYMENT_NOT_RECORDED" in {v["code"] for v in payment.rendered_data["validation"]}
+
+    _bf().record_be_obligation_payment(w.db, w.org, obligations[0].id,
+                                       {"amount": str(obligations[0].amount_due), "reference": "BANK-Q1",
+                                        "paidOn": "2026-04-20"}, w.a)
+    w.db.commit()
+    payment = service.generate_be_onss_payment(w.db, w.org, pay_template.id, 2026, 1, actor_id=w.a)
+    q1 = next(r for r in _form_section(payment, "quarters")["rows"] if r["selected"])
+    assert q1["status"] == "Paid" and q1["outstanding"] == 0
+    assert _form_section(payment, "payments")["rows"][0]["reference"] == "BANK-Q1"
+    assert not {"BE_PAYMENT_NOT_RECORDED", "BE_PAYMENT_SHORT"} & {v["code"] for v in payment.rendered_data["validation"]}
+
+
+def test_belgium_holiday_contribution_is_for_blue_collar_workers_only(world):
+    from app.modules.payroll import belgium_statutory_forms as bsf
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    report = service.generate_be_holiday_contribution(
+        w.db, w.org, _active_be_form(w.db, "BE_HOLIDAY_CONTRIBUTION").id, 2026, actor_id=w.a)
+    assert _form_section(report, "workers")["rows"] == []                 # the only worker is white-collar
+    assert "BE_NO_BLUE_COLLAR" in {v["code"] for v in report.rendered_data["validation"]}
+    assert report.rendered_data["dueDate"] == "2027-04-30"
+
+    blue = {"employeeId": 7, "employeeName": "Blue Collar", "identifierMasked": "XX", "manual": True,
+            "holidayFund": 180.45, "ledger": {"ONSS_MANUAL_108_BASE": 3240}}
+    built = bsf.holiday_contribution_sections([blue], 2026, None)
+    annual = {r["key"]: r["value"] for r in built["formSections"][1]["rows"]}
+    assert annual["annual"] == "Not recorded" and annual["quarterly"] == 180.45
+    assert built["warnings"][0]["fix"] == "filings"
+    assert bsf.holiday_contribution_sections([blue], 2026, 999.0)["warnings"] == []

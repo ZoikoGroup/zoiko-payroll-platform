@@ -56576,3 +56576,107 @@ def generate_be_special_contributions(db: Session, organization_id: int, report_
                    "total_pension_special": t["pensionSpecial"], "total_funds": t["funds"]},
         ("onssNumberMasked",), ())
     return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def _be_quarter_template(db: Session, report_template_id: int, report_type: str, generator: str, quarter: int):
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    if quarter not in (1, 2, 3, 4):
+        raise BadRequestException(f"quarter must be 1-4, got {quarter}.")
+    return template
+
+
+def generate_be_dmfa(db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+                     actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium DmfA for one quarter (Category B, Belgium forms P5): per worker the ONSS bases and contributions from
+    approved payroll (a correction in the quarter it relates to) and the DmfA filing's status from Filings &
+    settlement. Due by the last day of the month after the quarter."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _be_quarter_template(db, report_template_id, "BE_DMFA", "generate_be_dmfa", quarter)
+    start, end = bsf.quarter_bounds(year, quarter)
+    key, label = bsf.quarter_key(year, quarter), bsf.quarter_label(year, quarter)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = _be_form_rows(db, organization_id, start, end, by_source_period=True)
+    built = bsf.dmfa_sections(rows, label, _be_form_filing(db, organization_id, "DMFA", key))
+    due, sourced = _be_form_due(db, "DMFA", key, bsf.rule_due("DMFA", year, quarter))
+    t = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "total_employee_count": len(rows),
+                  "total_onss_employee": t["employee"], "total_employer_onss": t["employer"], "total_due": t["due"],
+                  "filing_status": built["status"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "quarter": quarter, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, label, due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("enterpriseNumber", "onssNumberMasked", "employerCategory"))
+                      + bsf.employee_checks(rows, ("identifier", "workerCategory", "jointCommittee"))
+                      + bsf.due_note(sourced) + built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(year), key, rendered, actor_id)
+
+
+def generate_be_onss_payment(db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+                             actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium ONSS payment reconciliation (Category B, Belgium forms P5): Q1-Q4 of the year with each quarter's ONSS
+    liability from payroll, the provisions (ONSS_ADVANCE), the payments recorded against the ONSS_QUARTER obligation
+    and what is outstanding; the selected quarter in detail."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _be_quarter_template(db, report_template_id, "BE_ONSS_PAYMENT", "generate_be_onss_payment", quarter)
+    employer = _be_form_employer(db, organization_id, bsf.quarter_bounds(year, quarter)[1])
+    quarters = []
+    for q in range(1, 5):
+        q_start, q_end = bsf.quarter_bounds(year, q)
+        key = bsf.quarter_key(year, q)
+        liability = bsf.quarter_liability(_be_form_rows(db, organization_id, q_start, q_end, by_source_period=True))
+        balance = _be_form_obligations(db, organization_id, ("ONSS_QUARTER",), (key,))
+        advances = _be_form_obligations(db, organization_id, ("ONSS_ADVANCE",), (key,))
+        due, _sourced = _be_form_due(db, "ONSS_QUARTER", key, bsf.rule_due("ONSS_PAYMENT", year, q))
+        quarters.append({"quarter": q, "label": bsf.quarter_label(year, q), "due": due,
+                         "liability": liability["due"], "summary": bsf.obligation_summary(balance),
+                         "advances": sum(float(a["amountDue"] or 0) for a in advances),
+                         "advancesPaid": sum(float(a["paidAmount"] or 0) for a in advances),
+                         "advancePayments": [p for a in advances for p in (a.get("payments") or [])]})
+    built = bsf.onss_payment_sections(quarters, quarter, year)
+    start, end = bsf.quarter_bounds(year, quarter)
+    key = bsf.quarter_key(year, quarter)
+    due, sourced = _be_form_due(db, "ONSS_QUARTER", key, bsf.rule_due("ONSS_PAYMENT", year, quarter))
+    t = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "total_liability": t["liability"],
+                  "total_advances": t["advances"], "total_paid": t["paid"], "total_outstanding": t["outstanding"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "quarter": quarter, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": bsf.employer_details(employer, bsf.quarter_label(year, quarter), due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("onssNumberMasked",)) + bsf.due_note(sourced)
+                      + built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(year), key, rendered, actor_id)
+
+
+def generate_be_holiday_contribution(db: Session, organization_id: int, report_template_id: int, year: int,
+                                     actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium annual holiday contribution for blue-collar workers (Category B, Belgium forms P5): the 5.57% quarterly
+    contributions declared with the DmfA, per worker, and the 10.27% annual contribution from ONSS's yearly notice
+    (a HOLIDAY_FUND obligation recorded for the year; Not recorded until then)."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _do_month_template(db, report_template_id, "BE_HOLIDAY_CONTRIBUTION", "generate_be_holiday_contribution")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = _be_form_rows(db, organization_id, start, end, by_source_period=True)
+    notice = _be_form_obligations(db, organization_id, ("HOLIDAY_FUND",), (str(year),))
+    annual = sum(float(o["amountDue"] or 0) for o in notice) if notice else None
+    built = bsf.holiday_contribution_sections(rows, year, annual)
+    due = bsf.rule_due("HOLIDAY", year)
+    t = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "total_manual_workers": t["workers"],
+                  "total_holiday_base": t["base"], "total_quarterly_holiday": t["quarterly"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, str(year), due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("onssNumberMasked",))
+                      + bsf.employee_checks([r for r in rows if r.get("manual")]) + built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)

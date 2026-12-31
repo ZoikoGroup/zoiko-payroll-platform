@@ -193,7 +193,7 @@ def obligation_summary(obligations: list) -> dict:
 
 
 def payment_rows(payments: list) -> list:
-    rows = [{"paidDate": p.get("paidOn") or p.get("paidDate") or p.get("date"), "amount": p.get("amount"),
+    rows = [{"paidDate": p.get("paidOn") or p.get("paidDate") or p.get("date"), "amount": money(p.get("amount")),
              "reference": p.get("reference") or p.get("bankRef") or p.get("ref")} for p in payments or []]
     return sorted(rows, key=lambda r: str(r["paidDate"] or ""))
 
@@ -602,3 +602,146 @@ def special_contribution_sections(rows: list, period_label: str) -> dict:
               "pensionSpecial": lines[2]["amount"], "funds": money(sum(funds.values())), "socialWorkBonus": bonus,
               "employerTotal": total["amount"]}
     return {"formSections": sections, "totals": totals, "warnings": no_payroll_note(rows, period_label) + [bssc_note()]}
+
+
+# ── Category B: DmfA, ONSS payment, annual holiday contribution (P5) ────────
+def dmfa_rows(rows: list) -> list:
+    out = []
+    for r in rows:
+        ledger = r["ledger"]
+        employee = money(ledger.get("ONSS_EMPLOYEE"))
+        out.append({"employeeId": r["employeeId"], "employeeName": r["employeeName"],
+                    "identifier": r.get("identifierMasked") or NOT_RECORDED,
+                    "workerClass": worker_label(r.get("workerCategory")),
+                    "jointCommittee": r.get("jointCommittee") or NOT_RECORDED,
+                    "employeeBase": money(ledger.get("ONSS_EMPLOYEE_BASE")),
+                    "employeeOnss": employee, "socialWorkBonus": money(ledger.get("WORK_BONUS_SOCIAL")),
+                    "employerBase": money(ledger.get("ONSS_EMPLOYER_BASE")),
+                    "employerOnss": money(r.get("employerTotal")), "holidayFund": money(r.get("holidayFund")),
+                    "due": money(employee + float(r.get("employerTotal") or 0))})
+    return out
+
+
+def quarter_liability(rows: list) -> dict:
+    table = dmfa_rows(rows)
+    return {"employee": money(sum(r["employeeOnss"] for r in table)),
+            "employer": money(sum(r["employerOnss"] for r in table)),
+            "holidayFund": money(sum(r["holidayFund"] for r in table)),
+            "due": money(sum(r["due"] for r in table))}
+
+
+def dmfa_sections(rows: list, period_label: str, filing: dict) -> dict:
+    """DmfA for one quarter: per worker the ONSS bases, employee and employer contributions and the blue-collar
+    quarterly holiday contribution, from approved payroll (a correction counts in the quarter it relates to), and the
+    DmfA filing's status (never "filed" without the ONSS receipt)."""
+    table = dmfa_rows(rows)
+    columns = [["employeeName", "Worker", "text"], ["identifier", "NISS / BIS", "text"],
+               ["workerClass", "Worker class", "text"], ["jointCommittee", "Joint committee", "text"],
+               ["employeeBase", "ONSS base", "currency"], ["employeeOnss", "Employee ONSS", "currency"],
+               ["socialWorkBonus", "Social work bonus", "currency"], ["employerBase", "Employer base", "currency"],
+               ["employerOnss", "Employer ONSS", "currency"], ["holidayFund", "Holiday 5.57%", "currency"],
+               ["due", "Due to ONSS", "currency"]]
+    totals = quarter_liability(rows)
+    status, receipt, warnings = filing_status(filing, "DmfA", period_label)
+    sections = [
+        {"key": "workers", "title": f"DmfA - {period_label}", "kind": "table", "columns": columns,
+         "rows": table + ([_total_row(table, columns)] if table else [])},
+        {"key": "status", "title": "Declaration", "kind": "rows", "rows": [
+            {"key": "employee", "label": "Employee contributions", "value": totals["employee"], "type": "currency"},
+            {"key": "employer", "label": "Employer contributions", "value": totals["employer"], "type": "currency"},
+            {"key": "due", "label": "Total due to ONSS", "value": totals["due"], "type": "currency"},
+            {"key": "holidayFund", "label": "Quarterly holiday contribution (blue-collar)",
+             "value": totals["holidayFund"], "type": "currency"},
+            {"key": "filing", "label": "DmfA filing", "value": status, "type": "text"},
+            {"key": "receipt", "label": "ONSS receipt", "value": receipt, "type": "text"},
+        ]},
+    ]
+    if filing and filing.get("kind") == "CORRECTION":
+        sections[1]["rows"].append({"key": "version", "label": "Version",
+                                    "value": f"Version {filing.get('version')} (correction)", "type": "text"})
+    warnings = no_payroll_note(rows, period_label) + warnings + [warning(
+        "INFO", "BE_DMFA_CODES_PENDING",
+        "The DmfA worker, remuneration and contribution codes are added when the verified ONSS content is loaded; "
+        "the amounts here are those payroll declared.")]
+    return {"formSections": sections, "totals": totals, "status": status, "warnings": warnings}
+
+
+def onss_payment_sections(quarters: list, selected: int, year: int) -> dict:
+    """ONSS payment reconciliation for a quarter: the year's Q1-Q4 with each quarter's liability from payroll, the
+    provisions (advances), the payments recorded and what is outstanding, from the Belgium obligations."""
+    columns = [["quarter", "Quarter", "text"], ["dueDate", "Due date", "text"],
+               ["liability", "Liability (payroll)", "currency"], ["advances", "Provisions", "currency"],
+               ["paid", "Paid", "currency"], ["outstanding", "Outstanding", "currency"], ["status", "Status", "text"]]
+    table, warnings = [], []
+    for q in quarters:
+        s = q["summary"]
+        paid = money(s["paid"] + q["advancesPaid"])
+        outstanding = money(q["liability"] - paid)
+        recorded = s["recorded"] or q["advances"]
+        status = ("Nothing due" if not q["liability"] else "Not recorded" if not recorded
+                  else "Paid" if outstanding <= 0.005 else "Part paid" if paid else "Due")
+        table.append({"quarter": q["label"], "dueDate": q["due"].isoformat(), "liability": money(q["liability"]),
+                      "advances": money(q["advances"]), "paid": paid, "outstanding": max(outstanding, 0.0),
+                      "status": status, "selected": q["quarter"] == selected})
+    pick = next(q for q in quarters if q["quarter"] == selected)
+    row = next(r for r in table if r["selected"])
+    payments = [p for p in pick["summary"]["payments"]] + pick["advancePayments"]
+    sections = [
+        {"key": "quarters", "title": f"ONSS liability and payments - {year}", "kind": "table", "columns": columns,
+         "rows": table},
+        {"key": "selected", "title": f"{pick['label']}", "kind": "rows", "rows": [
+            {"key": "liability", "label": "ONSS liability per payroll", "value": row["liability"], "type": "currency"},
+            {"key": "advances", "label": "Monthly provisions (advances) recorded", "value": row["advances"],
+             "type": "currency"},
+            {"key": "paid", "label": "Paid (provisions and balance)", "value": row["paid"], "type": "currency"},
+            {"key": "outstanding", "label": "Outstanding", "value": row["outstanding"], "type": "currency"},
+            {"key": "status", "label": "Status", "value": row["status"], "type": "text"},
+        ]},
+    ]
+    if payments:
+        sections.append({"key": "payments", "title": "Payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+                         "rows": payment_rows(payments)})
+    if pick["liability"]:
+        warnings += payment_check(pick["label"], money(pick["liability"] - pick["advances"]), pick["summary"], "ONSS",
+                                  pick["label"]) if pick["summary"]["recorded"] else [warning(
+            "WARNING", "BE_OBLIGATION_NOT_RECORDED",
+            f"No ONSS quarter obligation is recorded for {pick['label']}. It is created when the DmfA is prepared "
+            f"under {FILINGS_FIX}; record the provisions and the payment there.")]
+    return {"formSections": sections, "totals": {k: row[k] for k in ("liability", "advances", "paid", "outstanding")},
+            "warnings": warnings}
+
+
+def holiday_contribution_sections(rows: list, year: int, annual_notice) -> dict:
+    """Annual holiday contribution for one year: per blue-collar worker the holiday base (108% of gross pay) and the
+    5.57% quarterly contribution declared with the DmfA; the 10.27% annual contribution comes from ONSS's yearly notice
+    and is shown as Not recorded until it is recorded."""
+    manual = [r for r in rows if r.get("manual")]
+    table = [{"employeeId": r["employeeId"], "employeeName": r["employeeName"],
+              "identifier": r.get("identifierMasked") or NOT_RECORDED,
+              "base": money(r["ledger"].get("ONSS_MANUAL_108_BASE") or r["ledger"].get("ONSS_EMPLOYEE_BASE")),
+              "quarterly": money(r.get("holidayFund"))} for r in manual]
+    columns = [["employeeName", "Blue-collar worker", "text"], ["identifier", "NISS / BIS", "text"],
+               ["base", "Holiday base (108%)", "currency"], ["quarterly", "Quarterly 5.57%", "currency"]]
+    totals = {"workers": len(table), "base": money(sum(r["base"] for r in table)),
+              "quarterly": money(sum(r["quarterly"] for r in table))}
+    sections = [
+        {"key": "workers", "title": f"Holiday contribution - {year}", "kind": "table", "columns": columns,
+         "rows": table + ([_total_row(table, columns)] if table else [])},
+        {"key": "annual", "title": "Annual contribution (10.27%, ONSS yearly notice)", "kind": "rows", "rows": [
+            {"key": "quarterly", "label": "Quarterly contributions declared (5.57%)", "value": totals["quarterly"],
+             "type": "currency"},
+            {"key": "annual", "label": "Annual contribution per ONSS notice (10.27%)",
+             "value": money(annual_notice) if annual_notice is not None else NOT_RECORDED,
+             "type": "currency" if annual_notice is not None else "text"},
+        ]},
+    ]
+    warnings = []
+    if not manual:
+        warnings.append(warning("INFO", "BE_NO_BLUE_COLLAR",
+                                f"No blue-collar worker was paid in {year}: there is no holiday contribution. "
+                                "White-collar holiday pay is paid by the employer directly."))
+    elif annual_notice is None:
+        warnings.append(warning("WARNING", "BE_HOLIDAY_NOTICE_NOT_RECORDED",
+                                f"ONSS's annual holiday notice for {year} (10.27%, payable by 30 April) is not recorded. "
+                                f"Record it under {FILINGS_FIX} when it arrives."))
+    return {"formSections": sections, "totals": totals, "warnings": warnings}
