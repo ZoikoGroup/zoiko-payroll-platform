@@ -16,12 +16,12 @@ Export-and-evidence, never portal automation (ZA-002):
   * map_to_brs               the ONLY place that knows SARS BRS fields / source
                              codes (ZA-018). The catalogue is empty until the
                              official BRS v25.3.0 is archived, so it BLOCKS;
-  * artefact lifecycle       versioned, hashed, four-eyes approved, never
+  * artefact lifecycle       versioned, hashed, approved (one person may approve), never
                              overwritten; ACCEPTED only with a receipt (ZA-020);
   * build_za_coida_evidence  return-of-earnings evidence, no assessment rate.
 
 "Committed" for South Africa = the run reached Approved or later (Approved,
-Authorized, Paid, Closed): the results a second person has approved and that
+Authorized, Paid, Closed): the results that were approved and that
 can no longer be recalculated in place.
 """
 from __future__ import annotations
@@ -420,8 +420,8 @@ def approve_za_artifact(db: Session, organization_id: int, artifact_id: int, app
     row = _artifact(db, organization_id, artifact_id)
     if row.status != "VALIDATED":
         raise BadRequestException(f"Only a VALIDATED artefact can be approved (this one is {row.status}).")
-    if row.created_by_id is not None and row.created_by_id == approver_id:
-        raise BadRequestException("Four-eyes: the person who prepared the artefact cannot approve it.")
+    # One person may approve their own work (owner decision 2026-12-31, like the run approval); preparer and
+    # approver stay recorded.
     row.status = "APPROVED"
     row.approved_by_id = approver_id
     row.approved_at = datetime.now(timezone.utc)
@@ -505,8 +505,8 @@ def approve_za_variance(db: Session, organization_id: int, variance_id: int, app
         raise NotFoundException("Variance not found.")
     if row.status != "PROPOSED":
         raise BadRequestException(f"Only a PROPOSED variance can be approved (this one is {row.status}).")
-    if row.created_by_id is not None and row.created_by_id == approver_id:
-        raise BadRequestException("Four-eyes: the person who proposed the variance cannot approve it.")
+    # One person may approve their own work (owner decision 2026-12-31, like the run approval); preparer and
+    # approver stay recorded.
     row.status = "APPROVED"
     row.approved_by_id = approver_id
     row.approved_at = datetime.now(timezone.utc)

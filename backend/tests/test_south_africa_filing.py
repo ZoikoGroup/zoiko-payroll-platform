@@ -175,13 +175,12 @@ def test_same_payload_reuses_the_version_and_a_change_supersedes(db, organizatio
     assert first.status == "SUPERSEDED" and first.payload["paye"] == "14190.83"   # never edited
 
 
-def test_four_eyes_submission_and_receipt(db, organization, september):
+def test_preparer_approves_then_submission_and_receipt(db, organization, september):
     art = _emp201_artifact(db, organization)
-    with pytest.raises(BadRequestException, match="Four-eyes"):
-        filing.approve_za_artifact(db, organization.id, art.id, approver_id=PREPARER)
     with pytest.raises(BadRequestException, match="APPROVED"):
         filing.record_za_submission(db, organization.id, art.id, "EASYFILE")
-    filing.approve_za_artifact(db, organization.id, art.id, approver_id=APPROVER)
+    filing.approve_za_artifact(db, organization.id, art.id, approver_id=PREPARER)   # one person (2026-12-31)
+    assert (art.created_by_id, art.approved_by_id) == (PREPARER, PREPARER)
     with pytest.raises(BadRequestException, match="channel"):
         filing.record_za_submission(db, organization.id, art.id, "PORTAL_BOT")
     filing.record_za_submission(db, organization.id, art.id, "easyfile")
@@ -256,7 +255,7 @@ def test_balanced_year_is_ready(db, organization, september):
     assert (sep["payroll"], sep["emp201"], sep["paid"]) == ("15699.31", "15699.31", "15699.31")
 
 
-def test_short_payment_is_imbalanced_until_a_second_person_approves_the_variance(db, organization, september):
+def test_short_payment_is_imbalanced_until_the_variance_is_approved(db, organization, september):
     _declare_and_pay(db, organization, amount="15000.00")
     report = filing.build_za_reconciliation(db, organization.id, "2027-ANNUAL")
     assert report["status"] == "IMBALANCED"
@@ -264,10 +263,8 @@ def test_short_payment_is_imbalanced_until_a_second_person_approves_the_variance
     variance = filing.propose_za_variance(db, organization.id, reconciliation_period="2027-ANNUAL",
                                           month_key="2026-09", measure="EMP201_VS_PAYMENT", amount="699.31",
                                           reason="Balance paid with the October payment", actor_id=PREPARER)
-    with pytest.raises(BadRequestException, match="Four-eyes"):
-        filing.approve_za_variance(db, organization.id, variance.id, approver_id=PREPARER)
     assert filing.build_za_reconciliation(db, organization.id, "2027-ANNUAL")["status"] == "IMBALANCED"
-    filing.approve_za_variance(db, organization.id, variance.id, approver_id=APPROVER)
+    filing.approve_za_variance(db, organization.id, variance.id, approver_id=PREPARER)  # its proposer may approve
     assert filing.build_za_reconciliation(db, organization.id, "2027-ANNUAL")["status"] == "READY"
 
 

@@ -13,7 +13,7 @@ import {
 // South Africa G6 parallel payroll cycles (ZP-ZA-ENG-001 §13; Phase 10; "ZA" —
 // "SA" is Saudi Arabia). An incumbent payroll's results for a committed run are
 // compared with Zoiko's frozen payslips (never recomputed). The server refuses
-// identifier columns, enforces four-eyes on every acceptance and never calls a
+// identifier columns, records who accepts each step (one person may, 2026-12-31) and never calls a
 // cycle clean until the owner's materiality threshold (decision D-4) is
 // recorded. Nothing here changes a payslip. ETI is not compared: it is never an
 // employee line.
@@ -103,7 +103,7 @@ function ImportDetail({ importId, onChanged }) {
         {" "}{data.unmatchedCount} unmatched · materiality {data.materiality ? zar(data.materiality) : "not recorded"}
       </p>
       <p className={`text-[12px] ${data.clean ? "text-success" : "text-warning"}`} data-testid="za-parallel-clean">
-        {data.clean ? "Clean — a second person may accept the cycle." : `Not clean: ${data.reason}`}
+        {data.clean ? "Clean — the cycle can be accepted." : `Not clean: ${data.reason}`}
       </p>
       <Table rows={data.differences} empty="No differences." columns={[
         { label: "Employee", render: (d) => `#${d.employeeId}` },
@@ -156,7 +156,7 @@ export default function ZAParallelCyclesSection() {
       <h3 className="text-[14px] font-semibold text-foreground">Parallel payroll cycles</h3>
       <p className="mb-3 text-[12px] text-foreground-muted">
         Compare your previous payroll provider&apos;s results with Zoiko&apos;s for the same committed run. Each difference
-        is explained by one person and accepted by another; a cycle is accepted by someone other than its importer.
+        is explained, then accepted; a clean cycle is then accepted. One person may do every step, and each step is recorded.
       </p>
       <ImportForm onImported={(out) => { reload(); if (out?.id) setSelected(out.id); }} />
       {error && <p role="alert" className="mt-2 text-[12px] text-error">{error}</p>}

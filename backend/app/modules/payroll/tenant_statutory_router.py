@@ -1034,7 +1034,7 @@ def list_za_eti_ledger(employee_id: Optional[int] = Query(default=None),
 
 # -- South Africa SARS filing and reconciliation (ZP-ZA-ENG-001 Phase 8) -------
 # Export-and-evidence only (ZA-002): builders read committed payroll; artefacts
-# are versioned, four-eyes approved and never overwritten (ZA-019/ZA-020).
+# are versioned, approved and never overwritten (ZA-019/ZA-020).
 
 _ZA_ARTIFACT_FIELDS = (
     "id", "organization_id", "artifact_type", "period_key", "version", "brs_version",
@@ -1125,7 +1125,7 @@ def propose_za_variance(period: str, payload: Dict[str, Any] = Body(...),
     return _za_row(row, _ZA_VARIANCE_FIELDS)
 
 
-@router.post("/south-africa/variances/{variance_id}/approve", summary="Approve an EMP501 variance (four-eyes)")
+@router.post("/south-africa/variances/{variance_id}/approve", summary="Approve an EMP501 variance")
 def approve_za_variance(variance_id: int, organization_id: int = Depends(_za_org),
                         current_user=Depends(get_current_payroll_operator), db: Session = Depends(get_db)):
     from app.modules.payroll import south_africa_filing as filing
@@ -1152,7 +1152,7 @@ def list_za_artifacts(artifact_type: Optional[str] = Query(default=None),
     return [_za_artifact_row(r) for r in filing.list_za_artifacts(db, organization_id, artifact_type)]
 
 
-@router.post("/south-africa/artifacts/{artifact_id}/approve", summary="Approve a SARS artefact (four-eyes)")
+@router.post("/south-africa/artifacts/{artifact_id}/approve", summary="Approve a SARS artefact")
 def approve_za_artifact(artifact_id: int, organization_id: int = Depends(_za_org),
                         current_user=Depends(get_current_payroll_operator), db: Session = Depends(get_db)):
     from app.modules.payroll import south_africa_filing as filing
@@ -1295,7 +1295,7 @@ def propose_za_override(
 
 
 @router.post("/south-africa/overrides/{override_id}/approve",
-             summary="Approve a South Africa result override (four-eyes)")
+             summary="Approve a South Africa result override")
 def approve_za_override(
     override_id: int,
     organization_id: int = Depends(_za_org),
@@ -1410,7 +1410,7 @@ def get_za_parallel_import(import_id: int, organization_id: int = Depends(_za_or
 
 
 @router.post("/south-africa/parallel-imports/{import_id}/accept",
-             summary="Accept a clean South Africa parallel cycle (second person)")
+             summary="Accept a clean South Africa parallel cycle")
 def accept_za_parallel_import(import_id: int, organization_id: int = Depends(_za_org),
                               current_user=Depends(get_current_payroll_operator), db: Session = Depends(get_db)):
     from app.modules.payroll import south_africa_parallel as parallel
@@ -1442,7 +1442,7 @@ def explain_za_parallel_difference(diff_id: int, payload: Dict[str, Any] = Body(
 
 
 @router.post("/south-africa/parallel-differences/{diff_id}/accept",
-             summary="Accept an explained parallel-cycle difference (second person)")
+             summary="Accept an explained parallel-cycle difference")
 def accept_za_parallel_difference(diff_id: int, organization_id: int = Depends(_za_org),
                                   current_user=Depends(get_current_payroll_operator), db: Session = Depends(get_db)):
     from app.modules.payroll import south_africa_parallel as parallel
