@@ -556,3 +556,77 @@ def test_belgium_due_dates_are_seeded_once_without_a_source(db):
     # No source document: the Belgium filing pipeline does not use a date until a Super Admin attaches its source.
     assert {r.source_document_id for r in db.query(StatutoryFilingCalendar).filter_by(jurisdiction_country="BE")} == {None}
     assert _bf().due_on(db, "FINPROF", "2026-03") == (None, _bf().UNSOURCED)
+
+
+def _active_be_form(db, report_type):
+    from app.modules.payroll import service
+    from scripts.seed_statutory_report_templates import BE_FORM_YEAR, _be_form_templates, _seed_template
+    from tests.test_report_templates import _make_user
+
+    (key, t), = [(k, v) for k, v in _be_form_templates().items() if v["report_type"] == report_type]
+    template = _seed_template(db, template_key=key, name=t["name"], report_type=report_type, country="BE",
+                              reporting_year=BE_FORM_YEAR, document_scope=t["scope"], components=t["components"])
+    creator = _make_user(db, f"creator_{report_type.lower()}@test.example.com")
+    approver = _make_user(db, f"approver_{report_type.lower()}@test.example.com")
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _form_section(report, key):
+    return next(s for s in report.rendered_data["formSections"] if s["key"] == key)
+
+
+def _ledger_total(w, *accumulators):
+    from app.modules.payroll.models import PayrollBeAccumulatorEntry
+
+    return sum(float(e.amount) for e in w.db.query(PayrollBeAccumulatorEntry).filter(
+        PayrollBeAccumulatorEntry.organization_id == w.org, PayrollBeAccumulatorEntry.accumulator.in_(accumulators)))
+
+
+# ── Belgium forms P2: withholding register and form 274 ──────────────────────
+def test_belgium_withholding_register_and_274_show_what_payroll_withheld(world):
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    withheld = _ledger_total(w, "WITHHOLDING", "WITHHOLDING_EXCEPTIONAL")
+    assert withheld > 0
+
+    register = service.generate_be_wht_register(w.db, w.org, _active_be_form(w.db, "BE_WHT_REGISTER").id, 2026, 3,
+                                                actor_id=w.a)
+    table = _form_section(register, "employees")["rows"]
+    assert [r["employeeName"] for r in table] == ["White Collar", "Total"]
+    assert table[0]["withheld"] == pytest.approx(withheld) and table[-1]["withheld"] == pytest.approx(withheld)
+    assert register.rendered_data["employerTotals"]["total_withholding"] == pytest.approx(withheld)
+    codes = {v["code"] for v in register.rendered_data["validation"]}
+    assert "BE_NISS_MISSING" in codes and "DUE_DATE_FROM_RULE" in codes
+    assert register.rendered_data["dueDate"] == "2026-04-15"
+
+    template = _active_be_form(w.db, "BE_274")
+    form = service.generate_be_274(w.db, w.org, template.id, 2026, 3, actor_id=w.a)
+    rows = {r["key"]: r["value"] for r in _form_section(form, "status")["rows"]}
+    assert rows["amountDue"] == pytest.approx(withheld) and rows["filing"] == "Not filed"
+    assert rows["paid"] == "Not recorded"
+    fixes = {v["code"]: v.get("fix") for v in form.rendered_data["validation"]}
+    assert fixes["BE_FILING_NOT_BUILT"] == "filings"
+    assert fixes["BE_EMPLOYER_WITHHOLDINGFREQUENCY_MISSING"] == "compliance"     # form incomplete until recorded
+    total = _form_section(form, "declaration")["rows"][-1]
+    assert total["total"] and total["withheld"] == pytest.approx(withheld)
+
+    _registration(w).withholding_declaration_frequency = "MONTHLY"
+    w.db.commit()
+    _bf().build_be_withholding(w.db, w.org, "2026-03", None, w.a)          # prepared under Filings & settlement
+    w.db.commit()
+    again = service.generate_be_274(w.db, w.org, template.id, 2026, 3, actor_id=w.a)
+    rows = {r["key"]: r["value"] for r in _form_section(again, "status")["rows"]}
+    assert rows["filing"].startswith("Prepared") and rows["receipt"] == "Not recorded"   # never "filed" without receipt
+    assert "BE_FILING_NOT_SENT" in {v["code"] for v in again.rendered_data["validation"]}
+    assert rows["paid"] == 0 and rows["outstanding"] == pytest.approx(withheld)
+    assert "BE_PAYMENT_NOT_RECORDED" in {v["code"] for v in again.rendered_data["validation"]}
+    w.db.refresh(form)
+    assert form.status == "Superseded"                                    # the same month generated again replaces it
+
+    empty = service.generate_be_274(w.db, w.org, template.id, 2026, 5, actor_id=w.a)
+    assert "BE_NO_APPROVED_PAYROLL" in {v["code"] for v in empty.rendered_data["validation"]}

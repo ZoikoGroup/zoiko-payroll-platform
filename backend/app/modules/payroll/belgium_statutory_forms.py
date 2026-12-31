@@ -232,3 +232,116 @@ def bssc_note() -> dict:
 
 def worker_label(category) -> str:
     return WORKER_LABELS.get(category or "", category or NOT_RECORDED)
+
+
+# ── Category A: professional withholding tax (P2) ────────────────────────────
+def _withheld(row) -> float:
+    ledger = row["ledger"]
+    return money(ledger.get("WITHHOLDING", 0) + ledger.get("WITHHOLDING_EXCEPTIONAL", 0))
+
+
+def _taxable(row) -> float:
+    ledger = row["ledger"]
+    return money(ledger.get("WITHHOLDING_TAXABLE", 0) + ledger.get("WITHHOLDING_EXCEPTIONAL_TAXABLE", 0))
+
+
+WHT_COLUMNS = [["employeeName", "Employee", "text"], ["identifier", "NISS / BIS", "text"],
+               ["workerClass", "Worker class", "text"], ["gross", "Gross pay", "currency"],
+               ["regularTaxable", "Taxable - regular", "currency"], ["regularTax", "Withholding - regular", "currency"],
+               ["exceptionalTaxable", "Taxable - exceptional", "currency"],
+               ["exceptionalTax", "Withholding - exceptional", "currency"],
+               ["fiscalWorkBonus", "Fiscal work bonus", "currency"], ["withheld", "Total withheld", "currency"]]
+
+
+def wht_rows(rows: list) -> list:
+    out = []
+    for r in rows:
+        ledger = r["ledger"]
+        out.append({"employeeId": r["employeeId"], "employeeName": r["employeeName"],
+                    "identifier": r.get("identifierMasked") or NOT_RECORDED,
+                    "workerClass": worker_label(r.get("workerCategory")), "gross": money(r.get("gross")),
+                    "regularTaxable": money(ledger.get("WITHHOLDING_TAXABLE")),
+                    "regularTax": money(ledger.get("WITHHOLDING")),
+                    "exceptionalTaxable": money(ledger.get("WITHHOLDING_EXCEPTIONAL_TAXABLE")),
+                    "exceptionalTax": money(ledger.get("WITHHOLDING_EXCEPTIONAL")),
+                    "fiscalWorkBonus": money(ledger.get("WORK_BONUS_FISCAL")), "withheld": _withheld(r)})
+    return out
+
+
+def _total_row(rows: list, columns: list, label_key: str = "employeeName", label: str = "Total") -> dict:
+    total = {label_key: label, "total": True}
+    for key, _label, kind in columns:
+        if kind == "currency":
+            total[key] = money(sum(float(r.get(key) or 0) for r in rows))
+    return total
+
+
+def wht_totals(rows: list) -> dict:
+    table = wht_rows(rows)
+    return {key: money(sum(r[key] for r in table)) for key in
+            ("gross", "regularTaxable", "regularTax", "exceptionalTaxable", "exceptionalTax", "fiscalWorkBonus",
+             "withheld")}
+
+
+def wht_register_sections(rows: list, period_label: str) -> dict:
+    """Withholding register for one month: per employee the taxable pay and the withholding tax payroll kept back
+    (regular and exceptional), from the committed ledger. The source of form 274."""
+    table = wht_rows(rows)
+    totals = wht_totals(rows)
+    sections = [
+        {"key": "employees", "title": f"Withholding tax by employee - {period_label}", "kind": "table",
+         "columns": WHT_COLUMNS, "rows": table + ([_total_row(table, WHT_COLUMNS)] if table else [])},
+        {"key": "summary", "title": "Summary", "kind": "rows", "rows": [
+            {"key": "employees", "label": "Employees paid", "value": len(table), "type": "number"},
+            {"key": "taxable", "label": "Total taxable remuneration",
+             "value": money(totals["regularTaxable"] + totals["exceptionalTaxable"]), "type": "currency"},
+            {"key": "withheld", "label": "Total professional withholding tax", "value": totals["withheld"],
+             "type": "currency"},
+        ]},
+    ]
+    return {"formSections": sections, "totals": totals, "warnings": no_payroll_note(rows, period_label)}
+
+
+def form_274_sections(rows: list, period_label: str, frequency, filing: dict, obligations: list) -> dict:
+    """Form 274 (Finprof) for one month: the withholding tax due, split regular / exceptional, the filing's status from
+    Filings & settlement (never "filed" without the authority's receipt) and the payment recorded against it."""
+    totals = wht_totals(rows)
+    status, receipt, filing_warnings = filing_status(filing, "form 274", period_label)
+    summary = obligation_summary(obligations)
+    lines = [
+        {"category": "Regular remuneration", "taxable": totals["regularTaxable"], "withheld": totals["regularTax"]},
+        {"category": "Exceptional remuneration (holiday pay, bonuses, arrears)",
+         "taxable": totals["exceptionalTaxable"], "withheld": totals["exceptionalTax"]},
+    ]
+    columns = [["category", "Income", "text"], ["taxable", "Taxable amount", "currency"],
+               ["withheld", "Withholding tax", "currency"]]
+    sections = [
+        {"key": "declaration", "title": f"Form 274 - {period_label}", "kind": "table", "columns": columns,
+         "rows": lines + [_total_row(lines, columns, "category")]},
+        {"key": "status", "title": "Declaration and payment", "kind": "rows", "rows": [
+            {"key": "frequency", "label": "Declaration frequency", "value": (frequency or NOT_RECORDED).title()
+             if frequency else NOT_RECORDED, "type": "text"},
+            {"key": "amountDue", "label": "Withholding tax due", "value": totals["withheld"], "type": "currency"},
+            {"key": "filing", "label": "Filing (Finprof)", "value": status, "type": "text"},
+            {"key": "receipt", "label": "Authority receipt", "value": receipt, "type": "text"},
+            {"key": "paid", "label": "Paid", "value": summary["paid"] if summary["recorded"] else NOT_RECORDED,
+             "type": "currency" if summary["recorded"] else "text"},
+            {"key": "outstanding", "label": "Outstanding",
+             "value": summary["outstanding"] if summary["recorded"] else NOT_RECORDED,
+             "type": "currency" if summary["recorded"] else "text"},
+        ]},
+    ]
+    if summary["payments"]:
+        sections.append({"key": "payments", "title": "Payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+                         "rows": payment_rows(summary["payments"])})
+    warnings = no_payroll_note(rows, period_label) + filing_warnings
+    if frequency == "QUARTERLY":
+        warnings.append(warning("INFO", "BE_274_QUARTERLY",
+                                "This employer declares withholding tax quarterly: the quarter's form 274 covers this "
+                                "month. The month is shown so it can be checked against the register."))
+    if not frequency:
+        warnings.append(warning("WARNING", "BE_EMPLOYER_WITHHOLDINGFREQUENCY_MISSING",
+                                f"The withholding declaration frequency is not recorded. Add it under {COMPLIANCE_FIX}."))
+    if totals["withheld"]:
+        warnings += payment_check("Form 274", totals["withheld"], summary, "SPF Finances", period_label)
+    return {"formSections": sections, "totals": totals, "status": status, "warnings": warnings}

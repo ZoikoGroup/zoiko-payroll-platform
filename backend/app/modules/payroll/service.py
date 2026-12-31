@@ -12403,6 +12403,14 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "ZA_EMP601_701": [("employer_info", "Employer Information"), ("totals", "Cancellations and Changes")],
     "ZA_UIF_DECLARATION": [("employer_info", "Employer Information"), ("totals", "UIF Totals for the Month")],
     "ZA_UI19": [("employer_info", "Employer Information"), ("totals", "Starters and Leavers")],
+    # Belgium statutory forms (2026 specimen pack, Categories A and B; Belgium forms P1-P6, 2026-12-31).
+    **{t: [("employer_info", "Employer Information"), ("totals", label)] for t, label in (
+        ("BE_WHT_REGISTER", "Register Totals for the Month"), ("BE_274", "Form 274 Totals"),
+        ("BE_281_10", "Form 281.10 Amounts"), ("BE_325_10", "Form 325.10 Control Totals"),
+        ("BE_ONSS_EMPLOYEE", "Employee ONSS Totals"), ("BE_ONSS_EMPLOYER", "Employer ONSS Totals"),
+        ("BE_DMFA", "DmfA Totals for the Quarter"), ("BE_ONSS_PAYMENT", "ONSS Payment Totals"),
+        ("BE_HOLIDAY_CONTRIBUTION", "Holiday Contribution Totals"),
+        ("BE_SPECIAL_CONTRIBUTIONS", "Special Contribution Totals"))},
     "BB_TAMIS_MONTHLY_PAYE": [
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (PAYE / NIS / R&R Levy)"),
@@ -14102,6 +14110,12 @@ _CATALOG_GENERATORS = {
     **{("ZA", t): "za_month" for t in ("ZA_EMP201", "ZA_UIF_DECLARATION", "ZA_UI19")},
     **{("ZA", t): "za_year" for t in ("ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL", "ZA_EMP601_701")},
     ("ZA", "ZA_IRP5"): "za_employee_year",
+    # Belgium forms (2026-12-31): month, quarter, income year, and the 281.10 per employee and income year.
+    **{("BE", t): "be_month" for t in ("BE_WHT_REGISTER", "BE_274", "BE_ONSS_EMPLOYEE", "BE_ONSS_EMPLOYER",
+                                       "BE_SPECIAL_CONTRIBUTIONS")},
+    **{("BE", t): "be_quarter" for t in ("BE_DMFA", "BE_ONSS_PAYMENT")},
+    **{("BE", t): "be_year" for t in ("BE_325_10", "BE_HOLIDAY_CONTRIBUTION")},
+    ("BE", "BE_281_10"): "be_employee_year",
 }
 
 
@@ -56344,3 +56358,67 @@ def _be_form_report(db: Session, template, box_values: dict, period: dict, extra
     return {"templateSnapshot": {"templateKey": template.template_key, "version": template.version,
                                  "components": component_snapshots},
             "employer": values, "period": period, "employerTotals": box_values, **extra}
+
+
+def _be_month_form(db: Session, organization_id: int, report_template_id: int, report_type: str, generator: str,
+                   year: int, month: int):
+    """Shared start of the monthly Belgium forms: (template, bsf, start, end, period key, label, employer, rows)."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    start, end = _gy_month_date_range(year, month)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = _be_form_rows(db, organization_id, start, end)
+    return template, bsf, start, end, bsf.month_key(year, month), bsf.month_label(year, month), employer, rows
+
+
+def generate_be_wht_register(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                             actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium withholding register (Category A, Belgium forms P2): per employee the taxable pay and professional
+    withholding tax of approved Belgium payroll paid in the month, from the committed ledger."""
+    template, bsf, start, end, key, label, employer, rows = _be_month_form(
+        db, organization_id, report_template_id, "BE_WHT_REGISTER", "generate_be_wht_register", year, month)
+    built = bsf.wht_register_sections(rows, label)
+    due, sourced = _be_form_due(db, "FINPROF", key, bsf.rule_due("WHT_REGISTER", year, month))
+    totals = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "enterprise_number": employer.get("enterpriseNumber"),
+                  "total_employee_count": len(rows), "total_taxable": totals["regularTaxable"]
+                  + totals["exceptionalTaxable"], "total_withholding": totals["withheld"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, label, due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("enterpriseNumber",)) + bsf.employee_checks(rows)
+                      + bsf.due_note(sourced) + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_be_274(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium form 274 (Finprof professional withholding tax return, Category A, Belgium forms P2) for one month: the
+    tax due from the committed ledger, the Finprof filing's status and the WITHHOLDING obligation's payments (Payroll
+    -> Compliances -> Belgium Compliance Centre -> Filings & settlement). Due by the 15th of the next month."""
+    from app.modules.payroll import belgium_filing as bf
+
+    template, bsf, start, end, key, label, employer, rows = _be_month_form(
+        db, organization_id, report_template_id, "BE_274", "generate_be_274", year, month)
+    frequency = employer.get("withholdingFrequency")
+    filing_key = bf.quarter_key(start) if frequency == "QUARTERLY" else key
+    filing = _be_form_filing(db, organization_id, "FINPROF", filing_key)
+    obligations = _be_form_obligations(db, organization_id, ("WITHHOLDING",), (filing_key,))
+    built = bsf.form_274_sections(rows, label, frequency, filing, obligations)
+    due, sourced = _be_form_due(db, "FINPROF", filing_key, bsf.rule_due("274", year, month))
+    totals = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "enterprise_number": employer.get("enterpriseNumber"),
+                  "total_employee_count": len(rows), "total_taxable": totals["regularTaxable"]
+                  + totals["exceptionalTaxable"], "total_withholding": totals["withheld"],
+                  "filing_status": built["status"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, label, due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("enterpriseNumber",)) + bsf.due_note(sourced)
+                      + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)

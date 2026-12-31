@@ -4145,6 +4145,118 @@ def _be_templates():
     }
 
 
+BE_FORM_YEAR = "2026"
+_BE_FORM_EMPLOYER = ("employer_info", "Employer Information", [
+    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+])
+
+
+def _be_total(field_key, label, column="gross_pay", field_type="currency"):
+    return (field_key, label, field_type, "PAYSLIP_ITEM", column, None)
+
+
+def _be_form_templates():
+    """The ten Belgium statutory forms of the 2026 specimen pack, Categories A and B (Belgium forms P1-P6,
+    2026-12-31). Employer-level boxes only: the per-employee rows, declarations and checks are built by the
+    generate_be_* generators from the committed Belgium ledger. BE-BELCOTAX-281-10 upgrades the earlier
+    BELCOTAX_EMPLOYEE_COPY document (kept for the copies already generated)."""
+    count = _be_total("total_employee_count", "Employees", field_type="number")
+
+    def form(name, report_type, description, label, fields, scope="AGGREGATE", authority="SPF Finances"):
+        return dict(name=name, report_type=report_type, scope=scope, description=description, authority=authority,
+                    components=[_BE_FORM_EMPLOYER, ("totals", label, fields)])
+
+    return {
+        "BE-WHT-REGISTER": form(
+            "Withholding Tax Register", "BE_WHT_REGISTER",
+            "Per employee, the taxable pay and the professional withholding tax kept back in the month (regular and "
+            "exceptional), from approved payroll. The source of form 274.",
+            "Register Totals for the Month",
+            [count, _be_total("total_taxable", "Taxable Remuneration"),
+             _be_total("total_withholding", "Withholding Tax", "tds")]),
+        "BE-274": form(
+            "Form 274 - Withholding Tax Return (Finprof)", "BE_274",
+            "The professional withholding tax due for the month (regular and exceptional pay), the Finprof filing's "
+            "status and the payment recorded against it; due by the 15th of the next month.",
+            "Form 274 Totals",
+            [count, _be_total("total_taxable", "Taxable Remuneration"),
+             _be_total("total_withholding", "Withholding Tax Due", "tds"),
+             _be_total("filing_status", "Filing Status", field_type="text")]),
+        "BE-BELCOTAX-281-10": form(
+            "Form 281.10 - Employee Tax Certificate (Belcotax)", "BE_281_10",
+            "One employee's remuneration, social security, work bonus and withholding tax for the income year, as "
+            "sent to Belcotax; due by the end of February after the year.",
+            "Form 281.10 Amounts",
+            [_be_total("gross", "Gross Remuneration"), _be_total("onss_employee", "Employee Social Security", "esi"),
+             _be_total("taxable", "Taxable Remuneration"), _be_total("withholding", "Withholding Tax", "tds"),
+             _be_total("fiscal_work_bonus", "Fiscal Work Bonus")],
+            scope="PER_EMPLOYEE"),
+        "BE-325-10": form(
+            "Form 325.10 - Belcotax Summary", "BE_325_10",
+            "The control totals of all 281.10 certificates for the income year, checked against the withholding tax "
+            "declared on the twelve forms 274; due by the end of February after the year.",
+            "Form 325.10 Control Totals",
+            [_be_total("total_fiches", "Number of 281.10 Certificates", field_type="number"),
+             _be_total("total_taxable", "Taxable Remuneration"),
+             _be_total("total_withholding", "Withholding Tax", "tds"),
+             _be_total("total_onss_employee", "Employee Social Security", "esi")]),
+        "BE-ONSS-EMPLOYEE": form(
+            "Employee ONSS Contributions", "BE_ONSS_EMPLOYEE",
+            "Per employee the ONSS base (108% of gross pay for blue-collar workers), the 13.07% employee "
+            "contribution and the social work bonus, from approved payroll.",
+            "Employee ONSS Totals",
+            [count, _be_total("total_onss_base", "ONSS Base"), _be_total("total_onss_employee", "Employee ONSS", "esi"),
+             _be_total("total_social_work_bonus", "Social Work Bonus")],
+            authority="ONSS"),
+        "BE-ONSS-EMPLOYER": form(
+            "Employer ONSS Contributions", "BE_ONSS_EMPLOYER",
+            "Per employee the employer ONSS base, the basic contribution, wage moderation, the special 1.60% "
+            "contribution, fund contributions and the 5.57% quarterly holiday contribution for blue-collar workers.",
+            "Employer ONSS Totals",
+            [count, _be_total("total_employer_base", "Employer ONSS Base"),
+             _be_total("total_employer_onss", "Employer ONSS", "esi"),
+             _be_total("total_holiday_fund", "Holiday Fund (Quarterly)")],
+            authority="ONSS"),
+        "BE-DMFA": form(
+            "DmfA - Quarterly Social Security Declaration", "BE_DMFA",
+            "Per worker line the quarter's ONSS base, employee and employer contributions, from approved payroll "
+            "(corrections in the quarter they relate to), and the DmfA filing's status; due by the last day of the "
+            "month after the quarter.",
+            "DmfA Totals for the Quarter",
+            [count, _be_total("total_onss_employee", "Employee ONSS", "esi"),
+             _be_total("total_employer_onss", "Employer ONSS"), _be_total("total_due", "Total Due to ONSS"),
+             _be_total("filing_status", "Filing Status", field_type="text")],
+            authority="ONSS"),
+        "BE-ONSS-PAYMENT": form(
+            "ONSS Payment Reconciliation", "BE_ONSS_PAYMENT",
+            "The quarter's ONSS liability (employee and employer), the monthly provisions (advances) and the payments "
+            "recorded, and what is still outstanding.",
+            "ONSS Payment Totals",
+            [_be_total("total_liability", "ONSS Liability"), _be_total("total_advances", "Provisions (Advances)"),
+             _be_total("total_paid", "Paid"), _be_total("total_outstanding", "Outstanding")],
+            authority="ONSS"),
+        "BE-HOLIDAY-CONTRIBUTION": form(
+            "Annual Holiday Contribution (Blue-collar)", "BE_HOLIDAY_CONTRIBUTION",
+            "Per blue-collar worker the 5.57% quarterly holiday contribution declared with the DmfA, and the 10.27% "
+            "annual contribution from ONSS's yearly notice (shown as Not recorded until it is recorded).",
+            "Holiday Contribution Totals",
+            [_be_total("total_manual_workers", "Blue-collar Workers", field_type="number"),
+             _be_total("total_holiday_base", "Holiday Base (108%)"),
+             _be_total("total_quarterly_holiday", "Quarterly Contribution (5.57%)")],
+            authority="ONSS"),
+        "BE-SPECIAL-CONTRIBUTIONS": form(
+            "Special Social Security Contributions", "BE_SPECIAL_CONTRIBUTIONS",
+            "The month's special contributions: wage moderation, the special 1.60% contribution, the special "
+            "pension contribution, fund contributions and the social work bonus. The special social security "
+            "contribution (BSZB / CSSS) is settled on the tax assessment and shown as not calculated by payroll.",
+            "Special Contribution Totals",
+            [_be_total("total_wage_moderation", "Wage Moderation"), _be_total("total_special_160", "Special 1.60%"),
+             _be_total("total_pension_special", "Special Pension Contribution"),
+             _be_total("total_funds", "Fund Contributions")],
+            authority="ONSS"),
+    }
+
+
 def be_filing_calendar_2026_2027():
     """(report_type, period_key, period_label, due_date) for Belgium's 2026 and 2027 filings (Belgium forms P1,
     2026-12-31), per the specimen pack's rules: form 274 (Finprof withholding) by the 15th of the month after payment;
