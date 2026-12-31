@@ -178,3 +178,39 @@ def test_a_repeated_employee_and_day_is_stored_once(db, organization):
         res = _save(db, organization, [_row(emp, day, hours="8"), _row(emp, day, hours="6")])
         assert (res["saved"], res["skipped"]) == (1, 1) and "already has a row" in res["skippedDetails"][0]["reason"]
         assert [r.hours for r in db.query(PayrollAttendanceRecord).all()] == ["8"]
+
+
+def test_skip_locked_saves_the_other_employees_and_leaves_the_paid_employee_untouched(db, organization):
+    """Production 2026-12-31: one employee in a Paid run refused the bulk save of all 54. With skip_locked the paid employee's days are left out
+    (and named in lockedSkipped); every other employee is saved. Without it the save is still refused and writes nothing."""
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.models import PayrollAttendanceRecord
+
+    paid, b, c = _employee(db, organization, "P1"), _employee(db, organization, "B1"), _employee(db, organization, "C1")
+    _save(db, organization, [_row(paid, D1, "absent", None)])
+    _run(db, organization, [paid], "Paid", code="SO1PY202601001")
+    rows = [_row(e, d) for e in (paid, b, c) for d in (D1, D2, D3)]
+    with pytest.raises(BadRequestException, match="reopen or correct the run first"):
+        _save(db, organization, rows)
+    assert db.query(PayrollAttendanceRecord).filter(PayrollAttendanceRecord.employee_id.in_([b.id, c.id])).count() == 0
+
+    res = _save(db, organization, rows, skip_locked=True)
+    assert res["saved"] == 6 and res["lockedSkippedDays"] == 3
+    assert len(res["lockedSkipped"]) == 1
+    skipped = res["lockedSkipped"][0]
+    assert skipped["employeeId"] == paid.id and skipped["days"] == 3 and skipped["runCode"] == "SO1PY202601001" and skipped["status"] == "Paid"
+    assert skipped["message"] == ("Emp P1: 3 days not saved. Jan 2026 payroll (SO1PY202601001) is already Paid. Reopen or correct that run to "
+                                  "change this attendance.")
+    kept = db.query(PayrollAttendanceRecord).filter_by(employee_id=paid.id).all()
+    assert [(r.date, r.status) for r in kept] == [(D1, "absent")]             # the paid employee's attendance did not change
+    assert db.query(PayrollAttendanceRecord).filter(PayrollAttendanceRecord.employee_id.in_([b.id, c.id])).count() == 6
+
+
+def test_skip_locked_with_only_locked_employees_saves_nothing_and_still_lists_them(db, organization):
+    from app.modules.payroll.models import PayrollAttendanceRecord
+
+    paid = _employee(db, organization, "P1")
+    _run(db, organization, [paid], "Approved")
+    res = _save(db, organization, [_row(paid, D1), _row(paid, D2)], skip_locked=True)
+    assert res["saved"] == 0 and res["lockedSkippedDays"] == 2 and res["lockedSkipped"][0]["status"] == "Approved"
+    assert db.query(PayrollAttendanceRecord).filter_by(employee_id=paid.id).count() == 0

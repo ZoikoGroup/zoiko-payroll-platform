@@ -2328,6 +2328,10 @@ class BulkAttendanceRequest(BaseModel):
     # days are left exactly as they are. `reason` is written to the audit row of every overwritten day (default "bulk overwrite").
     mode:   str = "overwrite"
     reason: Optional[str] = Field(None, max_length=500)
+    # A day inside an Approved / Authorized / Paid / Closed run can never be changed. False (default): the whole save is refused when any row
+    # would change such a day. True ("Skip locked employees and save the rest"): those employee-days are left out and listed in the result's
+    # lockedSkipped; every other row is saved.
+    skip_locked: bool = False
     # Where the rows come from: "manual" (Bulk Generate, records grid, single-day add) or "csv_import" (Upload Sheet). Each is gated by its own
     # Payroll Policy -> Integrations -> Attendance switch.
     source: str = "manual"

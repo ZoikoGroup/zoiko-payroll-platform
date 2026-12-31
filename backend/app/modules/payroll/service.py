@@ -48636,6 +48636,8 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             "overwritten": 0,
             "skippedExisting": 0,
             "recalculateRuns": [],
+            "lockedSkipped": [],
+            "lockedSkippedDays": 0,
         }
 
     # ── 3. Batch-fetch existing records (single query instead of N) ────
@@ -48658,6 +48660,7 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
     #        would change sits inside an Approved / Authorized / Paid run (hard refusal: nothing is written).
     plan: list = []
     skipped_existing = 0
+    locked_rows: list = []
     for r in to_upsert:
         key = (r["employee_id"], r["date_val"])
         mapped = {k: v for k, v in r.items() if k not in ("employee_id", "date_val")}
@@ -48676,8 +48679,13 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             touched = {e for e, d in changing if e in run_info["employeeIds"] and run_info["periodStart"] <= d <= run_info["periodEnd"]}
             if touched:
                 hit.append({**run_info, "employeeIds": sorted(touched)})
-        if hit:
+        if hit and not getattr(data, "skip_locked", False):
             raise BadRequestException(_locked_run_message(hit))
+        if hit:
+            locked_skipped = _leave_out_locked_days(db, organization_id, plan, hit)
+            plan = [entry for entry in plan if entry[1] not in locked_skipped["pairs"]]
+            changing = [(e, d) for e, d in changing if (e, d) not in locked_skipped["pairs"]]
+            locked_rows = locked_skipped["rows"]
 
     results = []
     sync_actions: list[dict] = []
@@ -48800,7 +48808,40 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
         "overwritten": overwritten,
         "skippedExisting": skipped_existing,
         "recalculateRuns": recalc,
+        "lockedSkipped": locked_rows,
+        "lockedSkippedDays": sum(r["days"] for r in locked_rows),
     }
+
+
+def _leave_out_locked_days(db: Session, organization_id: int, plan: list, hit: list) -> dict:
+    """The skip_locked save: the (employee, day) pairs inside a locked run that the save would change, and one row per employee for the result
+    ({employeeId, name, employeeCode, days, runCode, status, periodStart, periodEnd, message}). Unchanged days are not counted: nothing is written
+    to them either way."""
+    pairs: set = set()
+    per_emp: dict = {}
+    for _r, key, _m, _e, action in plan:
+        if action not in ("create", "update"):
+            continue
+        emp_id, day = key
+        for run_info in hit:
+            if emp_id in run_info["employeeIds"] and run_info["periodStart"] <= day <= run_info["periodEnd"]:
+                pairs.add(key)
+                per_emp.setdefault((emp_id, run_info["runId"]), {"run": run_info, "days": 0})["days"] += 1
+                break
+    from app.core.authz.scopes import organization_scoped
+    names = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id)
+             .filter(PayrollEmployee.id.in_({e for e, _rid in per_emp} or {0})).all()}
+    rows = []
+    for (emp_id, _rid), info in sorted(per_emp.items(), key=lambda kv: ((names.get(kv[0][0]).name if names.get(kv[0][0]) else "") or "", kv[0][1])):
+        run_info, emp = info["run"], names.get(emp_id)
+        label = _locked_run_message([{**run_info, "employeeIds": [emp_id]}]).split(" is already ")[0]
+        name = (emp.name if emp else None) or f"Employee {emp_id}"
+        rows.append({"employeeId": emp_id, "name": name, "employeeCode": emp.employee_code if emp else None, "days": info["days"],
+                     "runCode": run_info["runCode"], "status": run_info["status"], "periodStart": run_info["periodStart"].isoformat(),
+                     "periodEnd": run_info["periodEnd"].isoformat(),
+                     "message": f"{name}: {info['days']} day{'s' if info['days'] != 1 else ''} not saved. {label} is already "
+                                f"{run_info['status']}. Reopen or correct that run to change this attendance."})
+    return {"pairs": pairs, "rows": rows}
 
 
 def import_attendance_xlsx(

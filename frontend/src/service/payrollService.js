@@ -961,10 +961,12 @@ export const getAttendanceBase = getEmployeeRoster;
 // Save attendance + compensation records for a pay period
 // `mode`: "overwrite" (default) replaces existing days; "fill_empty" keeps
 // days that already have a record. `reason` lands on the audit row.
-export const saveAttendanceRecords = async (records, { mode, reason, source } = {}) => {
+// `skipLocked`: days inside an Approved / Paid run are left out (listed in lockedSkipped) instead of refusing the whole save.
+export const saveAttendanceRecords = async (records, { mode, reason, source, skipLocked } = {}) => {
   return await api.post("/api/payroll/attendance/bulk", {
     records,
     ...(mode ? { mode } : {}),
+    ...(skipLocked ? { skip_locked: true } : {}),
     ...(reason ? { reason } : {}),
     ...(source ? { source } : {}),
   });
@@ -1044,14 +1046,14 @@ export const summariseAttendanceRecords = (records) => {
 // progress honestly.
 export const ATTENDANCE_SAVE_BATCH_SIZE = 500;
 
-export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTENDANCE_SAVE_BATCH_SIZE, onProgress, mode, reason, source } = {}) => {
+export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTENDANCE_SAVE_BATCH_SIZE, onProgress, mode, reason, source, skipLocked } = {}) => {
   const total = records.length;
-  const result = { saved: 0, skipped: 0, skippedDetails: [], records: [], overwritten: 0, skippedExisting: 0, recalculateRuns: [] };
+  const result = { saved: 0, skipped: 0, skippedDetails: [], records: [], overwritten: 0, skippedExisting: 0, recalculateRuns: [], lockedSkipped: [] };
   for (let i = 0; i < total; i += batchSize) {
     const batch = records.slice(i, i + batchSize);
     let res;
     try {
-      res = await saveAttendanceRecords(batch, { mode, reason, source });
+      res = await saveAttendanceRecords(batch, { mode, reason, source, skipLocked });
     } catch (err) {
       err.savedCount = result.saved;
       err.totalCount = total;
@@ -1065,6 +1067,14 @@ export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTE
       if (!result.recalculateRuns.some((r) => r.runId === run.runId)) result.recalculateRuns.push(run);
     }
     if (Array.isArray(res?.skippedDetails)) result.skippedDetails.push(...res.skippedDetails);
+    // One employee's locked days can span batches: add them up per employee and run.
+    for (const row of res?.lockedSkipped || []) {
+      const same = result.lockedSkipped.find((r) => r.employeeId === row.employeeId && r.runCode === row.runCode);
+      if (same) {
+        same.days += row.days;
+        same.message = row.message.replace(/: \d+ days? not saved\./, `: ${same.days} day${same.days === 1 ? "" : "s"} not saved.`);
+      } else result.lockedSkipped.push({ ...row });
+    }
     if (Array.isArray(res?.records)) result.records.push(...res.records);
     onProgress?.(Math.min(i + batch.length, total), total);
   }

@@ -2,6 +2,7 @@
 import { useMemo } from "react";
 import { PreviewEmployees, PreviewTotals, ProblemList, Stat } from "./PreviewTables";
 import { formatMinutes } from "./overtimeView";
+import { groupLockedProblems, isLockedProblem } from "./overwriteGuard";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const th = "px-3 py-2 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted whitespace-nowrap";
@@ -37,9 +38,12 @@ export default function BulkPreview({ preview, records }) {
     });
     return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
   }, [preview, records]);
-  const problems = useMemo(() => preview.errors.map((e) => ({
+  // Locked days (an approved / paid run) are one line per employee and run, not one per day.
+  const problems = useMemo(() => groupLockedProblems(preview.errors.map((e) => ({
     Sheet: "", Row: "", Employee: records[e.row]?.name || "", Date: records[e.row]?.date || "", Field: e.field, Reason: e.reason,
-  })), [preview, records]);
+  }))), [preview, records]);
+  const blockingOther = preview.errors.some((e) => e.blocking && !isLockedProblem({ Reason: e.reason }));
+  const lockedOnly = !blockingOther && preview.errors.some((e) => isLockedProblem({ Reason: e.reason }));
 
   return (
     <div className="mt-6 space-y-4" data-testid="bulk-preview">
@@ -48,7 +52,9 @@ export default function BulkPreview({ preview, records }) {
       </h4>
       <PreviewTotals preview={preview} />
       <ProblemList problems={problems} fileName="bulk_attendance_errors.xlsx"
-        title={preview.errors.some((e) => e.blocking) ? "These days can't be saved, and the save is refused until they are left out" : "These days will be skipped"} />
+        title={blockingOther ? "These days can't be saved, and the save is refused until they are left out"
+          : lockedOnly ? "These employees are in an approved payroll run. Their days can't be changed: on Generate, choose \"Skip locked employees and save the rest\""
+            : "These days will be skipped"} />
       <PreviewEmployees employees={preview.employees} />
       <div className="max-h-60 overflow-auto rounded-[12px] border border-border">
         <table className="w-full" data-testid="bulk-preview-days">

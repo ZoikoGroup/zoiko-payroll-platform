@@ -25,7 +25,7 @@ import { calculateDecimalHours, calculateHours, formatHours, formatStandardDay, 
 import ClockTimeInput from "./ClockTimeInput";
 import { attendanceSourceFlags, noAttendanceSource, visibleAttendanceTabs, NO_SOURCE_BANNER, MANUAL_OFF_NOTE, CSV_OFF_NOTE } from "./attendanceSources";
 import { resolveBulkTargetIds, selectableEmployees } from "./employeeSelection";
-import { conflictDecision, recalcBanner } from "./overwriteGuard";
+import { conflictDecision, lockedSkippedNotice, parseOverwriteChoice, recalcBanner } from "./overwriteGuard";
 import { weeklyOffLabel as describeWeeklyOff, weeklyOffResolver } from "./weeklyOff";
 import { useSearchInput } from "../../../utils/useSearchInput";
 
@@ -683,6 +683,7 @@ export default function AttendancePage() {
   async function saveWithOverwriteGuard(records, { promptOnOverwrite = true, reason = "bulk overwrite", source = "manual" } = {}) {
     const { employeeIds, startDate, endDate, dates } = summariseAttendanceRecords(records);
     let mode = "overwrite";
+    let skipLocked = false;
     if (employeeIds.length && startDate) {
       let summary = null;
       try {
@@ -696,11 +697,14 @@ export default function AttendancePage() {
           setOverwritePrompt({ summary, startDate, endDate, resolve: (c) => { setOverwritePrompt(null); resolve(c); } });
         });
         if (choice === "cancel") return null;
-        mode = choice;
+        ({ mode, skipLocked } = parseOverwriteChoice(choice));
       }
     }
-    const result = await saveAttendanceRecordsInBatches(records, { mode, reason, source });
+    const result = await saveAttendanceRecordsInBatches(records, { mode, reason, source, skipLocked });
     setRecalcNotice(recalcBanner(result.recalculateRuns));
+    // Days of employees in an approved / paid run were left out (Skip locked): say exactly whose and why.
+    const lockedNotice = lockedSkippedNotice(result);
+    if (lockedNotice) addToast?.(lockedNotice, "warning");
     // Refreshes the Records / Summary lists that key on it.
     setRecordedScrollKey((k) => k + 1);
     setTimeout(() => loadSummary(0, employeeQuery), 300);
