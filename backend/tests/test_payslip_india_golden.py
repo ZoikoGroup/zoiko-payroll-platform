@@ -19,7 +19,9 @@ def test_india_generic_payslip_pdf_text_is_unchanged(db, organization, monkeypat
     import os
     if os.environ.get("WRITE_PAYSLIP_GOLDEN") == "1":       # re-pin deliberately, after reviewing the diff
         GOLDEN.write_bytes(text.encode("utf-8"))
-    assert text == GOLDEN.read_text(encoding="utf-8")
+    # Compared without line breaks: where a cell wraps depends on the host's font (Arial on Windows, the wider DejaVu on
+    # the Linux CI and production image).
+    assert text.split() == GOLDEN.read_text(encoding="utf-8").split()
 
 
 # ── India payslip layout (ZP-IN-PSL-001, 2026-12-31) ──────────────────────────────────────────────────────────────────
