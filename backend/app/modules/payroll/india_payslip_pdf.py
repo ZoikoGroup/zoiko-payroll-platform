@@ -238,17 +238,34 @@ def check_totals(earnings: list, deductions: list, data: dict) -> None:
                                    short="; ".join(shorts))
 
 
-def _logo_reader(logo_ref: Optional[str]):
-    """An ImageReader for the organisation's uploaded PNG / JPEG logo, or None (no logo, SVG, or unreadable)."""
+def _logo_image(logo_ref: Optional[str], max_width: float, max_height: float):
+    """The organisation's uploaded logo as a platypus Image no larger than max_width x max_height, or None (no logo, SVG,
+    missing or unreadable upload). Every step - reading, decoding, sizing - is inside the guard: a logo never blocks the
+    payslip. The upload is re-encoded as PNG first, so any format Pillow reads (PNG, JPEG, WEBP, CMYK JPEG...) is drawn,
+    and a huge upload is shrunk. (Before 2026-12-31 an ImageReader was handed to platypus Image, which only takes a file
+    name or a file object, so EVERY payslip of an organisation with a logo failed.)"""
     if not logo_ref or str(logo_ref).lower().endswith(".svg"):
         return None
     try:
-        from reportlab.lib.utils import ImageReader
+        from PIL import Image as PILImage
+        from reportlab.platypus import Image
 
         from app.core import object_storage
-        return ImageReader(io.BytesIO(object_storage.read_bytes(logo_ref)))
-    except Exception as exc:                       # a missing upload never blocks the payslip
-        logger.warning("India payslip: organisation logo not drawn (%s)", exc)
+        with PILImage.open(io.BytesIO(object_storage.read_bytes(logo_ref))) as src:
+            img = src.convert("RGBA")
+        img.thumbnail((1200, 1200))
+        iw, ih = img.size
+        if not iw or not ih:
+            return None
+        png = io.BytesIO()
+        img.save(png, format="PNG")
+        png.seek(0)
+        scale = min(max_width / iw, max_height / ih)
+        flowable = Image(png, width=iw * scale, height=ih * scale)
+        flowable.hAlign = "LEFT"
+        return flowable
+    except Exception as exc:                       # a missing or unreadable upload never blocks the payslip
+        logger.warning("India payslip: organisation logo not drawn (%s)", type(exc).__name__)
         return None
 
 
@@ -262,7 +279,7 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     from app.modules.payroll import pdf_fonts
     from app.modules.payroll.money_format import format_money
@@ -304,15 +321,8 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
     story = []
 
     # A. masthead: logo (or the name) | title
-    logo = _logo_reader(logo_ref)
-    if logo is not None:
-        iw, ih = logo.getSize()
-        h = 16 * mm
-        w = min(55 * mm, h * iw / ih if ih else h)
-        left = Image(logo, width=w, height=w * ih / iw if iw else h)
-        left.hAlign = "LEFT"
-    else:
-        left = p(company_name, style("cn", 15, bold, navy))
+    logo = _logo_image(logo_ref, 55 * mm, 16 * mm)
+    left = logo if logo is not None else p(company_name, style("cn", 15, bold, navy))
     month_label = period_start.strftime("%B %Y").upper()
     title = [p("MONTHLY PAYSLIP", style("tt", 20, bold, navy, TA_RIGHT, 23)),
              p(f"INDIA · {month_label}", style("ts", 9.5, bold, muted, TA_RIGHT))]

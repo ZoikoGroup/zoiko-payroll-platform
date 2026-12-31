@@ -147,3 +147,41 @@ def test_india_pdf_refusal_says_basic_hra_special_are_not_set_and_to_fix_them_on
     assert exc.value.short == "Basic, HRA and Special Allowance not set (all ₹0.00); gross is ₹80,000.00"
     with pytest.raises(IndiaPayslipMismatch, match=r"add up to ₹30,000.00, but the gross salary is ₹31,000.00\. Open Employees → Aarav Mehta → Edit"):
         _render(_spec_data(salary=31000, netPay=27800))
+
+
+def test_india_pdf_draws_an_uploaded_logo_in_any_format_and_never_fails_on_a_bad_one(tmp_path):
+    """Production 2026-12-31: every payslip of an organisation WITH a logo failed (an ImageReader was handed to platypus
+    Image). PNG / JPEG / WEBP logos are drawn; a missing or damaged upload falls back to the company name."""
+    from PIL import Image as PILImage
+
+    img = PILImage.new("RGBA", (400, 120), (30, 60, 140, 255))
+    paths = {}
+    for fmt, ext in (("PNG", "png"), ("JPEG", "jpg"), ("WEBP", "webp")):
+        paths[ext] = tmp_path / f"logo.{ext}"
+        (img.convert("RGB") if fmt == "JPEG" else img).save(paths[ext], format=fmt)
+    for ext, path in paths.items():
+        reader, text = _render(_spec_data(), logo_ref=str(path))
+        images = reader.pages[0]["/Resources"].get("/XObject") or {}
+        assert len(images) >= 1, ext                                     # the logo is in the PDF
+        assert "Zoiko Industries Ltd" in text and "₹26,800.00" in text   # the name moves beside the address
+    broken = tmp_path / "broken.png"
+    broken.write_bytes(b"not an image")
+    for ref in (str(broken), str(tmp_path / "missing.png")):
+        _reader, text = _render(_spec_data(), logo_ref=ref)
+        assert "Zoiko Industries Ltd" in text and "₹26,800.00" in text
+
+
+def test_india_payslip_download_works_for_an_organisation_with_a_logo(db, organization, monkeypatch, tmp_path):
+    """The real download path (generate_payslip_pdf_bytes) with Organization.logo_path set, as in production."""
+    from PIL import Image as PILImage
+
+    from app.modules.payroll import service
+    from tests.payslip_pdf_harness import _pdf_text, render_payslip
+
+    item, _pdf, _text = render_payslip(db, organization, monkeypatch, "IN")
+    logo = tmp_path / "org_logo.png"
+    PILImage.new("RGB", (300, 90), (200, 80, 20)).save(logo)
+    organization.logo_path = str(logo)
+    db.commit()
+    pdf = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    assert pdf[:5] == b"%PDF-" and "MONTHLY PAYSLIP" in _pdf_text(pdf)
