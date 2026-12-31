@@ -345,3 +345,140 @@ def form_274_sections(rows: list, period_label: str, frequency, filing: dict, ob
     if totals["withheld"]:
         warnings += payment_check("Form 274", totals["withheld"], summary, "SPF Finances", period_label)
     return {"formSections": sections, "totals": totals, "status": status, "warnings": warnings}
+
+
+# ── Category A: Belcotax 281.10 and 325.10 (P3) ──────────────────────────────
+BOX_CODES_NOTE = ("The amounts are grouped as on the 281.10; the official Belcotax box codes are added when the verified "
+                  "2026 Belcotax content is loaded, so check them against the Belcotax-on-web screen before filing.")
+
+
+def fiche_amounts(row: dict) -> dict:
+    ledger = row["ledger"]
+    return {"gross": money(row.get("gross")), "onssEmployee": money(ledger.get("ONSS_EMPLOYEE")),
+            "socialWorkBonus": money(ledger.get("WORK_BONUS_SOCIAL")),
+            "regularTaxable": money(ledger.get("WITHHOLDING_TAXABLE")),
+            "exceptionalTaxable": money(ledger.get("WITHHOLDING_EXCEPTIONAL_TAXABLE")),
+            "taxable": _taxable(row), "regularTax": money(ledger.get("WITHHOLDING")),
+            "exceptionalTax": money(ledger.get("WITHHOLDING_EXCEPTIONAL")),
+            "withholding": _withheld(row), "fiscalWorkBonus": money(ledger.get("WORK_BONUS_FISCAL"))}
+
+
+def fiche_status(filing: dict, year: int) -> tuple:
+    """(status text, version text, warnings) of the employee's Belcotax 281.10 fiche, keeping its correction lineage."""
+    label = f"income year {year}"
+    if filing and filing.get("kind") == "CANCELLATION":
+        return "Cancelled at Belcotax", f"Version {filing.get('version')} (cancellation)", []
+    status, _receipt, warnings = filing_status(filing, "281.10 fiche", label)
+    if not filing:
+        return status, "-", warnings
+    kind = "correction" if filing.get("kind") == "CORRECTION" else "original"
+    return status, f"Version {filing.get('version')} ({kind})", warnings
+
+
+def form_281_10_sections(row: dict, year: int, filing: dict, year_closed: bool) -> dict:
+    """One employee's 281.10 for the income year: remuneration, social security, work bonus and withholding tax from
+    the committed ledger, and the Belcotax fiche's status and version."""
+    amounts = fiche_amounts(row)
+    status, version, warnings = fiche_status(filing, year)
+    sections = [
+        {"key": "employee", "title": "Employee", "kind": "rows", "rows": [
+            {"key": "name", "label": "Name", "value": row["employeeName"], "type": "text"},
+            {"key": "identifier", "label": "NISS / BIS", "value": row.get("identifierMasked") or NOT_RECORDED,
+             "type": "text"},
+            {"key": "workerClass", "label": "Worker class", "value": worker_label(row.get("workerCategory")),
+             "type": "text"},
+        ]},
+        {"key": "remuneration", "title": f"Remuneration - income year {year}", "kind": "rows", "rows": [
+            {"key": "gross", "label": "Gross remuneration", "value": amounts["gross"], "type": "currency"},
+            {"key": "onssEmployee", "label": "Employee social security (ONSS, after the social work bonus)",
+             "value": amounts["onssEmployee"], "type": "currency"},
+            {"key": "socialWorkBonus", "label": "Social work bonus", "value": amounts["socialWorkBonus"],
+             "type": "currency"},
+            {"key": "regularTaxable", "label": "Taxable remuneration - regular", "value": amounts["regularTaxable"],
+             "type": "currency"},
+            {"key": "exceptionalTaxable", "label": "Taxable remuneration - exceptional (holiday pay, bonuses)",
+             "value": amounts["exceptionalTaxable"], "type": "currency"},
+        ]},
+        {"key": "withholding", "title": "Professional withholding tax", "kind": "rows", "rows": [
+            {"key": "regularTax", "label": "Withholding tax - regular", "value": amounts["regularTax"],
+             "type": "currency"},
+            {"key": "exceptionalTax", "label": "Withholding tax - exceptional", "value": amounts["exceptionalTax"],
+             "type": "currency"},
+            {"key": "withholding", "label": "Total withholding tax", "value": amounts["withholding"],
+             "type": "currency"},
+            {"key": "fiscalWorkBonus", "label": "Fiscal work bonus", "value": amounts["fiscalWorkBonus"],
+             "type": "currency"},
+        ]},
+        {"key": "status", "title": "Belcotax", "kind": "rows", "rows": [
+            {"key": "fiche", "label": "281.10 fiche", "value": status, "type": "text"},
+            {"key": "version", "label": "Version", "value": version, "type": "text"},
+        ]},
+    ]
+    warnings = list(warnings)
+    if not year_closed:
+        warnings.append(warning("INFO", "BE_INCOME_YEAR_OPEN",
+                                f"Income year {year} is not over: the amounts so far. The fiche is prepared and sent "
+                                "after the year ends."))
+    warnings.append(warning("INFO", "BE_BOX_CODES_PENDING", BOX_CODES_NOTE))
+    return {"formSections": sections, "amounts": amounts, "status": status, "warnings": warnings}
+
+
+def form_325_10_sections(rows: list, months: list, fiches: list, year: int, year_closed: bool) -> dict:
+    """325.10 for the income year: the control totals of the 281.10 fiches, each month's withholding tax against the
+    form 274 declared (from Finprof), and how many fiches are prepared, sent and accepted."""
+    fiche_rows = []
+    for r in rows:
+        a = fiche_amounts(r)
+        fiche_rows.append({"employeeId": r["employeeId"], "employeeName": r["employeeName"],
+                           "identifier": r.get("identifierMasked") or NOT_RECORDED, "gross": a["gross"],
+                           "onssEmployee": a["onssEmployee"], "taxable": a["taxable"], "withholding": a["withholding"]})
+    fiche_columns = [["employeeName", "Employee", "text"], ["identifier", "NISS / BIS", "text"],
+                     ["gross", "Gross remuneration", "currency"], ["onssEmployee", "Employee ONSS", "currency"],
+                     ["taxable", "Taxable", "currency"], ["withholding", "Withholding tax", "currency"]]
+    month_columns = [["month", "Month", "text"], ["withheld", "Withheld (payroll)", "currency"],
+                     ["declared", "Declared on form 274", "text"], ["difference", "Difference", "text"]]
+    month_rows, warnings, declared_any = [], [], False
+    for m in months:
+        declared = m.get("declared")
+        diff = None if declared is None else money(m["withheld"] - declared)
+        declared_any = declared_any or declared is not None
+        month_rows.append({"month": m["label"], "withheld": money(m["withheld"]),
+                           "declared": f"{declared:,.2f}" if declared is not None else "Not filed",
+                           "difference": f"{diff:,.2f}" if diff is not None else "-"})
+        if diff:
+            warnings.append(warning("WARNING", "BE_325_274_DIFFERENCE",
+                                    f"{m['label']}: the form 274 declared {declared:,.2f} but payroll withheld "
+                                    f"{m['withheld']:,.2f}. Correct the 274 under {FILINGS_FIX}."))
+    states = {}
+    for f in fiches:
+        key = "Cancelled" if f.get("kind") == "CANCELLATION" else (
+            "Accepted" if f.get("status") in FILED else "Sent" if f.get("status") in SENT else "Prepared")
+        states[key] = states.get(key, 0) + 1
+    totals = {k: money(sum(r[k] for r in fiche_rows)) for k in ("gross", "onssEmployee", "taxable", "withholding")}
+    sections = [
+        {"key": "fiches", "title": f"281.10 fiches - income year {year}", "kind": "table", "columns": fiche_columns,
+         "rows": fiche_rows + ([_total_row(fiche_rows, fiche_columns)] if fiche_rows else [])},
+        {"key": "months", "title": "Withholding tax by month against form 274", "kind": "table",
+         "columns": month_columns, "rows": month_rows},
+        {"key": "control", "title": "Control totals", "kind": "rows", "rows": [
+            {"key": "fiches", "label": "Number of 281.10 fiches", "value": len(fiche_rows), "type": "number"},
+            {"key": "taxable", "label": "Total taxable remuneration", "value": totals["taxable"], "type": "currency"},
+            {"key": "withholding", "label": "Total withholding tax", "value": totals["withholding"],
+             "type": "currency"},
+            {"key": "belcotax", "label": "Belcotax fiches",
+             "value": ", ".join(f"{n} {k.lower()}" for k, n in sorted(states.items())) or "None prepared",
+             "type": "text"},
+        ]},
+    ]
+    if rows and not fiches:
+        warnings.append(warning("WARNING", "BE_BELCOTAX_NOT_BUILT",
+                                f"No 281.10 fiches are prepared for income year {year}. Prepare them after the year "
+                                f"ends under {FILINGS_FIX}."))
+    if rows and not declared_any:
+        warnings.append(warning("INFO", "BE_274_NOT_FILED",
+                                "No form 274 of the year is prepared under Filings & settlement yet, so the months "
+                                "cannot be checked against what was declared."))
+    if not year_closed:
+        warnings.append(warning("INFO", "BE_INCOME_YEAR_OPEN",
+                                f"Income year {year} is not over: the totals so far."))
+    return {"formSections": sections, "totals": {**totals, "fiches": len(fiche_rows)}, "warnings": warnings}

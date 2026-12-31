@@ -630,3 +630,51 @@ def test_belgium_withholding_register_and_274_show_what_payroll_withheld(world):
 
     empty = service.generate_be_274(w.db, w.org, template.id, 2026, 5, actor_id=w.a)
     assert "BE_NO_APPROVED_PAYROLL" in {v["code"] for v in empty.rendered_data["validation"]}
+
+
+# ── Belgium forms P3: 281.10 per employee and 325.10 ─────────────────────────
+def test_belgium_281_10_and_325_10_follow_the_ledger_and_belcotax(world):
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    withheld = _ledger_total(w, "WITHHOLDING", "WITHHOLDING_EXCEPTIONAL")
+    onss = _ledger_total(w, "ONSS_EMPLOYEE")
+
+    template = _active_be_form(w.db, "BE_281_10")
+    fiche = service.generate_be_281_10(w.db, w.org, template.id, w.employee.id, "2026", actor_id=w.a)
+    rows = {r["key"]: r["value"] for s in fiche.rendered_data["formSections"] for r in s["rows"]
+            if s["kind"] == "rows"}
+    assert rows["withholding"] == pytest.approx(withheld) and rows["onssEmployee"] == pytest.approx(onss)
+    assert rows["gross"] == pytest.approx(1000) and rows["fiche"] == "Not filed" and rows["version"] == "-"
+    assert fiche.rendered_data["employees"][0]["values"]["withholding"] == pytest.approx(withheld)
+    assert fiche.rendered_data["dueDate"] == "2027-02-28"
+    codes = {v["code"] for v in fiche.rendered_data["validation"]}
+    assert {"BE_BOX_CODES_PENDING", "BE_FILING_NOT_BUILT"} <= codes
+
+    _bf().build_be_belcotax(w.db, w.org, 2026, None, w.a, today=date(2027, 1, 10))   # prepared after the year
+    w.db.commit()
+    fiche = service.generate_be_281_10(w.db, w.org, template.id, w.employee.id, "2026", actor_id=w.a)
+    rows = {r["key"]: r["value"] for s in fiche.rendered_data["formSections"] for r in s["rows"]
+            if s["kind"] == "rows"}
+    assert rows["fiche"].startswith("Prepared") and rows["version"] == "Version 1 (original)"
+
+    summary_template = _active_be_form(w.db, "BE_325_10")
+    summary = service.generate_be_325_10(w.db, w.org, summary_template.id, 2026, actor_id=w.a)
+    control = {r["key"]: r["value"] for r in _form_section(summary, "control")["rows"]}
+    assert control["fiches"] == 1 and control["withholding"] == pytest.approx(withheld)
+    assert control["belcotax"] == "1 prepared"
+    march = next(r for r in _form_section(summary, "months")["rows"] if r["month"] == "March 2026")
+    assert march["withheld"] == pytest.approx(withheld) and march["declared"] == "Not filed"
+    assert "BE_274_NOT_FILED" in {v["code"] for v in summary.rendered_data["validation"]}
+
+    _registration(w).withholding_declaration_frequency = "MONTHLY"
+    w.db.commit()
+    filing, _obligations = _bf().build_be_withholding(w.db, w.org, "2026-03", None, w.a)
+    filing.payload = {**filing.payload, "totalWithheld": "1.00"}            # a 274 that differs from payroll
+    w.db.commit()
+    summary = service.generate_be_325_10(w.db, w.org, summary_template.id, 2026, actor_id=w.a)
+    march = next(r for r in _form_section(summary, "months")["rows"] if r["month"] == "March 2026")
+    assert march["declared"] == "1.00"
+    diff = [v for v in summary.rendered_data["validation"] if v["code"] == "BE_325_274_DIFFERENCE"]
+    assert diff and diff[0]["fix"] == "filings"

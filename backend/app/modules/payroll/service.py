@@ -56422,3 +56422,94 @@ def generate_be_274(db: Session, organization_id: int, report_template_id: int, 
                       + built["warnings"],
     })
     return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_be_281_10(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                       tax_year: Optional[str] = None, actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium 281.10 for one employee and income year (Category A, Belgium forms P3): remuneration, social security,
+    work bonus and withholding tax from the committed ledger, and the Belcotax fiche's status and version (original,
+    correction or cancellation) from Filings & settlement. Upgrades the earlier BELCOTAX_EMPLOYEE_COPY document."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    year = int(str(tax_year or date.today().year)[:4])
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "BE_281_10")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = [r for r in _be_form_rows(db, organization_id, start, end) if r["employeeId"] == employee.id]
+    row = rows[0] if rows else {"employeeId": employee.id, "employeeName": employee.name, "ledger": {}, "gross": 0,
+                                "identifierMasked": _be_identifier_for_form(db, organization_id, employee.id),
+                                "workerCategory": _be_form_worker(db, organization_id, employee.id, end)
+                                ["workerCategory"]}
+    filing = _be_form_filing(db, organization_id, "BELCOTAX", str(year), subject_key=f"E{employee.id}")
+    built = bsf.form_281_10_sections(row, year, filing, date.today() > end)
+    due, sourced = _be_form_due(db, "BELCOTAX", str(year), bsf.rule_due("281_10", year))
+    amounts = built["amounts"]
+    boxes = {"employee_name": employee.name, "gross": amounts["gross"], "onss_employee": amounts["onssEmployee"],
+             "taxable": amounts["taxable"], "withholding": amounts["withholding"],
+             "fiscal_work_bonus": amounts["fiscalWorkBonus"]}
+    validation = (bsf.employer_checks(employer) + bsf.employee_checks([row]) + bsf.due_note(sourced)
+                  + built["warnings"])
+    if not rows:
+        validation.append(bsf.warning("INFO", "BE_NO_APPROVED_PAYROLL",
+                                      f"No approved Belgium payroll was paid to {employee.name} in {year}."))
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": component_snapshots},
+        "employer": values,
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": {**values, **boxes}}],
+        "taxYear": str(year), "dueDate": due.isoformat(),
+        "formDetails": bsf.employer_details(employer, f"Income year {year}", due)
+                       + [{"key": "employee", "label": "Employee", "value": employee.name}],
+        "formSections": built["formSections"], "validation": validation,
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(year), rendered, actor_id)
+
+
+def _be_identifier_for_form(db: Session, organization_id: int, employee_id: int):
+    from app.modules.payroll import belgium_service as be
+
+    return be._be_identifier_masked(db, organization_id, employee_id)
+
+
+def generate_be_325_10(db: Session, organization_id: int, report_template_id: int, year: int,
+                       actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium 325.10 Belcotax summary for one income year (Category A, Belgium forms P3): the 281.10 control totals,
+    each month's withholding tax against the form 274 declared (Finprof), and the state of the Belcotax fiches."""
+    from app.modules.payroll import belgium_filing as bf
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _do_month_template(db, report_template_id, "BE_325_10", "generate_be_325_10")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = _be_form_rows(db, organization_id, start, end)
+    F = bf._model()
+    finprof = {}
+    for f in (db.query(F).filter(F.organization_id == organization_id, F.form_code == "FINPROF",
+                                 F.period_key.like(f"{year}%")).order_by(F.version, F.id).all()):
+        finprof[f.period_key] = float((f.payload or {}).get("totalWithheld") or 0)        # latest version wins
+    months = []
+    for month in range(1, 13):
+        m_start, m_end = bsf.month_bounds(year, month)
+        withheld = sum(bsf._withheld(r) for r in _be_form_rows(db, organization_id, m_start, m_end))
+        key = bsf.month_key(year, month)
+        months.append({"label": bsf.month_label(year, month), "withheld": withheld, "declared": finprof.get(key)})
+    fiches = [bf.filing_view(f) for f in db.query(F).filter(F.organization_id == organization_id,
+                                                            F.form_code == "BELCOTAX", F.period_key == str(year)).all()]
+    latest = {}
+    for f in sorted(fiches, key=lambda x: (x["version"] or 0, x["id"])):
+        latest[f["subjectKey"]] = f
+    built = bsf.form_325_10_sections(rows, months, list(latest.values()), year, date.today() > end)
+    due, sourced = _be_form_due(db, "BELCOTAX", str(year), bsf.rule_due("325_10", year))
+    totals = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "total_fiches": totals["fiches"],
+                  "total_taxable": totals["taxable"], "total_withholding": totals["withholding"],
+                  "total_onss_employee": totals["onssEmployee"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, f"Income year {year}", due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer) + bsf.employee_checks(rows) + bsf.due_note(sourced)
+                      + built["warnings"] + bsf.no_payroll_note(rows, f"income year {year}"),
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
