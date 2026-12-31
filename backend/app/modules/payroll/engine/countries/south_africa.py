@@ -67,6 +67,9 @@ from types import SimpleNamespace
 
 _COUNTRY = "ZA"
 ZERO = Decimal("0")
+# Pay periods per year (owner decision 2026-12-31: weekly and fortnightly pay are supported like monthly).
+PERIODS_PER_YEAR = {"MONTHLY": Decimal("12"), "WEEKLY": Decimal("52"), "FORTNIGHTLY": Decimal("26")}
+STANDARD_PAY_FREQUENCIES = tuple(PERIODS_PER_YEAR)
 HUNDRED = Decimal("100")
 TWELVE = Decimal("12")
 
@@ -270,7 +273,9 @@ def resolve_applicability(ctx: PayrollContext, profile, pack: _Pack) -> dict:
     if ctx.pay_date is None:
         pack.block("pay_date", "payment date is a first-class rule-pack key")
     supported = [f.strip() for f in pack.require_text("za_supported_pay_frequencies").split(",") if f.strip()]
-    frequency = _upper(ctx.pay_frequency)
+    if pack.standard:                         # weekly / fortnightly use the same tables divided by 52 / 26
+        supported += [f for f in STANDARD_PAY_FREQUENCIES if f not in supported]
+    frequency = _upper(ctx.pay_frequency or "Monthly")
     if frequency not in supported:
         pack.block("pay_frequency",
                    f"{ctx.pay_frequency!r} pay is not certified (supported: {', '.join(supported)}); weekly "
@@ -444,17 +449,17 @@ def _annual_tax(slabs, annual_taxable: Decimal, pack: _Pack):
 
 
 def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decimal, rnd, tax_year: dict,
-                 applicability: dict, annual_payment: Decimal = ZERO) -> dict:
+                 applicability: dict, annual_payment: Decimal = ZERO, periods: Decimal = TWELVE) -> dict:
     # Retirement fund contribution deduction (spec §2) — PENDING_G1 algorithm.
     contribution = _dec(getattr(ctx, "za_retirement_fund_contribution", None))
     if contribution < ZERO:
         pack.block("za_retirement_fund_contribution", "the retirement fund contribution is negative")
     pct_limit = remuneration * pack.require_pct("za_retirement_deduction_pct", "employee") / HUNDRED
-    cap_limit = pack.require_amount("za_retirement_annual_cap") / TWELVE
+    cap_limit = pack.require_amount("za_retirement_annual_cap") / periods
     retirement_deduction = min(contribution, pct_limit, cap_limit)
     annual_payment = min(max(annual_payment, ZERO), remuneration)
     monthly_taxable = remuneration - annual_payment - retirement_deduction
-    annual_taxable = monthly_taxable * TWELVE
+    annual_taxable = monthly_taxable * periods
     slabs = getattr(ctx, "slabs", None)
     annual_tax, band_info = _annual_tax(slabs, annual_taxable, pack)
 
@@ -467,7 +472,7 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
         rebates.append(("tertiary", pack.require_amount("za_rebate_tertiary")))
     rebate_total = sum((amount for _n, amount in rebates), ZERO)
     annual_after_rebates = max(annual_tax - rebate_total, ZERO)
-    monthly_before_mtc = rnd(annual_after_rebates / TWELVE)
+    monthly_before_mtc = rnd(annual_after_rebates / periods)
     annual_payment_tax = ZERO
     if annual_payment > ZERO:
         with_payment, _band = _annual_tax(slabs, max(annual_taxable, ZERO) + annual_payment, pack)
@@ -499,6 +504,8 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
             pack.block("za_medical_dependants", "dependants are recorded but the employee is not a medical "
                                                 "scheme member — contradictory facts")
         mtc = ZERO
+    if periods != TWELVE:                     # the credit is a monthly amount: the same yearly credit per period
+        mtc = rnd(mtc * TWELVE / periods)
     mtc_applied = min(mtc, monthly_before_mtc)
     voluntary = _dec(_fact(ctx, profile, "za_voluntary_additional_paye"))
     if voluntary < ZERO:
@@ -508,7 +515,7 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
     return {
         "paye": paye, "annualTaxAfterRebates": annual_after_rebates,
         "trace": {
-            "method": METHOD, "methodNote": METHOD_NOTE,
+            "method": METHOD, "methodNote": METHOD_NOTE, "periodsPerYear": str(periods),
             "remuneration": str(remuneration),
             "retirementContribution": str(contribution),
             "retirementDeduction": str(retirement_deduction),
@@ -528,7 +535,7 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
 
 
 # ── UIF and SDL (spec §2, §4) ───────────────────────────────────────────────
-def compute_uif(ctx: PayrollContext, profile, pack: _Pack, base: Decimal, rnd) -> dict:
+def compute_uif(ctx: PayrollContext, profile, pack: _Pack, base: Decimal, rnd, periods: Decimal = TWELVE) -> dict:
     excluded = _fact(ctx, profile, "za_uif_excluded")
     director = _fact(ctx, profile, "za_is_director") is True
     if director and excluded is None and pack.standard:
@@ -543,6 +550,8 @@ def compute_uif(ctx: PayrollContext, profile, pack: _Pack, base: Decimal, rnd) -
         return {"employee": ZERO, "employer": ZERO,
                 "trace": {"status": "EXCLUDED", "reason": reason, "base": str(base)}}
     ceiling = pack.require_amount("za_uif_monthly_ceiling")
+    if periods != TWELVE:                     # the same yearly ceiling per period: weekly R4,087.38, fortnightly R8,174.77
+        ceiling = rnd(ceiling * TWELVE / periods)
     capped = min(base, ceiling)
     employee = rnd(capped * pack.require_pct("za_uif", "employee") / HUNDRED)
     employer = rnd(capped * pack.require_pct("za_uif", "employer") / HUNDRED)
@@ -800,9 +809,10 @@ def calculate(ctx: PayrollContext) -> dict:
 
     annual_payment = sum((_dec(line["counted"]) for line in paye_base["lines"]
                           if line["component"] in ANNUAL_PAYMENT_COMPONENTS), ZERO)
+    periods = PERIODS_PER_YEAR.get(applicability["frequency"], TWELVE)
     paye = compute_paye(ctx, profile, pack, paye_base["base"], rnd, tax_year, applicability,
-                        annual_payment=annual_payment)
-    uif = compute_uif(ctx, profile, pack, uif_base["base"], rnd)
+                        annual_payment=annual_payment, periods=periods)
+    uif = compute_uif(ctx, profile, pack, uif_base["base"], rnd, periods=periods)
     sdl = compute_sdl(pack, sdl_base["base"], rnd, applicability["registration"])
     retirement = _dec(getattr(ctx, "za_retirement_fund_contribution", None))
 
@@ -824,7 +834,13 @@ def calculate(ctx: PayrollContext) -> dict:
         "qualifying_month_no": getattr(ctx, "za_eti_qualifying_month_no", None),
         "pack": pack, "slabs": getattr(ctx, "slabs", None), "rnd": rnd,
     }
-    if registered_eti is True and eligible_eti is True:
+    if registered_eti is True and eligible_eti is True and periods != TWELVE:
+        # ETI is worked out per calendar month; a weekly / fortnightly payslip does not claim it on its own.
+        eti = _eti.blocked_result("ETI is claimed per calendar month: for weekly or fortnightly pay it is not "
+                                  "calculated on each payslip - work out the month's claim for the EMP201",
+                                  month_no=eti_inputs["qualifying_month_no"], paid_hours=eti_inputs["paid_hours"],
+                                  rnd=rnd)
+    elif registered_eti is True and eligible_eti is True:
         try:
             eti_base = obligation_base("ETI", components, classes, pack)
             eti = _eti.compute_eti(remuneration=eti_base["base"], **eti_inputs)
@@ -845,7 +861,7 @@ def calculate(ctx: PayrollContext) -> dict:
                     labour_rates[key] = SimpleNamespace(flat_amount=value)
     labour = _labour.validate_za_labour(
         hours=getattr(ctx, "za_hours", None), ordinary_pay=_dec(ctx.basic),
-        annual_remuneration=_dec(ctx.gross) * TWELVE, overtime_paid=_dec(ctx.overtime), rate_map=labour_rates)
+        annual_remuneration=_dec(ctx.gross) * periods, overtime_paid=_dec(ctx.overtime), rate_map=labour_rates)
     _block_on(pack, "za_labour", labour)
     net_before = _dec(ctx.gross) - paye_applied - uif["employee"] - retirement
     deductions = _labour.evaluate_za_deductions(getattr(ctx, "za_deduction_orders", None), net_before,

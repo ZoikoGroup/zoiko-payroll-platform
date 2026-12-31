@@ -180,6 +180,15 @@ def test_calc_inputs_carry_the_attendance_bonus_and_rewards_not_other_compensati
     assert inputs["za_attendance_bonus"] == "4500.00"            # bonus + rewards; other compensation is ordinary pay
 
 
+def test_weekly_and_fortnightly_runs_accept_south_africa_employees():
+    from app.modules.payroll import service
+
+    service._check_run_schedule_countries("Weekly", ["ZA"])          # no refusal
+    service._check_run_schedule_countries("Fortnightly", ["ZA"])
+    with pytest.raises(Exception, match="Semi-Monthly"):
+        service._check_run_schedule_countries("SemiMonthly", ["ZA"])
+
+
 def test_calc_inputs_ignore_a_profile_for_another_country(db, organization):
     employee = _employee(db, organization)
     _profile(db, organization, employee, country_code="KE")

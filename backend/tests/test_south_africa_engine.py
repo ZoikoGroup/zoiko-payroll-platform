@@ -194,6 +194,31 @@ def test_regular_extra_pay_is_annualised_with_the_salary():
     assert za.calculate(ctx)["tds"] == Decimal("14736.08")
 
 
+def test_fortnightly_pay_uses_26_periods_and_the_fortnightly_uif_ceiling():
+    # R24,000 a fortnight = R624,000 a year -> R141,547 after the rebate / 26 = R5,444.12; UIF ceiling R8,174.77.
+    out = za.calculate(_f1_context(pay_frequency="Fortnightly", gross="24000", basic="24000"))
+    assert out["tds"] == Decimal("5444.12")
+    assert out["employee_esi"] == Decimal("81.75")
+    assert out["employer_payroll_tax"] == Decimal("240.00")
+
+
+def test_weekly_medical_credit_and_retirement_cap_are_per_week():
+    out = za.calculate(_f1_context(pay_frequency="Weekly", gross="12000", basic="12000", za_statutory_profile={
+        "za_employment_type": "STANDARD", "za_tax_residency": "RESIDENT", "za_is_director": False,
+        "za_medical_scheme_member": True, "za_medical_dependants": 0, "za_uif_excluded": False}))
+    paye = out["za_result"]["trace"]["paye"]
+    assert paye["medicalCreditApplied"] == "86.77"          # R376 x 12 / 52
+    assert out["tds"] == Decimal("2635.29")                 # R2,722.06 - R86.77
+
+
+def test_weekly_pay_still_blocks_in_strict_pack_verification():
+    ctx = _f1_context(pay_frequency="Weekly", gross="12000", basic="12000")
+    ctx.za_standard_values = False                          # the pack row lists MONTHLY only
+    with pytest.raises(za.ZACalculationBlockedError) as exc:
+        za.calculate(ctx)
+    assert exc.value.key == "pay_frequency"
+
+
 def test_attendance_bonus_is_named_bonus_inside_gross_and_never_beyond_it():
     ctx = _f1_context(gross="60000", basic="50000", za_attendance_bonus="10000")
     pack = za._Pack(ctx.rate_map, None, standard=True, pay_date=ctx.pay_date)

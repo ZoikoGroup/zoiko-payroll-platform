@@ -30049,8 +30049,8 @@ _RUN_SCHEDULE_LABELS = {"Monthly": "Monthly", "Weekly": "Weekly", "Fortnightly":
 # Fortnightly leaves out UK (no fortnightly NI bands) and BS/GY/TT/BB (only
 # weekly or monthly contribution ceilings); Semi-Monthly is US only.
 _RUN_SCHEDULE_COUNTRIES = {
-    "Weekly": frozenset({"AU", "UK", "US", "IE", "BS", "BB", "KY", "DO", "GY", "JM", "TT", "PR"}),
-    "Fortnightly": frozenset({"AU", "US", "IE", "KY", "DO", "JM", "PR"}),
+    "Weekly": frozenset({"AU", "UK", "US", "IE", "BS", "BB", "KY", "DO", "GY", "JM", "TT", "PR", "ZA"}),
+    "Fortnightly": frozenset({"AU", "US", "IE", "KY", "DO", "JM", "PR", "ZA"}),
     "SemiMonthly": frozenset({"US"}),
 }
 
