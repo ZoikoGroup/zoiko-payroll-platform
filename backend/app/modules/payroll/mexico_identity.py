@@ -22,7 +22,7 @@ from app.core.exceptions import BadRequestException
 
 TOKEN_VERSION = "v1"
 _FALLBACK_LABEL = b"zoiko-payroll/mx-identity-token/v1"
-KEY_MISSING_MESSAGE = ("MX_IDENTITY_TOKEN_KEY is not configured — Mexican identifiers cannot be stored outside "
+KEY_MISSING_MESSAGE = ("MX_IDENTITY_TOKEN_KEY is not configured — Mexico identifiers cannot be stored outside "
                        "development/test without a dedicated token key (Secret Manager).")
 
 

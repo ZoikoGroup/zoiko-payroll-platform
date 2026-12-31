@@ -642,7 +642,7 @@ def saudi_arabia_pack_golden_check(
                                              JurisdictionPack.pack_type == "tax").first()
     if pack is None:
         from fastapi import HTTPException, status as http_status
-        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Saudi tax pack not found")
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Saudi Arabia tax pack not found")
     return {"packId": pack.pack_id, "version": pack.version, **saudi_arabia_service.pack_golden_check(db, pack)}
 
 
@@ -3779,7 +3779,7 @@ def get_germany_pack_contributions(
 
     pack = db.query(JurisdictionPack).filter(JurisdictionPack.id == pack_id).first()
     if pack is None or (pack.jurisdiction_country or "").upper() != "DE":
-        raise HTTPException(status_code=404, detail="No German pack with that id.")
+        raise HTTPException(status_code=404, detail="No Germany pack with that id.")
     return germany_overview.germany_contribution_rows(db, pack)
 
 
@@ -3801,7 +3801,7 @@ def get_germany_wage_tax_tariff(
     if pack_id is not None:
         pack = db.query(JurisdictionPack).filter(JurisdictionPack.id == pack_id).first()
         if pack is None or (pack.jurisdiction_country or "").upper() != "DE":
-            raise HTTPException(status_code=404, detail="No German pack with that id.")
+            raise HTTPException(status_code=404, detail="No Germany pack with that id.")
     return germany_overview.germany_wage_tax_tariff(pack=pack)
 
 

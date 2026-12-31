@@ -137,7 +137,7 @@ def za_due_date(db: Session, organization_id: int, period_key: str):
                 .filter(PayrollHoliday.organization_id == organization_id, PayrollHoliday.country == ZA,
                         PayrollHoliday.date >= date(due.year, 1, 1), PayrollHoliday.date <= date(due.year, 12, 31))}
     if not holidays:
-        return None, (f"no South African public-holiday calendar is recorded for {due.year}; the EMP201 due date "
+        return None, (f"no South Africa public-holiday calendar is recorded for {due.year}; the EMP201 due date "
                       "is not assumed")
     while due.weekday() >= 5 or due in holidays:
         due -= timedelta(days=1)

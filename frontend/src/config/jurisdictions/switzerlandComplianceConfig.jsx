@@ -27,7 +27,7 @@ export const switzerlandComplianceConfig = {
           <CHParameterTab {...props} keys={isCantonPack ? CH_CANTON_KEYS : CH_FEDERAL_KEYS}
             description={isCantonPack
               ? "This canton pack's scaffold rows — QST model, QST tariff file, FAK child/education amounts and the FAK employee share. The federal scalar rows (AHV/IV/EO/ALV, BVG thresholds…) live in the federal pack — select \"Switzerland — federal pack\" above."
-              : "Federal statutory scalar rows — AHV/IV/EO/ALV rates, the ALV/UVG ceilings, the BVG entry threshold / coordination deduction / upper and minimum coordinated salary, the FAK federal minimums, the EO parental share and daily cap, and the Swiss 5-Rappen rounding rule. The engine reads them from the Active federal pack."} />
+              : "Federal statutory scalar rows — AHV/IV/EO/ALV rates, the ALV/UVG ceilings, the BVG entry threshold / coordination deduction / upper and minimum coordinated salary, the FAK federal minimums, the EO parental share and daily cap, and the Switzerland 5-Rappen rounding rule. The engine reads them from the Active federal pack."} />
         );
       },
     },

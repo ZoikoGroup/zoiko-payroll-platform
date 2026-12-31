@@ -338,7 +338,7 @@ def build_loonaangifte_return(
         lines_data = _period_lines(db, organization_id, period_start, period_end,
                                    corrected=return_type == "CORRECTION", previous_return_id=correction_of_id)
         if return_type == "REGULAR" and not lines_data:
-            raise FilingError("no committed Dutch payroll in this period — file a NIL or ZERO return instead (NL-040)")
+            raise FilingError("no committed Netherlands payroll in this period — file a NIL or ZERO return instead (NL-040)")
     totals = _totals(lines_data)
 
     ret = PayrollNlLoonaangifteReturn(

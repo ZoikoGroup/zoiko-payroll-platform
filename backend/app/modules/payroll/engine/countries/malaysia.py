@@ -104,7 +104,7 @@ def calculate(ctx: PayrollContext) -> dict:
     if pay_date is None:
         pay_date = end
     if pay_date is None:
-        raise MYCalculationBlockedError(E.PAY_DATE_MISSING, "the pay date decides every Malaysian rule", org)
+        raise MYCalculationBlockedError(E.PAY_DATE_MISSING, "the pay date decides every Malaysia rule", org)
     pack = MyPack(ctx.rate_map, ctx.slabs, org, pay_date)
     if start is None or end is None or end < start:
         # Owner decision 2026-12-11 (nobody blocked; the run preview passes no period): the calendar month of the

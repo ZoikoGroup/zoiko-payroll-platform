@@ -20,7 +20,7 @@ def _empty(db, country):
     return pack
 
 
-@pytest.mark.parametrize("country, adjective", [("BE", "Belgian"), ("MY", "Malaysian"), ("PL", "Polish")])
+@pytest.mark.parametrize("country, adjective", [("BE", "Belgium"), ("MY", "Malaysia"), ("PL", "Poland")])
 def test_the_empty_pack_message_is_plain(db, country, adjective):
     hook = jurisdiction_hooks.get(country, "pack_activation_refusal")
     import inspect

@@ -1197,7 +1197,7 @@ def _mx_payslip(db: Session, org_id: int, payslip_id: int):
 
     _data, item, run = service.get_payslip_by_id(db, payslip_id, org_id)
     if (item.country_code or "").upper() != "MX":
-        raise BadRequestException(f"payslip {payslip_id} is not a Mexican payslip")
+        raise BadRequestException(f"payslip {payslip_id} is not a Mexico payslip")
     return item, run
 
 

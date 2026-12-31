@@ -17,7 +17,7 @@ export default function MXNoPolicyPage() {
       <div className="rounded-xl border border-border bg-surface p-5">
         <h1 className="text-[18px] font-semibold text-foreground">Mexico has no policy pack</h1>
         <p className="mt-2 text-[13px] text-foreground-secondary">
-          No Mexican calculation reads a Super Admin policy pack, so none can be authored here.
+          No Mexico calculation reads a Super Admin policy pack, so none can be authored here.
         </p>
         <ul className="mt-3 flex list-disc flex-col gap-1 pl-5 text-[13px] text-foreground-secondary">
           <li>Statutory content (ISR, IMSS, INFONAVIT, minimum wages, benefit floors, state ISN) is in the Mexico

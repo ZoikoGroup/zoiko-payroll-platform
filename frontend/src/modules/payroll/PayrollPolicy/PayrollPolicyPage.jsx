@@ -788,7 +788,7 @@ export default function PayrollPolicyPage() {
             <div className="mt-5 rounded-[12px] border border-border p-3" data-testid="policy-za-card">
               <p className="text-[13px] font-semibold text-foreground">South Africa payroll</p>
               <p className="text-[11px] text-foreground-muted mt-0.5">
-                South African employees are paid their whole monthly salary as Basic (there is no separate allowance split). Statutory deductions are
+                South Africa employees are paid their whole monthly salary as Basic (there is no separate allowance split). Statutory deductions are
                 PAYE (employee tax withheld), UIF (an employee and a separate employer contribution) and, for the employer, the Skills Development Levy (SDL)
                 where the employer is liable and not exempt. COIDA (workers&apos; compensation) is handled according to your South Africa employer registration.
                 Rates, ceilings and effective dates come from the South Africa statutory pack, not from this policy; see Compliance &gt; South Africa Compliance Centre.

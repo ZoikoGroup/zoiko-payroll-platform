@@ -60,7 +60,7 @@ LINE_TYPES = (
     ("INFONAVIT_EMPLOYER_PAYABLE", "CREDIT", "Employer INFONAVIT housing owed, by registration"),
     ("INFONAVIT_CREDIT_PAYABLE", "CREDIT", "INFONAVIT credit withheld from workers, by registration"),
     ("ISN_PAYABLE", "CREDIT", "State payroll tax (ISN) owed, by state"),
-    ("OTHER_DEDUCTIONS_PAYABLE", "CREDIT", "Other employee deductions (not computed by the Mexican engine)"),
+    ("OTHER_DEDUCTIONS_PAYABLE", "CREDIT", "Other employee deductions (not computed by the Mexico engine)"),
 )
 _SIDE = {code: side for code, side, _ in LINE_TYPES}
 _ORDER = {code: n for n, (code, _, _) in enumerate(LINE_TYPES)}

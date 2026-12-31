@@ -20,7 +20,7 @@ HOOK_NAMES = ("calc_inputs", "before_run_transition", "statutory_profile_errors"
               "pack_activation_refusal", "retention_settings", "service_registry_transition", "statutory_summary",
               "statutory_editors", "template_activation_refusal", "pack_holidays", "payment_treatment",
               "payslip_hold_view")
-G21 = "Belgium: employee records cannot be deleted until Belgian statutory retention rules are approved (spec §15)."
+G21 = "Belgium: employee records cannot be deleted until Belgium statutory retention rules are approved (spec §15)."
 
 
 def _be_pack(db, status="Draft", pack_type="tax", pack_id="BE-TEST"):
@@ -255,7 +255,7 @@ def test_invalid_belgian_iban_is_refused_without_echo(be_strategy, iban):
     with pytest.raises(BadRequestException) as raised:
         be_strategy.validate({"iban": iban})
     text = str(getattr(raised.value, "detail", None) or raised.value)
-    assert "Belgian IBAN" in text and iban not in text
+    assert "Belgium IBAN" in text and iban not in text
 
 
 def test_bank_routing_uses_the_belgian_iban_over_sepa():
@@ -302,7 +302,7 @@ def test_type_a_hooks_fail_closed(db):
         jh.call("BE", "statutory_profile_values", db, None, None, None)
     # Phase 3A: an unseeded BE pack is refused; editors are a set (see test_belgium_super_admin.py).
     pack = _be_pack(db, pack_id="BE-EMPTY")
-    assert "no Belgian statutory rows yet" in jh.call("BE", "pack_activation_refusal", db, pack)
+    assert "no Belgium statutory rows yet" in jh.call("BE", "pack_activation_refusal", db, pack)
     assert jh.call("BE", "template_activation_refusal", db, SimpleNamespace(jurisdiction_country="BE"), 1) is None
     assert jh.call("BE", "statutory_editors", db, pack) == set()
     # Block B3 (D13): Belgian payslips leave the generic bank file; they are paid

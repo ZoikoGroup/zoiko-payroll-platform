@@ -490,7 +490,7 @@ def test_a_worker_with_no_profile_and_no_employer_profile_gets_a_payslip(db, ch)
     attrs = snap["frozenContext"]["attrs"]
     assert attrs["ch_qst_subject"] == "NO" and attrs["ch_work_canton"] == "CH-ZH"
     notes = " | ".join(attrs["ch_derived_notes"])
-    assert "No Swiss statutory profile in force" in notes and "No Swiss employer profile in force" in notes
+    assert "No Switzerland statutory profile in force" in notes and "No Switzerland employer profile in force" in notes
     assert D(str(item.net_pay)) > 0
 
 

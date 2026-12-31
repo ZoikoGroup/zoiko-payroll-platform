@@ -64,7 +64,7 @@ class BeIdentifierError(ValueError):
 def normalise(identifier_type: str, raw) -> str:
     """Canonical digits for one identifier type (format only, G-16)."""
     if identifier_type not in IDENTIFIER_TYPES:
-        raise BeIdentifierError("unknown Belgian identifier type")
+        raise BeIdentifierError("unknown Belgium identifier type")
     if not isinstance(raw, str):
         raise BeIdentifierError(f"{identifier_type} must be text")
     value = _SEPARATORS.sub("", raw)

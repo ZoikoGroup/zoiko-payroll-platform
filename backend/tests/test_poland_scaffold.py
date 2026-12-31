@@ -142,8 +142,8 @@ def test_pesel_and_nip_are_vault_only(pl_strategy, key):
 
 
 @pytest.mark.parametrize("payload, message", [
-    ({"passport_number": "AB1234567", "iban": PL_IBAN_BAD_CHECK}, "Polish IBAN"),
-    ({"passport_number": "AB1234567", "iban": DE_IBAN}, "Polish IBAN"),
+    ({"passport_number": "AB1234567", "iban": PL_IBAN_BAD_CHECK}, "Poland IBAN"),
+    ({"passport_number": "AB1234567", "iban": DE_IBAN}, "Poland IBAN"),
 ])
 def test_invalid_polish_employee_is_refused_without_echoing_the_value(pl_strategy, payload, message):
     from app.core.exceptions import BadRequestException

@@ -323,7 +323,7 @@ def _clean_data(record_type: str, data: dict) -> dict:
     if record_type == "CA_T4A_PAYMENT":
         province = str(data.get("province") or "").strip().upper() or None
         if province and province not in CA_PROVINCES:
-            raise BadRequestException("The province must be a Canadian province or territory code, e.g. ON or QC.")
+            raise BadRequestException("The province must be a Canada province or territory code, e.g. ON or QC.")
         number = re.sub(r"[\s-]", "", str(data.get("recipientNumber") or ""))
         if number and not re.fullmatch(r"\d{9}([A-Z]{2}\d{4})?", number.upper()):
             raise BadRequestException("The recipient's number must be a 9-digit SIN or a business number "

@@ -265,7 +265,7 @@ export default function FranceStatutoryReferencePanel({ pack, onReload }) {
           </p>
           {pendingG1Missing.length > 0 && (
             <p className="mt-3 rounded-lg border border-warning/40 bg-warning-light px-3 py-2 text-[11px] text-foreground">
-              Pending G1 sign-off (added, but must be confirmed by a French payroll specialist before this pack goes Active):{" "}
+              Pending G1 sign-off (added, but must be confirmed by a France payroll specialist before this pack goes Active):{" "}
               {pendingG1Missing.map((e) => e.label).join(", ")}.
             </p>
           )}

@@ -41,7 +41,7 @@ export default function CHTaxabilityTab({ addToast }) {
     setBusy(true);
     try {
       const out = await applyStandardSwissClassification();
-      addToast?.(`Standard Swiss classification applied: ${out?.created ?? 0} rule(s) created, ${out?.skipped ?? 0} already existed.`, "success");
+      addToast?.(`Standard Switzerland classification applied: ${out?.created ?? 0} rule(s) created, ${out?.skipped ?? 0} already existed.`, "success");
       setConfirmStandard(false); load();
     } catch (e) { setError(e?.message || "Could not apply the standard classification."); }
     finally { setBusy(false); }
@@ -76,15 +76,15 @@ export default function CHTaxabilityTab({ addToast }) {
         <div>
           <h3 id="ch-class-heading" className="text-sm font-semibold text-foreground">Earning classification</h3>
           <p className="text-xs text-foreground-muted">
-            Which pay items count toward each Swiss insurance (AHV, IV, EO, ALV, UVG, BVG, KTG) and withholding tax
-            (QST). Click <b>Apply standard Swiss classification</b> once — every regular pay item counts. Add a rule
+            Which pay items count toward each Switzerland insurance (AHV, IV, EO, ALV, UVG, BVG, KTG) and withholding tax
+            (QST). Click <b>Apply standard Switzerland classification</b> once — every regular pay item counts. Add a rule
             only to change one; it applies from its effective date.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => setConfirmStandard(true)} disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-60">
-            <Wand2 size={13} /> Apply standard Swiss classification
+            <Wand2 size={13} /> Apply standard Switzerland classification
           </button>
           <button type="button" onClick={() => setShowCreate(true)}
             className="rounded-lg border border-border px-3 py-2 text-xs font-semibold text-foreground-secondary hover:bg-surface-muted">
@@ -97,7 +97,7 @@ export default function CHTaxabilityTab({ addToast }) {
         <div className="rounded-xl border border-primary/30 bg-primary/5 p-4">
           <p className="text-xs text-foreground">
             This makes basic salary, housing allowance, special allowance, overtime, bonuses / extras and every named
-            allowance count toward AHV, IV, EO, ALV, UVG, BVG, KTG and QST, for all Swiss organisations, from
+            allowance count toward AHV, IV, EO, ALV, UVG, BVG, KTG and QST, for all Switzerland organisations, from
             1 January 2026. Bonuses and extras are treated as one-off (aperiodic) for QST. Rules you already have are
             kept as they are.
           </p>
@@ -134,7 +134,7 @@ export default function CHTaxabilityTab({ addToast }) {
           </thead>
           <tbody className="divide-y divide-border-light">
             {rows.length === 0 ? (
-              <tr><td colSpan={7} className="px-3 py-6 text-center text-foreground-disabled">No classification rules yet — click Apply standard Swiss classification.</td></tr>
+              <tr><td colSpan={7} className="px-3 py-6 text-center text-foreground-disabled">No classification rules yet — click Apply standard Switzerland classification.</td></tr>
             ) : rows.map((r) => (
               <tr key={r.id}>
                 <td className="px-3 py-2 font-mono text-foreground">{r.taxComponent}</td>

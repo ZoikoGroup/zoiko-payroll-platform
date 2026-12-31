@@ -88,7 +88,7 @@ def transition_br_service_registry(db: Session, target: str, reason: str, actor_
 
 def br_activation_evidence_refusal(db: Session, pack) -> Optional[str]:
     return (f"Brazil pack activation is refused: the Brazil statutory content and golden vectors are {_NOT_BUILT}. "
-            "No Brazilian pack can be activated until its evidence (G1–G8) is in place.")
+            "No Brazil pack can be activated until its evidence (G1–G8) is in place.")
 
 
 def statutory_editors(db: Session, pack) -> set:

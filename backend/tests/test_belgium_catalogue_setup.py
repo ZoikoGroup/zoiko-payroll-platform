@@ -90,7 +90,7 @@ def test_refused_outside_draft(db, status):
 def test_refused_without_reason_for_a_complete_catalogue_and_for_another_country(db, seeded):
     with pytest.raises(BadRequestException, match="reason is required"):
         bes.be_set_up_catalogue(db, _pack(db).id, ADMIN, "  ")
-    with pytest.raises(BadRequestException, match="already holds the full Belgian catalogue"):
+    with pytest.raises(BadRequestException, match="already holds the full Belgium catalogue"):
         bes.be_set_up_catalogue(db, seeded.id, ADMIN, REASON)
     with pytest.raises(NotFoundException):
         bes.be_set_up_catalogue(db, _pack(db, "PL-SYNTH", country="PL").id, ADMIN, REASON)

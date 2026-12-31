@@ -103,7 +103,7 @@ def _canton2(canton: str) -> str:
     text = (canton or "").strip().upper()
     code = text[3:] if text.startswith("CH-") else text
     if code not in CANTONS:
-        raise QstTariffError(f"{canton!r} is not a Swiss canton")
+        raise QstTariffError(f"{canton!r} is not a Switzerland canton")
     return code
 
 

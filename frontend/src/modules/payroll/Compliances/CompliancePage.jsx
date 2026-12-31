@@ -65,7 +65,7 @@ const COMPLIANCE_TAB_KEYS = {
   za: "South Africa Compliance Centre",
   it: "Italy Employer Profile",
   nl: "Netherlands Compliance Centre",
-  ch: "Swiss Employer Profile",
+  ch: "Switzerland Employer Profile",
 };
 
 function regionsLabel(regions = []) {
@@ -158,7 +158,7 @@ export default function CompliancePage() {
   // rate cards/tariff files are platform data managed by Super Admin, not per
   // organization), so the US-centric "Tax Configuration" base tab is omitted
   // for CH rather than left hitting the US fallback.
-  const CH_EMPLOYER_TAB = "Swiss Employer Profile";
+  const CH_EMPLOYER_TAB = "Switzerland Employer Profile";
   // Saudi Arabia-only tab (Compliance Centre, with GOSI inside), same pattern.
   const SA_TAB = "Saudi Arabia Compliance Centre";
   // stored as a code or a name ("CH" / "Switzerland") — normalized either way

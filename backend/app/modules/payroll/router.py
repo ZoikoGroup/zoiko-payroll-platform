@@ -5963,7 +5963,7 @@ def preview_sa_correction(
                                         PayslipItem.organization_id == current_user.organization_id).first()
     if item is None or (item.country_code or "").upper() != saudi_arabia_service.SA:
         from fastapi import HTTPException, status as http_status
-        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Saudi payslip not found")
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Saudi Arabia payslip not found")
     snapshot = item.sa_calculation_snapshot or {}
     frozen = snapshot.get("frozenContext")
     if not frozen:

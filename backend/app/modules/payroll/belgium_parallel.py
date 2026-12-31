@@ -168,7 +168,7 @@ def _be_parallel_import(db: Session, organization_id: int, import_id: int):
     I = _be_parallel_models().PayrollBeParallelImport
     row = db.query(I).filter(I.id == import_id, I.organization_id == organization_id).first()
     if row is None:
-        raise NotFoundException("Belgian parallel import")
+        raise NotFoundException("Belgium parallel import")
     return row
 
 
@@ -176,7 +176,7 @@ def _be_parallel_difference(db: Session, organization_id: int, difference_id: in
     D = _be_parallel_models().PayrollBeParallelDifference
     row = db.query(D).filter(D.id == difference_id, D.organization_id == organization_id).first()
     if row is None:
-        raise NotFoundException("Belgian parallel difference")
+        raise NotFoundException("Belgium parallel difference")
     return row
 
 
@@ -232,7 +232,7 @@ def import_be_parallel(db: Session, organization_id: int, data: dict, actor_id) 
                               snapshot={k: getattr(r, k) for k in stored}), r.employee_code, r.legal_entity_id)
              for r in be_rows]
     if not items:
-        raise BadRequestException("The run has no Belgian payslips.")
+        raise BadRequestException("The run has no Belgium payslips.")
     entities = {entity for _item, _code, entity in items}
     by_code = {str(code or "").strip(): item for item, code, _entity in items}
     tolerance = be_parallel_tolerances(db, organization_id, run.pay_date)
@@ -289,7 +289,7 @@ def accept_be_parallel_difference(db: Session, organization_id: int, difference_
     row = _be_parallel_difference(db, organization_id, difference_id)
     if row.status != "EXPLAINED":
         raise BadRequestException("Only an EXPLAINED difference is accepted.")
-    require_four_eyes(row.explained_by_id, actor_id, "Accepting a Belgian parallel-run difference", db=db,
+    require_four_eyes(row.explained_by_id, actor_id, "Accepting a Belgium parallel-run difference", db=db,
                       entity_type="be_parallel_difference", entity_id=row.id, current_status=row.status)
     row.status, row.approved_by_id, row.approved_at = "ACCEPTED", actor_id, datetime.utcnow()
     db.flush()
@@ -305,7 +305,7 @@ def accept_be_parallel_import(db: Session, organization_id: int, import_id: int,
         raise BadRequestException(f"The import is {row.status}.")
     if not be_parallel_summary(db, organization_id, import_id)["clean"]:
         raise BadRequestException("Every row must match and every difference be accepted first.")
-    require_four_eyes(row.created_by_id, actor_id, "Accepting a Belgian parallel cycle", db=db,
+    require_four_eyes(row.created_by_id, actor_id, "Accepting a Belgium parallel cycle", db=db,
                       entity_type="be_parallel_import", entity_id=row.id, current_status=row.status)
     row.status, row.approved_by_id, row.approved_at = "ACCEPTED", actor_id, datetime.utcnow()
     db.flush()

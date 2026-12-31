@@ -2279,7 +2279,7 @@ def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(d
     recon = {r["item"]: r["amount"] for r in t4s_sections["reconciliation"]["rows"]}
     assert (recon["Employer CPP (incl. CPP2)"], recon["Employer EI"], recon["Difference"]) == (250.0, 112.0, -158.0)
     assert {w["code"] for w in summary["validation"]} == {"QC_EMPLOYEES"}
-    with pytest.raises(BadRequestException, match="no finalized Canadian payroll paid in 2025"):
+    with pytest.raises(BadRequestException, match="no finalized Canada payroll paid in 2025"):
         service.generate_ca_t4_summary(db, organization.id, t4s_template.id, 2025)
     with pytest.raises(BadRequestException, match="payroll program account.*Payroll is not affected"):
         ca_reports.require_payroll_account("T4 Summary", {})
@@ -4759,7 +4759,7 @@ def test_ca_rq_payment_and_t4a_records_are_checked(db, organization):
     with pytest.raises(BadRequestException, match="at least one amount paid"):
         records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
                        data={"recipientName": "Pierre Lavoie", "box022": 100})
-    with pytest.raises(BadRequestException, match="province must be a Canadian province"):
+    with pytest.raises(BadRequestException, match="province must be a Canada province"):
         records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
                        data={"recipientName": "Pierre Lavoie", "province": "XX", "box048": 8400})
     saved = records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
@@ -4814,7 +4814,7 @@ def test_ca_cpp_ei_reconciliation_checks_matching_and_yearly_maximums(db, organi
     again = service.generate_ca_cpp_ei_reconciliation(db, organization.id, template.id, 2026).rendered_data
     row = {r["employee"]: r for r in {s["key"]: s for s in again["formSections"]}["pension"]["rows"]}["Aiden Campbell"]
     assert row["check"] == "Mismatch – employer should equal employee"
-    with pytest.raises(BadRequestException, match="no finalized Canadian payroll paid in 2025"):
+    with pytest.raises(BadRequestException, match="no finalized Canada payroll paid in 2025"):
         service.generate_ca_cpp_ei_reconciliation(db, organization.id, template.id, 2025)
 
 

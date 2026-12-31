@@ -25,7 +25,7 @@ function Readiness({ packId }) {
       <div className="flex items-center gap-2">
         <h3 id="se-readiness-heading" className="text-sm font-semibold text-foreground">Release gates</h3>
         <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${ready ? "bg-success-light text-success" : "bg-warning-light text-warning"}`}>
-          {ready ? "Ready to activate" : "Not ready — live Swedish payroll stays disabled"}
+          {ready ? "Ready to activate" : "Not ready — live Sweden payroll stays disabled"}
         </span>
       </div>
       <ul className="divide-y divide-border-light rounded-xl border border-border">

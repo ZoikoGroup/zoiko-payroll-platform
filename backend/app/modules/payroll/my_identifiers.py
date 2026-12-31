@@ -57,7 +57,7 @@ def normalise(identifier_type: str, raw) -> str:
     from app.modules.payroll.employee_validation import my_member_no_format_ok, my_nric_is_valid, my_tin_format_ok
 
     if identifier_type not in IDENTIFIER_TYPES:
-        raise MyIdentifierError("unknown Malaysian identifier type")
+        raise MyIdentifierError("unknown Malaysia identifier type")
     if not isinstance(raw, str):
         raise MyIdentifierError(f"{identifier_type} must be text")
     value = re.sub(r"[\s-]", "", raw).upper()
@@ -121,9 +121,9 @@ def vault_owner(organization_id: int, employee_id: int, identifier_type: str, va
     if vault_id is None:
         raise MyIdentifierError("a vault id is required to bind identifier ciphertext")
     if employee_id is None:
-        raise MyIdentifierError("a Malaysian identifier needs its employee")
+        raise MyIdentifierError("a Malaysia identifier needs its employee")
     if identifier_type not in IDENTIFIER_TYPES:
-        raise MyIdentifierError("unknown Malaysian identifier type")
+        raise MyIdentifierError("unknown Malaysia identifier type")
     return (f"org={int(organization_id)}/employee={int(employee_id)}/"
             f"type={identifier_type.lower()}/vault={int(vault_id)}")
 

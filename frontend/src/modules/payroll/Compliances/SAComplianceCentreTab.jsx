@@ -132,7 +132,7 @@ function GOSIRegistration({ employees }) {
         <div className="flex items-end"><button type="submit" className={btn}>Preview GOSI calculation</button></div>
       </form>
       {messages}
-      <p className="text-[11px] text-foreground-muted">NON_SAUDI and DOMESTIC workers have no Saudi pension (Occupational Hazards only). For SAUDI workers the cohort comes from the joining date when not recorded (before 3 Jul 2024: legacy, otherwise new); the evidence reference is optional.</p>
+      <p className="text-[11px] text-foreground-muted">NON_SAUDI and DOMESTIC workers have no Saudi Arabia pension (Occupational Hazards only). For SAUDI workers the cohort comes from the joining date when not recorded (before 3 Jul 2024: legacy, otherwise new); the evidence reference is optional.</p>
       {profiles.length > 0 && (
         <div className={card}>
           <p className="mb-2 text-[13px] font-semibold text-foreground">Existing statutory profiles</p>

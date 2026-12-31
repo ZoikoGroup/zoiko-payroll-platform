@@ -414,14 +414,14 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "health_insurance_status", label: "Health insurance (PUBLIC or PRIVATE)", type: "select", upper: true, choices: ["PUBLIC", "PRIVATE"] },
     { key: "health_fund_code", label: "Health fund code (as registered in Compliance)", type: "text", upper: true, pattern: /^[A-Za-z0-9_.-]{2,40}$/, error: "Health fund code is the code registered under Compliance > Germany > Health funds." },
     { key: "children_count", label: "Children (0 if none)", type: "text", placeholder: "0", pattern: /^\d{1,2}$/, error: "Children must be a whole number (0 if none)." },
-    { key: "iban", label: "IBAN", type: "text", placeholder: "DE + 20 digits", required: true, upper: true, strip: " ", pattern: /^DE\d{20}$/, error: "German IBAN must be DE followed by 20 digits." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "DE + 20 digits", required: true, upper: true, strip: " ", pattern: /^DE\d{20}$/, error: "Germany IBAN must be DE followed by 20 digits." },
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
   ],
   FR: [
     { key: "nir", label: "NIR", type: "text", placeholder: "15 digits", required: true, strip: " ", pattern: /^\d{15}$/, error: "NIR must be exactly 15 digits." },
     { key: "siret", label: "SIRET", type: "text", placeholder: "14 digits", strip: " ", pattern: /^\d{14}$/, error: "SIRET must be exactly 14 digits." },
     { key: "nif", label: "NIF (transfert)", type: "text", upper: true, strip: " ", pattern: /^[0-9A-Z]{12}$/, error: "FV/IFU-style foreign tax identifier is not valid (12 alphanumeric)." },
-    { key: "iban", label: "IBAN", type: "text", placeholder: "FR + 25 characters", upper: true, strip: " ", pattern: /^FR\d{12}[0-9A-Z]{11}\d{2}$/, error: "French IBAN must be FR followed by 25 characters (12 digits, 11 alphanumeric, 2 digits)." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "FR + 25 characters", upper: true, strip: " ", pattern: /^FR\d{12}[0-9A-Z]{11}\d{2}$/, error: "France IBAN must be FR followed by 25 characters (12 digits, 11 alphanumeric, 2 digits)." },
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
     // Facts payroll used to assume; now collected, and payroll blocks when one is missing (mirrors FREmployeeValidation).
     { key: "cadre", label: "Cadre", type: "select", upper: true, choices: ["YES", "NO"], aliases: { yes: "YES", no: "NO", cadre: "YES", "non-cadre": "NO" }, error: "Cadre must be YES or NO." },
@@ -444,7 +444,7 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "sector_wage_order", label: "Sector Wage Order", type: "select", choices: ["NONE", "ERO", "SEO"] },
     { key: "emergency_week", label: "Emergency Tax Week (no RPN yet)", type: "text", placeholder: "1", strip: " ", pattern: /^([1-9]|[1-4]\d|5[0-3])$/, error: "Emergency week must be a whole number from 1 to 53 (1 for the first pay period without an RPN)." },
     { key: "myfuturefund_status", label: "MyFutureFund Status (as notified by NAERSA)", type: "select", upper: true, choices: ["NOT_ENROLLED", "ENROLLED", "SELF_EMPLOYED", "RETIRED", "SUSPENDED", "EXEMPT"] },
-    { key: "iban", label: "IBAN", type: "text", placeholder: "IE + 20 characters", upper: true, strip: " ", pattern: /^IE\d{2}[A-Z]{4}\d{6}\d{8}$/, check: ibanPassesMod97, error: "Irish IBAN must be 22 characters: IE, 2 check digits, a 4-letter bank code, the 6-digit sort code and the 8-digit account number (e.g. IE29 AIBK 9311 5212 3456 78), with valid check digits." }, // privacy-scan: allow (published IBAN-registry example)
+    { key: "iban", label: "IBAN", type: "text", placeholder: "IE + 20 characters", upper: true, strip: " ", pattern: /^IE\d{2}[A-Z]{4}\d{6}\d{8}$/, check: ibanPassesMod97, error: "Ireland IBAN must be 22 characters: IE, 2 check digits, a 4-letter bank code, the 6-digit sort code and the 8-digit account number (e.g. IE29 AIBK 9311 5212 3456 78), with valid check digits." }, // privacy-scan: allow (published IBAN-registry example)
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
   ],
   // Caribbean production jurisdictions (2026-09-21, fields added
@@ -520,7 +520,7 @@ export const COUNTRY_FIELD_SPECS = {
   // (SG-029). Mirrors backend SGEmployeeValidation; SHG takes authority/HR
   // fund codes, never race/religion attributes (SG-015).
   SE: [
-    { key: "swedish_id_number", label: "Personnummer / coordination number", type: "text", placeholder: "YYYYMMDD-XXXX", upper: true, strip: " ", pattern: /^(\d{6}|\d{8})[-+]?\d{4}$/, error: "Swedish identity number must be YYMMDD or YYYYMMDD followed by 4 digits (personnummer or coordination number), optionally separated by - (or + for a person aged 100 or over)." },
+    { key: "swedish_id_number", label: "Personnummer / coordination number", type: "text", placeholder: "YYYYMMDD-XXXX", upper: true, strip: " ", pattern: /^(\d{6}|\d{8})[-+]?\d{4}$/, error: "Sweden identity number must be YYMMDD or YYYYMMDD followed by 4 digits (personnummer or coordination number), optionally separated by - (or + for a person aged 100 or over)." },
     { key: "employer_reference", label: "Employer Reference", type: "text", upper: true, pattern: /^[A-Za-z0-9-]{3,32}$/, error: "Employer Reference must be 3-32 letters, digits or hyphens." },
     { key: "residence_municipality_code", label: "Residence municipality code", type: "text", placeholder: "0180", pattern: /^\d{4}$/, error: "Residence municipality must be the 4-digit Skatteverket municipality code (SE-002 — never derived from workplace location)." },
     // Payroll facts (generated from the backend): the first declaration creates the SE statutory profile.
@@ -576,7 +576,7 @@ export const COUNTRY_FIELD_SPECS = {
       error: "AHV number must be the 13-digit AHV/AVS number 756.XXXX.XXXX.XX from the AHV insurance card.",
     },
     // Salary account (backend bank_routing.py ROUTING_FIELDS.CH).
-    { key: "iban", label: "IBAN", type: "text", placeholder: "CH + 19 characters", upper: true, strip: " ", pattern: /^CH\d{2}\d{5}[A-Z0-9]{12}$/, check: ibanPassesMod97, error: "Swiss IBAN must be CH, 2 check digits, a 5-digit bank clearing number and 12 characters, with valid check digits." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "CH + 19 characters", upper: true, strip: " ", pattern: /^CH\d{2}\d{5}[A-Z0-9]{12}$/, check: ibanPassesMod97, error: "Switzerland IBAN must be CH, 2 check digits, a 5-digit bank clearing number and 12 characters, with valid check digits." },
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
     // Payroll facts (generated from the backend): the first declaration creates the CH statutory profile.
     ...REGISTRY_FIELD_SPECS.CH,
@@ -586,7 +586,7 @@ export const COUNTRY_FIELD_SPECS = {
   SA: [
     { key: "identity_type", label: "Identity type", type: "select", required: true, choices: ["NATIONAL_ID", "IQAMA"] },
     { key: "national_id_iqama", label: "National ID / Iqama", type: "text", placeholder: "10 digits", required: true, strip: " -", pattern: /^[12]\d{9}$/, check: saIdPassesCheck, error: "National ID (starts with 1) or Iqama (starts with 2) must be 10 digits, match the identity type and pass the check digit." },
-    { key: "iban", label: "IBAN", type: "text", placeholder: "SA + 22 characters", upper: true, strip: " ", pattern: /^SA\d{4}[A-Z0-9]{18}$/, check: ibanPassesMod97, error: "Saudi IBAN must be SA, 2 check digits, a 2-digit bank code and 18 characters, with valid check digits." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "SA + 22 characters", upper: true, strip: " ", pattern: /^SA\d{4}[A-Z0-9]{18}$/, check: ibanPassesMod97, error: "Saudi Arabia IBAN must be SA, 2 check digits, a 2-digit bank code and 18 characters, with valid check digits." },
     // Payroll facts (generated from the backend): the first declaration creates the SA statutory profile (2026-12-10).
     ...REGISTRY_FIELD_SPECS.SA,
   ],
@@ -594,7 +594,7 @@ export const COUNTRY_FIELD_SPECS = {
   // same check runs here so a typo is caught at entry.
   NL: [
     { key: "bsn", label: "BSN (Burgerservicenummer)", type: "text", placeholder: "9 digits", required: true, strip: ". -", pattern: /^\d{9}$/, check: bsnPassesElfproef, error: "BSN must be the 9-digit Burgerservicenummer and pass the eleven-test — check it against the identity document." },
-    { key: "iban", label: "IBAN", type: "text", placeholder: "NL + 16 characters", upper: true, strip: " ", pattern: /^NL\d{2}[A-Z]{4}\d{10}$/, check: ibanPassesMod97, error: "Dutch IBAN must be NL, 2 check digits, a 4-letter bank code and 10 digits, with valid check digits." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "NL + 16 characters", upper: true, strip: " ", pattern: /^NL\d{2}[A-Z]{4}\d{10}$/, check: ibanPassesMod97, error: "Netherlands IBAN must be NL, 2 check digits, a 4-letter bank code and 10 digits, with valid check digits." },
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
     // Payroll facts (generated from the backend): the first declaration creates the NL statutory profile.
     ...REGISTRY_FIELD_SPECS.NL,
@@ -655,7 +655,7 @@ export const COUNTRY_FIELD_SPECS = {
     ...REGISTRY_FIELD_SPECS.PL,
     { key: "passport_number", label: "Passport number (if no PESEL)", type: "text", placeholder: "6–20 letters/digits", upper: true, strip: " -", pattern: /^[A-Z0-9]{6,20}$/, error: "Passport number must be 6–20 letters/digits." },
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.PL).
-    { key: "iban", label: "IBAN", type: "text", placeholder: "PL + 26 digits", upper: true, strip: " ", pattern: /^PL\d{26}$/, check: ibanPassesMod97, error: "Polish IBAN must be PL followed by 26 digits with a valid check digit." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "PL + 26 digits", upper: true, strip: " ", pattern: /^PL\d{26}$/, check: ibanPassesMod97, error: "Poland IBAN must be PL followed by 26 digits with a valid check digit." },
   ],
   // Malaysia — mirrors backend MYEmployeeValidation. NRIC / TIN / EPF / SOCSO
   // numbers are held ONLY in the encrypted identifier vault and refused here.
@@ -674,7 +674,7 @@ export const COUNTRY_FIELD_SPECS = {
     // Optional Belgian facts (2026-12-11): blank = white-collar 495, joint committee 200, indefinite, 38 h.
     ...REGISTRY_FIELD_SPECS.BE,
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.BE).
-    { key: "iban", label: "IBAN", type: "text", placeholder: "BE + 14 digits", upper: true, strip: " ", pattern: /^BE\d{14}$/, check: ibanPassesMod97, error: "Belgian IBAN must be BE followed by 14 digits with a valid check digit." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "BE + 14 digits", upper: true, strip: " ", pattern: /^BE\d{14}$/, check: ibanPassesMod97, error: "Belgium IBAN must be BE followed by 14 digits with a valid check digit." },
   ],
   // United Arab Emirates — mirrors backend AEEmployeeValidation exactly.
   // Statutory values live in the AE pack; these are the routing facts only.
@@ -768,7 +768,7 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "irpf_voluntary_rate", label: "Voluntary higher IRPF rate (%)", type: "text", placeholder: "15",
       pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Voluntary IRPF rate must be a percentage such as 15 or 15.5." },
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.ES).
-    { key: "iban", label: "IBAN", type: "text", placeholder: "ES + 22 digits", upper: true, strip: " ", pattern: /^ES\d{22}$/, check: ibanPassesMod97, error: "Spanish IBAN must be ES followed by 22 digits with a valid check digit." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "ES + 22 digits", upper: true, strip: " ", pattern: /^ES\d{22}$/, check: ibanPassesMod97, error: "Spain IBAN must be ES followed by 22 digits with a valid check digit." },
   ],
   // Hong Kong — mirrors backend HKEmployeeValidation (the server also checks
   // the HKID check digit). Collected only for IR56 forms / eMPF (HK-022).

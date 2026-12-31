@@ -2368,7 +2368,7 @@ def _refuse_ch_legacy_taxability_write(country: Optional[str]) -> None:
     # edited or deleted): only the /compliance/switzerland/taxability-rules
     # routes may write them.
     if (country or "").upper() == "CH":
-        raise BadRequestException("Swiss taxability rules are governed — use /compliance/switzerland/taxability-rules.")
+        raise BadRequestException("Switzerland taxability rules are governed — use /compliance/switzerland/taxability-rules.")
 
 
 def list_taxability_rules(db: Session, country: Optional[str] = None, tax_component: Optional[str] = None) -> List[TaxabilityRule]:
@@ -4782,7 +4782,7 @@ def get_church_tax_matrix() -> dict:
             "(GermanyChurchTaxException — see /compliance/germany/church-tax-exceptions), not by editing "
             "this hardcoded per-Land matrix, which remains correct and unchanged for the ordinary case. "
             "Fresh primary-source research located a Tier-2-corroborated (multiple independent reputable "
-            "German tax-advisory publishers directly quoting the same official circular reference numbers, "
+            "Germany tax-advisory publishers directly quoting the same official circular reference numbers, "
             "stable 2016-2026 — see docs/PHASE_8AM_..._REPORT.md) confirmation that the Diocese of Mainz's "
             "Baden-Württemberg enclave (encompassing Bad Wimpfen, PLZ 74206) applies a 9% Roman Catholic "
             "Kirchensteuer rate, not Baden-Württemberg's general 8%. An employee only resolves this "
@@ -10603,7 +10603,7 @@ def activate_jurisdiction_pack_hotfix(
         # ZP-SE-ENG-001 §14: four-eyes is REQUIRED for country-content
         # activation, and hotfix mode exists to self-approve — so Sweden has
         # no hotfix path at all (the SG "PROHIBITED" policy, fixed).
-        refusal = ("Sweden hotfix activation is not permitted — Swedish statutory content must be activated "
+        refusal = ("Sweden hotfix activation is not permitted — Sweden statutory content must be activated "
                    "through the normal four-eyes path (ZP-SE-ENG-001 §14).")
         _audit_refusal(db, JurisdictionPack, "jurisdiction_pack", pack_row_id, "Active", actor_id, refusal,
                        path="hotfix")
@@ -10613,7 +10613,7 @@ def activate_jurisdiction_pack_hotfix(
         # and approval needs QA plus content / evidence / VERIFIED sources
         # (mexico_service.mx_pack_approval_refusal) — hotfix self-approves, so it
         # would skip both. No Mexico hotfix: the full four-eyes path only.
-        refusal = ("Mexico hotfix activation is not permitted — Mexican statutory content is activated only through "
+        refusal = ("Mexico hotfix activation is not permitted — Mexico statutory content is activated only through "
                    "the normal four-eyes path (Draft → In Review → QA → Approved by a second Super Admin → Active).")
         _audit_refusal(db, JurisdictionPack, "jurisdiction_pack", pack_row_id, "Active", actor_id, refusal,
                        path="hotfix")
@@ -10961,7 +10961,7 @@ _PAYSLIP_ITEM_JSON_FIELD_CATALOG = {
         "ie_calculation_snapshot.pension.employee_prsc": ("PRSC Additional Pension (Employee)", "currency", True),
         "ie_calculation_snapshot.pension.employer_prsc": ("PRSC Additional Pension (Employer)", "currency", True),
         "ie_calculation_snapshot.employee_total": ("Total Employee Statutory Deductions", "currency", True),
-        "ie_calculation_snapshot.tax_year": ("Irish Tax Year", "text", False),
+        "ie_calculation_snapshot.tax_year": ("Ireland Tax Year", "text", False),
         "ie_calculation_snapshot.labour.nmw_band": ("NMW Age Band Applied", "text", False),
         "ie_calculation_snapshot.labour.nmw_rate": ("NMW Hourly Rate Applied", "currency", True),
         "ie_calculation_snapshot.labour.effective_hourly": ("Effective Hourly Pay (NMW check)", "currency", True),
@@ -11501,7 +11501,7 @@ _EMPLOYER_PROFILE_FIELD_CATALOG = {
     "ca_rq_identification_number": ("Revenu Québec Identification Number", "text", False),
     "ca_neq": ("Québec Enterprise Number (NEQ)", "text", False),
     # Australia (Australia reports P1, 2026-12-24): same registration-ID route as Canada.
-    "au_abn": ("Australian Business Number (ABN)", "text", False),
+    "au_abn": ("Australia Business Number (ABN)", "text", False),
     "au_bms_id": ("STP Software / BMS ID", "text", False),
 }
 
@@ -20143,7 +20143,7 @@ def generate_sa_wps_wage_file(db: Session, organization_id: int, report_template
                          "grossPay": float(item.gross_pay or 0), "netPay": float(net)})
             if not bank["iban"]:
                 issues.append({"employeeId": item.employee_id, "employeeName": item.employee_name,
-                               "code": _sa.SA_WPS_OBSERVATION_MISSING_BANK, "description": "No Saudi IBAN recorded."})
+                               "code": _sa.SA_WPS_OBSERVATION_MISSING_BANK, "description": "No Saudi Arabia IBAN recorded."})
             if net <= 0:
                 issues.append({"employeeId": item.employee_id, "employeeName": item.employee_name,
                                "code": _sa.SA_WPS_OBSERVATION_NON_POSITIVE_NET,
@@ -20246,7 +20246,7 @@ def generate_sa_gosi_register(db: Session, organization_id: int, report_template
             "paidAt": liability.paid_at.isoformat() if liability.paid_at else None,
             "paymentReference": liability.payment_reference},
         "notes": ["Paid through SADAD within the first 15 days of the following month."]
-                 + ([] if due else ["The Saudi pack in force carries no GOSI due day, so no due date is shown."])
+                 + ([] if due else ["The Saudi Arabia pack in force carries no GOSI due day, so no due date is shown."])
                  + ([] if liability else ["The GOSI liability for this month has not been built yet (Saudi Arabia → "
                                           "GOSI liabilities), so the payment status is not shown."]),
         "knownGaps": ["Branches come from the GOSI employer profile in force (one branch per employer profile); "
@@ -20339,7 +20339,7 @@ def generate_sa_gosi_wage_amendment(db: Session, organization_id: int, report_te
     rendered.update({
         "amendments": rows,
         "notes": ["Each change of the registered contributory wage must be amended with GOSI, effective-dated, with the "
-                  "GOSI reference recorded on the employee's Saudi profile."],
+                  "GOSI reference recorded on the employee's Saudi Arabia profile."],
     })
     return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
 
@@ -20482,7 +20482,7 @@ def generate_ch_ahv_fak_annual(db: Session, organization_id: int, report_templat
         "compensationOffices": ahv["receivers"], "familyAllowanceFunds": fak["receivers"],
         "corrections": ahv["corrections"] + fak["corrections"],
         "dueDate": ch_ahv_annual_due_date(year).isoformat(),
-        "notes": (["No compensation office / FAK fund is assigned on the Swiss entity profile for: "
+        "notes": (["No compensation office / FAK fund is assigned on the Switzerland entity profile for: "
                    + ", ".join(unmapped)] if unmapped else [])
                  + ["Follows the compensation office's receiver / domain contract; periodic reporting is per office."],
     }, actor_id)
@@ -21611,7 +21611,7 @@ def generate_ca_t4_summary(db: Session, organization_id: int, report_template_id
     rows = report_finalized_payslips(db, organization_id, start, end, country_codes=ca_reports.CA_PAYSLIP_COUNTRY_CODES)
     if not rows:
         raise BadRequestException(
-            f"T4 Summary can't be produced: there is no finalized Canadian payroll paid in {year}. Approve this "
+            f"T4 Summary can't be produced: there is no finalized Canada payroll paid in {year}. Approve this "
             "year's payroll run(s) under Payroll → Runs, then generate again. Payroll is not affected."
         )
     payments = [p for p in statutory_records.active_records(db, organization_id, "CA_REMITTANCE_PAYMENT")
@@ -21774,7 +21774,7 @@ def generate_ca_cpp_ei_reconciliation(db: Session, organization_id: int, report_
     rows, provinces = _ca_rows_and_provinces(db, organization_id, start, end)
     if not rows:
         raise BadRequestException(
-            f"CPP / EI reconciliation can't be produced: there is no finalized Canadian payroll paid in {year}. "
+            f"CPP / EI reconciliation can't be produced: there is no finalized Canada payroll paid in {year}. "
             "Approve this year's payroll run(s) under Payroll → Runs, then generate again. Payroll is not affected."
         )
     maximums = _ca_contribution_maximums(db, organization_id, year)
@@ -25616,7 +25616,7 @@ def _ch_refuse_locked_run(run: PayrollRun, country: Optional[str]) -> None:
         return
     if PAYROLL_STATUS_ORDER.index(run.status) >= PAYROLL_STATUS_ORDER.index(PayrollStatus.APPROVED):
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-            f"This run is {PayrollStatus(run.status).value}: Swiss payslips cannot be added or recalculated "
+            f"This run is {PayrollStatus(run.status).value}: Switzerland payslips cannot be added or recalculated "
             "once a run is Approved."))
 
 
@@ -25631,13 +25631,13 @@ def _ch_before_run_transition(db: Session, run: PayrollRun, next_status, actor_i
         blocks = _switzerland_service.ch_run_preflight(db, run)
         if blocks:
             raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-                "Swiss preflight blocks approval: " + "; ".join(
+                "Switzerland preflight blocks approval: " + "; ".join(
                     f"{b['key']} (employee {b['employeeId']})" for b in blocks[:10])))
         return
     if next_status in (PayrollStatus.AUTHORIZED, PayrollStatus.PAID):
         if run.approved_by is None:
             raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-                "Swiss payroll cannot be authorized or paid before it is approved."))
+                "Switzerland payroll cannot be authorized or paid before it is approved."))
         _ch_verify_run_approval(db, run, actor_id)
 
 
@@ -25647,7 +25647,7 @@ def _ch_after_run_approved(db: Session, run: PayrollRun, actor_id) -> None:
     fp = _switzerland_service.ch_approval_fingerprint(db, run)
     record_tax_audit(db, actor_id=actor_id, action="create", entity_type=_switzerland_service.CH_APPROVAL_ENTITY,
                      entity_id=run.id, legal_reference="CH spec - Step 12 run approval", new_value=fp,
-                     reason="Swiss approval bound to its inputs / rule hashes / scheme versions / payslip values",
+                     reason="Switzerland approval bound to its inputs / rule hashes / scheme versions / payslip values",
                      auto_commit=False)
     db.commit()
 
@@ -25659,7 +25659,7 @@ def _ch_verify_run_approval(db: Session, run: PayrollRun, actor_id=None) -> None
     stored = _switzerland_service.ch_stored_approval(db, run)
     if stored is None:
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-            "No Swiss approval fingerprint is recorded for this run - return it to Review and approve it again."))
+            "No Switzerland approval fingerprint is recorded for this run - return it to Review and approve it again."))
     current = _switzerland_service.ch_approval_fingerprint(db, run)
     if current["fingerprint"] == stored.get("fingerprint"):
         return
@@ -25673,11 +25673,11 @@ def _ch_verify_run_approval(db: Session, run: PayrollRun, actor_id=None) -> None
                      entity_id=run.id, legal_reference="CH spec - Step 12 run approval",
                      old_value={"fingerprint": stored.get("fingerprint")},
                      new_value={"fingerprint": current["fingerprint"], "changed": changed},
-                     reason="Swiss approval invalidated - " + ", ".join(changed) + " changed after approval",
+                     reason="Switzerland approval invalidated - " + ", ".join(changed) + " changed after approval",
                      auto_commit=False)
     db.commit()
     raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-        f"Swiss approval invalidated: {', '.join(changed)} changed after approval - the run is back in Review; "
+        f"Switzerland approval invalidated: {', '.join(changed)} changed after approval - the run is back in Review; "
         "recalculate if needed and approve again."))
 
 
@@ -31438,7 +31438,7 @@ def record_ie_myfuturefund_status(db: Session, organization_id: int, employee_id
     the one already in force (record a correction as a new, later status)."""
     employee = get_employee_by_id(db, employee_id, organization_id)
     if (employee.country_code or "").upper() != "IE":
-        raise BadRequestException("MyFutureFund status applies to Irish employees only.")
+        raise BadRequestException("MyFutureFund status applies to Ireland employees only.")
     status = (data.status or "").strip().upper()
     if status not in IE_MFF_STATUSES:
         raise BadRequestException(f"status must be one of {list(IE_MFF_STATUSES)}.")
@@ -32781,7 +32781,7 @@ def generate_au_stp_pay_event(
     event_rows = [row for row in year_rows if row[1].id == run.id]
     if not event_rows:
         raise BadRequestException(
-            f"The STP Pay Event can't be produced: payroll run {run.period_label} has no Australian payslips. It is "
+            f"The STP Pay Event can't be produced: payroll run {run.period_label} has no Australia payslips. It is "
             "only needed for runs that pay employees in Australia. Payroll is not affected."
         )
     item_ids = [item.id for item, _r, _w in year_rows]
@@ -32963,7 +32963,7 @@ def generate_au_stp_update_event(
     _rows, built = _au_year_payees(db, organization_id, fy_start, as_at, financial_year, abn, bms_id)
     if not built["payees"]:
         raise BadRequestException(
-            f"The STP Update Event can't be produced: no finalized Australian pay in {financial_year} up to "
+            f"The STP Update Event can't be produced: no finalized Australia pay in {financial_year} up to "
             f"{as_at.isoformat()}. An update is only needed after a pay event. Payroll is not affected.")
     earlier = (db.query(GeneratedReport)
                .filter(GeneratedReport.organization_id == organization_id,
@@ -33026,7 +33026,7 @@ def generate_au_stp_finalisation(
     _rows, built = _au_year_payees(db, organization_id, fy_start, fy_end, financial_year, abn, bms_id)
     if not built["payees"]:
         raise BadRequestException(
-            f"The STP Finalisation can't be produced: no finalized Australian pay in {financial_year}. Payroll is not "
+            f"The STP Finalisation can't be produced: no finalized Australia pay in {financial_year}. Payroll is not "
             "affected.")
     final = au_reports.finalisation_sections(
         built["payees"], built["totals"], financial_year, (ids.get("signatory_name") or "").strip() or None,
@@ -33629,7 +33629,7 @@ def calculate_au_court_ordered_deductions(
         raise NotFoundException(f"Employee {employee_id} not found.")
     country = _resolve_employee_country(db, organization_id, getattr(employee, "country_code", None))
     if country != "AU":
-        raise BadRequestException("This endpoint only applies to Australian employees.")
+        raise BadRequestException("This endpoint only applies to Australia employees.")
 
     orders = _load_au_active_court_orders(db, employee_id, organization_id, as_of)
     return au_country.calculate_au_statutory_deductions(orders, attachable_earnings)
@@ -37691,7 +37691,7 @@ def regenerate_employee_payslip(db: Session, run_id: int, employee_id: int, orga
         raise BadRequestException("A Singapore correction delta is not recalculated — create a further correction of the "
                                   "original payslip instead (SG-044).")
     if _switzerland_service.is_ch_correction_run(run):
-        raise BadRequestException("A Swiss correction delta is not recalculated — create a further correction of the "
+        raise BadRequestException("A Switzerland correction delta is not recalculated — create a further correction of the "
                                   "original payslip instead.")
     if run.status not in (PayrollStatus.DRAFT, PayrollStatus.REVIEW):
         raise HTTPException(
@@ -46986,10 +46986,10 @@ def generate_mx_payslip_duplicate_pdf_bytes(db: Session, payslip_id: int, organi
     read, never a new issuance (no document, report or payslip row changes)."""
     data, item, run = get_payslip_by_id(db, payslip_id, organization_id)
     if (item.country_code or "").upper() != "MX":
-        raise BadRequestException(f"payslip {payslip_id} is not a Mexican payslip")
+        raise BadRequestException(f"payslip {payslip_id} is not a Mexico payslip")
     snap = item.mx_calculation_snapshot or {}
     if item.status == PayslipStatus.FAILED or snap.get("blocked") or not snap.get("result"):
-        raise BadRequestException(f"payslip {payslip_id} has no Mexican calculation — there is nothing to duplicate")
+        raise BadRequestException(f"payslip {payslip_id} has no Mexico calculation — there is nothing to duplicate")
     return _render_mx_payslip_pdf_bytes(db, data, item, run, "", "", duplicate=True)
 
 
@@ -52703,7 +52703,7 @@ def upsert_employer_france_profile(
     (computed by get_france_readiness; LIVE only via set_france_live)."""
     siren = (data.siren or "").strip()
     if not re.match(r"^\d{9}$", siren):
-        raise BadRequestException("French SIREN must be exactly 9 digits.")
+        raise BadRequestException("France SIREN must be exactly 9 digits.")
     if data.filingDueDateClass not in _FR_FILING_DUE_DATE_CLASSES:
         raise BadRequestException(
             f"filingDueDateClass must be one of {sorted(_FR_FILING_DUE_DATE_CLASSES)}, "
@@ -52844,7 +52844,7 @@ def correct_france_effectif(
 def _validate_siret_for_org(db: Session, organization_id: int, siret: str) -> str:
     siret = (siret or "").strip().replace(" ", "")
     if not re.match(r"^\d{14}$", siret):
-        raise BadRequestException("French SIRET must be exactly 14 digits.")
+        raise BadRequestException("France SIRET must be exactly 14 digits.")
     profile = db.query(EmployerFranceProfile).filter(
         EmployerFranceProfile.organization_id == organization_id).first()
     if profile and not siret.startswith(profile.siren):
@@ -55296,7 +55296,7 @@ def get_se_readiness(db: Session, pack_id: Optional[int] = None) -> dict:
               if pack.source_document_id else None)
     add("source_evidence", "Primary-source evidence linked to the pack", source is not None,
         source.title if source else "Link a Source Evidence artifact.")
-    add("specialist_review", "Swedish payroll/tax specialist has reviewed the evidence (§16)",
+    add("specialist_review", "Sweden payroll/tax specialist has reviewed the evidence (§16)",
         bool(source and source.reviewer_approved_at),
         "Reviewed" if source and source.reviewer_approved_at else "Awaiting independent review of the source artifact.")
     content_blockers = se_activation_blockers(db, pack)
@@ -55416,7 +55416,7 @@ def upsert_collective_agreement(db: Session, data, actor_id: Optional[int] = Non
     type (spec §44: no Swedish national default CBA) and editing any version
     that has left Draft — a change to released content is a NEW version."""
     if _normalize_country(data.jurisdictionCountry) == "CH":
-        raise BadRequestException("Swiss wage floors are governed — use /compliance/switzerland/wage-floors.")
+        raise BadRequestException("Switzerland wage floors are governed — use /compliance/switzerland/wage-floors.")
     if _normalize_country(data.jurisdictionCountry) == "BE":
         # Belgium (ZP-BE-ENG-001 Phase 3A, D3): Joint Committee packs reuse this
         # registry; agreement_code (BE-PC-<committee>[-<sub>]-<version>) is the
@@ -55492,7 +55492,7 @@ def set_collective_agreement_status(db: Session, agreement_id: int, status: str,
     if row is None:
         raise NotFoundException("CollectiveAgreement", agreement_id)
     if row.jurisdiction_country == "CH":
-        raise BadRequestException("Swiss wage floors are governed — use /compliance/switzerland/wage-floors.")
+        raise BadRequestException("Switzerland wage floors are governed — use /compliance/switzerland/wage-floors.")
     if status not in _CBA_TRANSITIONS.get(row.status, ()):
         raise BadRequestException(f"Cannot move agreement from {row.status} to {status}.")
     if status == "Approved":
@@ -55564,7 +55564,7 @@ def upsert_se_sick_episode(db: Session, organization_id: int, data, actor_id: Op
     Only a certificate REFERENCE is stored; never clinical content (§14)."""
     employee = get_employee_by_id(db, data.employeeId, organization_id)
     if _normalize_country(getattr(employee, "country_code", None)) != "SE":
-        raise BadRequestException("Swedish sick-pay episodes can only be recorded for a Sweden employee.")
+        raise BadRequestException("Sweden sick-pay episodes can only be recorded for a Sweden employee.")
     if data.episodeEnd is not None and data.episodeEnd < data.episodeStart:
         raise BadRequestException("episodeEnd must not be before episodeStart.")
     if data.workCapacityPct is not None and not (Decimal("0") < data.workCapacityPct <= Decimal("100")):
@@ -55671,7 +55671,7 @@ def upsert_se_leave_ledger(db: Session, organization_id: int, data, actor_id: Op
     bounds apply unless a CBA override method is recorded with its agreement."""
     employee = get_employee_by_id(db, data.employeeId, organization_id)
     if _normalize_country(getattr(employee, "country_code", None)) != "SE":
-        raise BadRequestException("Swedish leave ledgers can only be recorded for a Sweden employee.")
+        raise BadRequestException("Sweden leave ledgers can only be recorded for a Sweden employee.")
     if data.vacationPayMethod not in _SE_VACATION_METHODS:
         raise BadRequestException(f"vacationPayMethod must be one of {list(_SE_VACATION_METHODS)}.")
     for label, value in (("paidDays", data.paidDays), ("unpaidDays", data.unpaidDays),

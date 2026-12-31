@@ -145,7 +145,7 @@ _FREQUENCY_ALIASES = {
 def normalise_period(frequency: Optional[str]) -> tuple:
     key = _FREQUENCY_ALIASES.get((frequency or "").strip().upper())
     if key is None:
-        raise NLBlock("nl_payroll_period", f"pay frequency {frequency!r} is not a Dutch wage-tax table period "
+        raise NLBlock("nl_payroll_period", f"pay frequency {frequency!r} is not a Netherlands wage-tax table period "
                                            "(weekly, four-weekly, monthly, quarterly or annual)")
     return _PERIODS[key]
 
@@ -308,7 +308,7 @@ def calculate(ctx) -> dict:
 
     pay_date = getattr(ctx, "pay_date", None)
     if pay_date is None:
-        raise block("pay_date", "the pay date is required for Dutch payroll")
+        raise block("pay_date", "the pay date is required for Netherlands payroll")
     profile, notes = effective_profile(getattr(ctx, "nl_statutory_profile", None),
                                        getattr(ctx, "nl_recorded_facts", None))
     ledger = ComponentLedger(COMPONENT_POLICY)

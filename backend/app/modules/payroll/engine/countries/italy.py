@@ -1117,11 +1117,11 @@ def calculate(ctx: PayrollContext) -> dict:
     if ctx.pay_date is None:
         pack.block("pay_date", "payment date is a first-class rule-pack key")
     if (ctx.pay_frequency or "").strip().lower() != "monthly":
-        pack.block("pay_frequency", f"Italian payroll is monthly (LUL); {ctx.pay_frequency!r} "
+        pack.block("pay_frequency", f"Italy payroll is monthly (LUL); {ctx.pay_frequency!r} "
                                     "is not supported")
     profile = getattr(ctx, "italy_statutory_profile", None)
     if profile is None:
-        pack.block("italy_statutory_profile", "no Italian statutory profile in force for the pay date")
+        pack.block("italy_statutory_profile", "no Italy statutory profile in force for the pay date")
 
     # Component-level skip-and-continue (2026-12-06): INPS, IRPEF and the surtaxes are mandatory;
     # benefits (optional) and the TFR reserve (employer-only) that cannot be calculated are 0 and

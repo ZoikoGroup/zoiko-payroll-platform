@@ -128,7 +128,7 @@ def due_note(blocked_reason) -> list:
     if not blocked_reason:
         return []
     return [warning("INFO", "HOLIDAYS_NOT_RECORDED",
-                    "The due date moves back over weekends only: " + blocked_reason + ". Add South African public "
+                    "The due date moves back over weekends only: " + blocked_reason + ". Add South Africa public "
                     "holidays under Payroll -> Holidays to move it over holidays too.")]
 
 
@@ -195,14 +195,14 @@ def emp201_sections(rows: list, emp201: dict, payments: list, period_label: str)
     for text in emp201.get("warnings") or []:
         warnings.append(warning("INFO", "EMP201_NOTE", text))
     if not rows:
-        warnings.append(warning("INFO", "NO_ZA_PAY", f"No finalized South African payroll was paid in {period_label}."))
+        warnings.append(warning("INFO", "NO_ZA_PAY", f"No finalized South Africa payroll was paid in {period_label}."))
     sections = [
         {"key": "employees", "title": f"Employees - {period_label}", "kind": "table",
          "columns": [["employee", "Employee", "text"], ["taxNumber", "Income-tax no.", "text"],
                      ["remuneration", "Remuneration", "currency"], ["paye", "PAYE", "currency"],
                      ["uifEmployee", "UIF employee", "currency"], ["uifEmployer", "UIF employer", "currency"],
                      ["sdl", "SDL", "currency"], ["eti", "ETI (payslip)", "currency"]],
-         "rows": out, "note": "From finalized South African payslips paid in the month (Approved, Authorized, Paid "
+         "rows": out, "note": "From finalized South Africa payslips paid in the month (Approved, Authorized, Paid "
                               "or Closed runs)."},
         {"key": "declaration", "title": "EMP201 declaration", "kind": "rows", "rows": declaration},
         {"key": "payment", "title": "Payment to SARS", "kind": "rows", "rows": payment},
@@ -282,7 +282,7 @@ def emp501_sections(months: list, certificates: list, period_label: str, closed:
                      ["uif", "UIF", "currency"], ["sdl", "SDL", "currency"], ["liability", "Liability", "currency"],
                      ["paid", "Paid", "currency"], ["difference", "Difference", "currency"],
                      ["result", "Result", "text"]],
-         "rows": out, "note": "Each month's EMP201 from finalized South African payslips paid in that month; payments "
+         "rows": out, "note": "Each month's EMP201 from finalized South Africa payslips paid in that month; payments "
                               "are those recorded under SARS Filing."},
         {"key": "reconciliation", "title": "Reconciliation", "kind": "rows", "rows": summary},
         {"key": "certificates", "title": "Certificates in this reconciliation", "kind": "table",
@@ -341,7 +341,7 @@ def irp5_sections(employee: dict, lines: dict, employer_uif: float, sdl: float, 
                                 f"{EMPLOYEE_FIX}."))
     if not gross:
         warnings.append(warning("INFO", "NO_ZA_PAY",
-                                f"No finalized South African pay for {employee['name']} in tax year {tax_year}."))
+                                f"No finalized South Africa pay for {employee['name']} in tax year {tax_year}."))
     warnings.append(warning("INFO", "SOURCE_CODES_TO_CONFIRM", CODES_NOTE))
     sections = [
         {"key": "details", "title": f"{cert} - tax year {tax_year}", "kind": "rows", "rows": details},
@@ -349,7 +349,7 @@ def irp5_sections(employee: dict, lines: dict, employer_uif: float, sdl: float, 
         {"key": "deductions", "title": "Deductions and credits", "kind": "table", "columns": columns,
          "rows": deductions},
         {"key": "taxes", "title": "Employees' tax, UIF and SDL", "kind": "table", "columns": columns, "rows": taxes,
-         "note": "From finalized South African payslips paid in the tax year (the same figures as the EMP501)."},
+         "note": "From finalized South Africa payslips paid in the tax year (the same figures as the EMP501)."},
     ]
     return {"formSections": sections, "warnings": warnings, "certificate": cert, "gross": gross, "paye": paye}
 
@@ -429,10 +429,10 @@ def uif_sections(rows: list, excluded: list, period_label: str) -> dict:
     if unexplained:
         warnings.append(warning("WARNING", "UIF_NOT_DEDUCTED",
                                 f"{names(unexplained)} had pay but no UIF and is not marked as excluded from UIF. Record "
-                                "the exclusion and its reason on the employee's South African statutory profile, or "
+                                "the exclusion and its reason on the employee's South Africa statutory profile, or "
                                 "check the payslip."))
     if not rows:
-        warnings.append(warning("INFO", "NO_ZA_PAY", f"No finalized South African payroll was paid in {period_label}."))
+        warnings.append(warning("INFO", "NO_ZA_PAY", f"No finalized South Africa payroll was paid in {period_label}."))
     declaration = [
         {"key": "employees", "label": "Contributing employees", "value": len(out) - (1 if out else 0)},
         {"key": "uifBase", "label": "Total UIF remuneration", "value": totals["uifBase"], "type": "currency"},
@@ -448,13 +448,13 @@ def uif_sections(rows: list, excluded: list, period_label: str) -> dict:
                      ["gross", "Gross remuneration", "currency"], ["uifBase", "UIF remuneration", "currency"],
                      ["uifEmployee", "Employee 1%", "currency"], ["uifEmployer", "Employer 1%", "currency"],
                      ["uifTotal", "Total UIF", "currency"]],
-         "rows": out, "note": "From finalized South African payslips paid in the month; UIF remuneration is capped at "
+         "rows": out, "note": "From finalized South Africa payslips paid in the month; UIF remuneration is capped at "
                               "the monthly ceiling by payroll."},
         {"key": "declaration", "title": "UIF declaration", "kind": "rows", "rows": declaration},
         {"key": "excluded", "title": "Employees excluded from UIF", "kind": "table",
          "columns": [["employee", "Employee", "text"], ["reason", "Reason", "text"]],
          "rows": [{"employee": e["employeeName"], "reason": e.get("reason") or NOT_RECORDED} for e in excluded],
-         "note": "From each employee's South African statutory profile."},
+         "note": "From each employee's South Africa statutory profile."},
     ]
     return {"formSections": sections, "warnings": warnings, "totals": totals}
 
@@ -481,7 +481,7 @@ def ui19_sections(events: list, period_label: str) -> dict:
                                 f"No ID or passport number is recorded for {names(no_id)}. Add it under {EMPLOYEE_FIX}."))
     if not events:
         warnings.append(warning("INFO", "NO_EVENTS",
-                                f"No South African employee started or left in {period_label}: no UI-19 is needed."))
+                                f"No South Africa employee started or left in {period_label}: no UI-19 is needed."))
     summary = [{"key": "starters", "label": "Employees who started", "value": len(starters)},
                {"key": "leavers", "label": "Employees who left", "value": len(leavers)}]
     sections = [

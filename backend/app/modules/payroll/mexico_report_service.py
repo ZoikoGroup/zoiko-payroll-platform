@@ -505,7 +505,7 @@ def _mx_report_fields_proven(db: Session, template) -> Optional[str]:
                 missing.append(f.source_column)
         if not missing:
             return None
-    return (f"no committed Mexican {'/'.join(run_types).lower()} payslip resolves every field yet — a field is proven "
+    return (f"no committed Mexico {'/'.join(run_types).lower()} payslip resolves every field yet — a field is proven "
             f"on a real committed payslip before the template goes live")
 
 
@@ -563,7 +563,7 @@ def mx_report_deferred_checks(db: Session, template) -> list:
     """What the readiness dry run leaves to the real activation (it reads tenant data)."""
     if (template.report_type not in MX_REPORT_SPECS and template.report_type != "MX_CFDI_RECEIPT"
             and _mx_report_fields(db, template)):
-        return ["Each field must resolve on a committed Mexican payslip — checked when the template is activated."]
+        return ["Each field must resolve on a committed Mexico payslip — checked when the template is activated."]
     return []
 
 

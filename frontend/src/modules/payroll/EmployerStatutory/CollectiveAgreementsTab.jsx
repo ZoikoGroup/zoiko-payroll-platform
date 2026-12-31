@@ -169,7 +169,7 @@ export default function CollectiveAgreementsTab({ readOnly, country, organizatio
         )}
       </SectionHeader>
       {code === "CH" ? (
-        <EmptyState title="Swiss wage floors are governed separately" text="Swiss collective-agreement wage floors are not managed here." />
+        <EmptyState title="Switzerland wage floors are governed separately" text="Switzerland collective-agreement wage floors are not managed here." />
       ) : (
         <AgreementList key={code} country={code} readOnly={readOnly} organizationId={organizationId} />
       )}

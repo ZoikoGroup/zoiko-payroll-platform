@@ -39,7 +39,7 @@ export function AwaitingTranscription({ what }) {
       <p className="mt-1 text-[12px] text-foreground-muted">
         No {what} is configured yet. Values are added only from official sources saved under
         docs/mexico/sources/ (SHA-256 recorded), each flagged [PENDING G1] until the human G1 review. Nothing is
-        calculated from an empty table — Mexican payroll stays blocked.
+        calculated from an empty table — Mexico payroll stays blocked.
       </p>
     </div>
   );

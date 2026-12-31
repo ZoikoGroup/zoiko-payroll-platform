@@ -788,7 +788,7 @@ def be_content_workbook_import(db: Session, pack_row_id: int, data: bytes, actor
         if existing is not None:
             c = db.get(StatutoryFilingCalendar, int(existing)) if existing.isdigit() else None
             if c is None or c.jurisdiction_country != BE:
-                report.add(SHEET_CALENDAR, n, "id", header, "ERROR", "id is not a Belgian calendar row")
+                report.add(SHEET_CALENDAR, n, "id", header, "ERROR", "id is not a Belgium calendar row")
                 continue
             now = {"reportType": c.report_type, "reportingYear": c.reporting_year, "periodKey": c.period_key,
                    "periodLabel": c.period_label, "dueDate": c.due_date, "paymentDueDate": c.payment_due_date,

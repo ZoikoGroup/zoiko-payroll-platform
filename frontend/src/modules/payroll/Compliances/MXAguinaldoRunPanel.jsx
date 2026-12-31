@@ -12,7 +12,7 @@ export default function MXAguinaldoRunPanel() {
   const { run, error, notice, busy } = useAction(null);
   return (
     <Panel title="Aguinaldo run" testId="mx-aguinaldo-run"
-      hint="Creates the year's AGUINALDO run for your Mexican employees; review and approve it in Payroll Runs like any run.">
+      hint="Creates the year's AGUINALDO run for your Mexico employees; review and approve it in Payroll Runs like any run.">
       <MiniForm
         submitLabel="Open aguinaldo run" busy={busy} error={error} notice={notice}
         fields={[

@@ -72,7 +72,7 @@ def test_a_partial_catalogue_is_refused_with_the_count(db, seeded):
     db.query(ContributionRate).filter(ContributionRate.jurisdiction_pack_id == seeded.id,
                                       ContributionRate.component_key == key).delete()
     db.commit()
-    with pytest.raises(BadRequestException, match=f"missing 1 of {len(_c().KEYS)} Belgian statutory rows"):
+    with pytest.raises(BadRequestException, match=f"missing 1 of {len(_c().KEYS)} Belgium statutory rows"):
         service.set_jurisdiction_pack_status(db, seeded.id, "QA", actor_id=CHECKER)
 
 
@@ -106,11 +106,11 @@ def test_create_or_edit_into_a_review_status_is_refused_without_a_catalogue(db):
             effectiveFrom=date(2030, 1, 1), effectiveTo=date(2030, 12, 31), taxYear="2030", currency="EUR",
         ), actor_id=MAKER)
 
-    with pytest.raises(BadRequestException, match="no Belgian statutory rows yet"):
+    with pytest.raises(BadRequestException, match="no Belgium statutory rows yet"):
         upsert("QA")                                                  # create
     db.rollback()
     pack = upsert("Draft")
-    with pytest.raises(BadRequestException, match="no Belgian statutory rows yet"):
+    with pytest.raises(BadRequestException, match="no Belgium statutory rows yet"):
         upsert("In Review")                                           # edit
     db.rollback()
     assert db.get(JurisdictionPack, pack.id).status == "Draft"

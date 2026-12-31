@@ -180,7 +180,7 @@ def test_a_correction_delta_is_never_corrected_or_recalculated(db, ch):  # noqa:
     delta_item = db.get(PayslipItem, out["deltaPayslipId"])
     with pytest.raises(BadRequestException, match="not a correction delta"):
         _correct(db, ch, delta_item, {"ch_qst_tariff_code": "A"})
-    with pytest.raises(BadRequestException, match="Swiss correction delta"):
+    with pytest.raises(BadRequestException, match="Switzerland correction delta"):
         service.regenerate_employee_payslip(db, out["correctionRunId"], ch.emp.id, ch.org.id)
 
 

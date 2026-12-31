@@ -87,7 +87,7 @@ def _gate_checks(db: Session, gates) -> list:
 
 def _pause_check(db: Session) -> dict:
     paused = mexico_dormancy.onboarding_paused(db)
-    return _pilot_check("mx_onboarding_not_paused", "New Mexican organisations not paused (runbook §6)", not paused,
+    return _pilot_check("mx_onboarding_not_paused", "New Mexico organisations not paused (runbook §6)", not paused,
                         "paused" if paused else "not paused")
 
 
@@ -285,10 +285,10 @@ def propose_onboarding_change(db: Session, data: dict, actor_id: Optional[int]) 
         raise BadRequestException("action must be PAUSE or RESUME")
     reason = ((data or {}).get("reason") or "").strip()
     if not reason:
-        raise BadRequestException("Pausing or resuming new Mexican organisations needs a reason")
+        raise BadRequestException("Pausing or resuming new Mexico organisations needs a reason")
     paused = mexico_dormancy.onboarding_paused(db)
     if (action == "PAUSE") == paused:
-        raise BadRequestException(f"new Mexican organisations are already {'paused' if paused else 'not paused'}")
+        raise BadRequestException(f"new Mexico organisations are already {'paused' if paused else 'not paused'}")
     if db.query(P).filter(P.status == "PROPOSED").first() is not None:
         raise BadRequestException("a pause / resume change is already proposed — approve or withdraw it first")
     row = P(action=action, status="PROPOSED", reason=reason[:300], proposed_by_id=actor_id)
@@ -305,7 +305,7 @@ def approve_onboarding_change(db: Session, pause_id: int, actor_id: Optional[int
     if row.status != "PROPOSED":
         raise BadRequestException(f"Only a PROPOSED change can be approved (this one is {row.status})")
     if actor_id is not None and actor_id == row.proposed_by_id:
-        raise MXRefuse("MX_FOUR_EYES_REQUIRED", "pausing or resuming new Mexican organisations needs a Super Admin "
+        raise MXRefuse("MX_FOUR_EYES_REQUIRED", "pausing or resuming new Mexico organisations needs a Super Admin "
                                                "other than its proposer")
     if (row.action == "PAUSE") == mexico_dormancy.onboarding_paused(db):
         raise BadRequestException("the switch is already in that state — withdraw this change")
@@ -500,10 +500,10 @@ def _copy_target_refusal(db: Session, source_id: int, target_id: int) -> Optiona
     if not mexico_dormancy.is_mexico(service._resolve_org_country(db, target_id)):
         return "the target organisation's payroll jurisdiction is not Mexico"
     if db.query(m.PayrollMxEmployerProfile.id).filter(m.PayrollMxEmployerProfile.organization_id == target_id).first():
-        return "the target already has Mexican employer data — the copy only fills an empty organisation"
+        return "the target already has Mexico employer data — the copy only fills an empty organisation"
     if db.query(m.PayrollEmployee.id).filter(m.PayrollEmployee.organization_id == target_id,
                                              m.PayrollEmployee.country_code == "MX").first():
-        return "the target already has Mexican employees — the copy only fills an empty organisation"
+        return "the target already has Mexico employees — the copy only fills an empty organisation"
     return None
 
 

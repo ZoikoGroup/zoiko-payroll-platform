@@ -79,7 +79,7 @@ def calculate(ctx: PayrollContext) -> dict:
     organization_id = getattr(ctx, "pl_organization_id", None)
     pay_date = as_date(getattr(ctx, "pl_pay_date", None) or getattr(ctx, "pay_date", None))
     if pay_date is None:
-        raise PLCalculationBlockedError(E.PAY_DATE_MISSING, "the pay date decides every Polish rule (PL-003)",
+        raise PLCalculationBlockedError(E.PAY_DATE_MISSING, "the pay date decides every Poland rule (PL-003)",
                                         organization_id)
     pack = PlPack(ctx.rate_map, ctx.slabs, organization_id, pay_date)
 

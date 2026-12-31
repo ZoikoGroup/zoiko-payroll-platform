@@ -16,7 +16,7 @@ export default function CHQstTariffTab() {
         </li>
         <li>
           Each employee taxed at source needs their QST canton, tariff group, number of children and church-tax answer
-          on their Swiss profile.
+          on their Switzerland profile.
         </li>
         <li>
           Until ESTV&apos;s 2027 tariffs are added, payroll for 2027 uses the 2026 tariffs.

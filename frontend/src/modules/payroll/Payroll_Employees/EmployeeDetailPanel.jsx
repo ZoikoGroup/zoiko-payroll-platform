@@ -408,7 +408,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Establishment, IMSS registration, work state, contract and pay facts, INFONAVIT notices and
-                    readiness — Mexican payroll stays blocked until its release gates are signed.
+                    readiness — Mexico payroll stays blocked until its release gates are signed.
                   </p>
                 </div>
               )}
@@ -429,7 +429,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     eSocial category, CBO, contract and dependants, concurrent-employment INSS, court-ordered alimony
-                    and vale-transporte elections, plus readiness — Brazilian payroll stays blocked until its release
+                    and vale-transporte elections, plus readiness — Brazil payroll stays blocked until its release
                     gates are signed.
                   </p>
                 </div>
@@ -451,7 +451,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Work / residence / QST cantons, source-tax tariff, BVG / UVG / KTG schemes and hours — required
-                    before Swiss payroll can be calculated for this employee.
+                    before Switzerland payroll can be calculated for this employee.
                   </p>
                 </div>
               )}
@@ -472,7 +472,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Worker class, cohort and its evidence, GOSI-registered wage, identity and contract facts —
-                    required before Saudi payroll can be calculated for this employee.
+                    required before Saudi Arabia payroll can be calculated for this employee.
                   </p>
                 </div>
               )}
@@ -572,7 +572,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Worker profile and coverage, PIT / PPK statements, PPK participation, incapacity episodes, PESEL /
-                    NIP (masked, vault) and the annual cap — each approved by a second user before Polish payroll uses it.
+                    NIP (masked, vault) and the annual cap — each approved by a second user before Poland payroll uses it.
                   </p>
                 </div>
               )}
@@ -594,7 +594,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Worker profile and coverage, work assignment (labour territory), TP1 / TP3 / CP38 / zakat declarations,
                     employer events and clearance holds, NRIC / TIN (masked, vault) — each approved by a second user before
-                    Malaysian payroll uses it.
+                    Malaysia payroll uses it.
                   </p>
                 </div>
               )}
@@ -615,7 +615,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Worker profile, work schedules, Joint Committee classification, declarations, national number
-                    (masked, vault) and the applicability resolver — each approved by a second user before Belgian
+                    (masked, vault) and the applicability resolver — each approved by a second user before Belgium
                     payroll uses it.
                   </p>
                 </div>

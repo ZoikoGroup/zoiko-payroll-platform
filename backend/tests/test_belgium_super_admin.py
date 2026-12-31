@@ -296,7 +296,7 @@ def test_assignment_refuses_a_non_active_belgian_pack(db, seeded, organization):
     for status in ("Draft", "Approved"):
         seeded.status = status
         db.commit()
-        with pytest.raises(BadRequestException, match="only an Active Belgian pack"):
+        with pytest.raises(BadRequestException, match="only an Active Belgium pack"):
             service.assign_pack_to_organizations(db, seeded.id, [organization.id], actor_id=EDITOR)
 
 

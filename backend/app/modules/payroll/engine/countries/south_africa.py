@@ -277,9 +277,9 @@ def resolve_applicability(ctx: PayrollContext, profile, pack: _Pack) -> dict:
                    "and fortnightly payroll wait for their own deduction-table tests (spec §1)")
     if profile is None:
         if not pack.standard:
-            pack.block("za_statutory_profile", "no South African statutory profile in force for the pay date")
+            pack.block("za_statutory_profile", "no South Africa statutory profile in force for the pay date")
         profile = default_profile()
-        pack.note("ZA_PROFILE_DEFAULTED: no South African statutory profile - calculated as a resident, standard "
+        pack.note("ZA_PROFILE_DEFAULTED: no South Africa statutory profile - calculated as a resident, standard "
                   "employee with no medical scheme, no retirement fund and UIF contributing (nothing saved)")
 
     residency = _upper(_fact(ctx, profile, "za_tax_residency"))

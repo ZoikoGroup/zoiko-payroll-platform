@@ -93,7 +93,7 @@ export function BEResolverPanel({ employeeId }) {
       <h3 className="text-[14px] font-semibold text-foreground">Applicability resolver</h3>
       <p className="mb-2 text-[12px] text-foreground-muted">
         Read-only: which employer and worker category, Joint Committee, schedule and declarations apply on a pay
-        date, and every reason that blocks Belgian payroll (spec §2). Nothing is calculated or saved.
+        date, and every reason that blocks Belgium payroll (spec §2). Nothing is calculated or saved.
       </p>
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-[11px] font-semibold text-foreground-muted">Pay date
@@ -125,7 +125,7 @@ export function BelgiumEmployeeRecords({ employeeId }) {
         title="Worker statutory profile" testId="be-worker-profile"
         description="Worker category (manual / white-collar, special regimes), ONSS worker code, residency and special status — evidenced and effective-dated. Approved by a second user; unsupported categories block."
         load={() => listBeWorkerProfiles(id)} create={(p) => createBeWorkerProfile(id, p)}
-        empty="No worker profile — Belgian payroll is blocked until one is approved."
+        empty="No worker profile — Belgium payroll is blocked until one is approved."
         columns={[periodCol, { label: "Category", key: "worker_category" }, { label: "ONSS code", key: "onss_worker_code" },
           { label: "Residency", key: "residency" }, { label: "Special status", render: (r) => r.special_status || "—" },
           statusCol]}
@@ -146,7 +146,7 @@ export function BelgiumEmployeeRecords({ employeeId }) {
         title="Work schedules" testId="be-schedules"
         description="An explicit schedule per employment line (BE-022): regime and weekly hours. A new version names the schedule it supersedes; other lines' schedules are never touched."
         load={() => listBeSchedules(id)} create={(p) => createBeSchedule(id, p)}
-        empty="No work schedule — Belgian payroll is blocked until one is approved."
+        empty="No work schedule — Belgium payroll is blocked until one is approved."
         columns={[periodCol, { label: "Regime", key: "regime" }, { label: "Hours / week", key: "weekly_hours" }, statusCol]}
         actions={[{ label: "Approve", show: isDraft, run: (r) => approveBeSchedule(r.id), ok: "Work schedule approved." }]}
         fields={[
@@ -163,7 +163,7 @@ export function BelgiumEmployeeRecords({ employeeId }) {
         title="Employment classification" testId="be-classifications"
         description="Per employment line: Joint Committee / sub-committee (from the platform's committee definitions), the linked Joint Committee agreement, function class, seniority, establishment unit and schedule (BE-003, BE-020)."
         load={() => listBeClassifications(id)} create={(p) => createBeClassification(id, p)}
-        empty="No classification — Belgian payroll is blocked until one is approved."
+        empty="No classification — Belgium payroll is blocked until one is approved."
         columns={[periodCol, { label: "Line", key: "employment_line" },
           { label: "Joint Committee", render: (r) => [r.joint_committee, r.sub_committee].filter(Boolean).join("/") || "—" },
           { label: "Function", render: (r) => r.function_class || "—" }, statusCol]}

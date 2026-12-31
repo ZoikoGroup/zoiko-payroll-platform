@@ -183,7 +183,7 @@ def test_draft_payslips_are_excluded_from_the_certificate(db, ch):  # noqa: F811
     template = _lohnausweis_template(db, creator, approver)
     run = _run(db, ch.org, 3)
     service.generate_payslips_for_run(db, run, ch.org.id)                    # stays "Draft"
-    with pytest.raises(BadRequestException, match="No committed Swiss payslips"):
+    with pytest.raises(BadRequestException, match="No committed Switzerland payslips"):
         _generate(db, ch, template.id, creator.id)
     assert db.query(GeneratedReport).filter_by(organization_id=ch.org.id).count() == 0
 
@@ -338,7 +338,7 @@ def test_elm_build_is_idempotent_and_never_duplicates(db, ch):  # noqa: F811
     assert len({s["idempotencyKey"] for s in again["submissions"]}) == len(ids)
 
     # requesting non-committed periods is refused, never silently empty
-    with pytest.raises(BadRequestException, match="No committed Swiss payslips"):
+    with pytest.raises(BadRequestException, match="No committed Switzerland payslips"):
         svc.build_ch_elm_submissions(db, ch.org.id, 2026, month=1, actor_id=AUTHORIZER)
 
 

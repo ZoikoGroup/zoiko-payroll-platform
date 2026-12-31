@@ -19,7 +19,7 @@ export default function BEReleaseReadinessTab({ pack }) {
         <h3 className="text-[14px] font-semibold text-foreground">Belgium — {summary.spec}</h3>
         <p className="mt-1 text-[12px] text-foreground-secondary">
           Available for onboarding: <strong>{summary.available ? "yes" : "no"}</strong>
-          {summary.available ? "" : " (opens once a Belgian pack is Active)"}
+          {summary.available ? "" : " (opens once a Belgium pack is Active)"}
         </p>
       </div>
       {pack && (

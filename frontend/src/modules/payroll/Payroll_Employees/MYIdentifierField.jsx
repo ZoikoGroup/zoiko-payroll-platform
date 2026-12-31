@@ -112,7 +112,7 @@ export default function MYIdentifierField({ employeeId }) {
       {loading ? <p className="text-[12px] text-foreground-muted">Loading…</p> : (rows || []).map((row) => (
         <IdentifierRow key={row.id} row={row} onChanged={reload} />
       ))}
-      <form onSubmit={store} className="mt-3 flex flex-wrap items-end gap-2" aria-label="Store a Malaysian identifier">
+      <form onSubmit={store} className="mt-3 flex flex-wrap items-end gap-2" aria-label="Store a Malaysia identifier">
         <select className={input} value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Identifier type">
           {IDENTIFIER_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
         </select>

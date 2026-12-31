@@ -50,7 +50,7 @@ def test_no_profile_iqama_is_a_non_saudi_worker_oh_only():
     assert out["employee_pension"] == Decimal("0") and out["social_security"] == Decimal("0")
     assert out["employer_occupational_hazard"] == Decimal("180.00")
     fallbacks = " | ".join(out["sa_result"]["fallbacks"])
-    assert "No Saudi statutory profile" in fallbacks
+    assert "No Saudi Arabia statutory profile" in fallbacks
     assert "NON_SAUDI taken from the identity document" in fallbacks
     assert "ALLOWANCE_REGULAR" in fallbacks and "excluded" in fallbacks
 

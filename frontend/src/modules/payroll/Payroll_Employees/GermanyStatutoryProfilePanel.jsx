@@ -659,7 +659,7 @@ export default function GermanyStatutoryProfilePanel({ employee, onClose }) {
                   </h4>
                   <div className="grid grid-cols-2 gap-3">
                     <Field
-                      label="German hourly Grundlohn (€/hour)"
+                      label="Germany hourly Grundlohn (€/hour)"
                       hint="Used as the statutory hourly Grundlohn input for future Germany overtime/shift-premium processing. It is entered explicitly and is not derived automatically from salary."
                     >
                       <input

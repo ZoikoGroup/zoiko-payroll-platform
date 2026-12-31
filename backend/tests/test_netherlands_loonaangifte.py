@@ -388,7 +388,7 @@ class TestCommittedPayrollOnly:
         db.add(run)
         db.commit()
         service.generate_payslips_for_run(db, run, nlx.org.id)      # calculated, never approved
-        with pytest.raises(BadRequestException, match="no committed Dutch payroll"):
+        with pytest.raises(BadRequestException, match="no committed Netherlands payroll"):
             filings.build_loonaangifte_return(db, organization_id=nlx.org.id,
                                               employer_profile_id=self._employer(db, nlx).id, tax_year=2026,
                                               period_code="202603", return_type="REGULAR", actor_id=801)

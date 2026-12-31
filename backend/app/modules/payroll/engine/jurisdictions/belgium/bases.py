@@ -62,7 +62,7 @@ def _mapped_pay(ctx, pack: BePack) -> dict:
                                                            "(code standard)")
         if code is None:
             pack.block(E.COMPONENT_UNMAPPED, f"{source}:{key}",
-                       "this platform pay component has no ACTIVE Belgian component mapping (G-28, BE-008)")
+                       "this platform pay component has no ACTIVE Belgium component mapping (G-28, BE-008)")
         pay[code] = pay.get(code, ZERO) + value
     return pay
 
@@ -83,7 +83,7 @@ def components(ctx, pack: BePack) -> dict:
             pack.block(E.COMPONENT_UNKNOWN, code, "a negative earning is a correction, not a pay component")
         pay[code] = pay.get(code, ZERO) + value
     if sum(pay.values(), ZERO) != gross:
-        pack.block(E.COMPONENTS_MISMATCH, "gross", "the Belgian pay components do not add up to gross pay")
+        pack.block(E.COMPONENTS_MISMATCH, "gross", "the Belgium pay components do not add up to gross pay")
     if pay.get("BENEFIT_IN_KIND", ZERO) != ZERO:
         pack.block(E.BENEFIT_IN_KIND_UNSUPPORTED, "BENEFIT_IN_KIND",
                    "benefits in kind (company car and other BIK valuation) are not calculated in release 1 (G-27)")

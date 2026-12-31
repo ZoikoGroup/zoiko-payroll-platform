@@ -86,7 +86,7 @@ export default function ITEmployerProfileTab() {
         <div>
           <h3 className="text-[15px] font-bold text-foreground">Italy employer profile</h3>
           <p className="mt-1 text-[12px] text-foreground-muted">
-            INPS registration, income-support fund, CCNL and Fondo Tesoreria facts. Italian contribution rates are
+            INPS registration, income-support fund, CCNL and Fondo Tesoreria facts. Italy contribution rates are
             looked up from your CSC/CA classification — there is no single national rate to enter here.
           </p>
         </div>
@@ -158,7 +158,7 @@ export default function ITEmployerProfileTab() {
             ))}
           </ul>
           <p className="text-[11px] text-foreground-muted">
-            Complete employer facts do not switch on Italian payroll by themselves: the platform&apos;s statutory content
+            Complete employer facts do not switch on Italy payroll by themselves: the platform&apos;s statutory content
             must also pass its release gates.
           </p>
         </div>

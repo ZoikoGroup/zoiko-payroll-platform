@@ -29,7 +29,7 @@ CHURCH_TAX_FILE = "backend/app/modules/payroll/engine/jurisdictions/germany/pap/
 
 ENGINE_STATUS = "Built into engine, no data row"
 UNCERTIFIED_TARIFF_WARNING = (
-    "German wage tax is currently calculated by an internal reference tariff that is not "
+    "Germany wage tax is currently calculated by an internal reference tariff that is not "
     "BMF-certified. No PAP release is configured."
 )
 

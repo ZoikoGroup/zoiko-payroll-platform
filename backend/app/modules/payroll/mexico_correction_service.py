@@ -169,7 +169,7 @@ def create_correction(db: Session, org_id: int, original_run_id: int, item_ids: 
     C = m.PayrollMxRunCorrection
     original = _run(db, org_id, original_run_id)
     if not _committed(original):
-        raise BadRequestException("Only a committed (Approved) Mexican run can be corrected")
+        raise BadRequestException("Only a committed (Approved) Mexico run can be corrected")
     text = (reason or "").strip()
     if not text:
         raise BadRequestException("A correction needs a reason")
@@ -178,7 +178,7 @@ def create_correction(db: Session, org_id: int, original_run_id: int, item_ids: 
         raise BadRequestException("Choose at least one payslip to correct")
     items = [i for i in mexico_run_service._mx_items(db, original) if i.id in wanted]
     if len(items) != len(wanted):
-        raise BadRequestException("Every payslip to correct must be a Mexican payslip of this run")
+        raise BadRequestException("Every payslip to correct must be a Mexico payslip of this run")
     live = {c.original_item_id for c in db.query(C).filter(C.original_item_id.in_(wanted), C.status != "VOIDED")}
     if live:
         raise MXBlock("MX_CORRECTION_ALREADY_OPEN",
@@ -256,7 +256,7 @@ def refuse_delete_unless_voided(db: Session, run) -> None:
             .count())
     if live:
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-            "This is a Mexican correction run — void the correction instead (its record is kept for audit)."))
+            "This is a Mexico correction run — void the correction instead (its record is kept for audit)."))
 
 
 # ── commit / reset hooks (called by mexico_run_service) ─────────────────────

@@ -30,7 +30,7 @@ export default function BEPaymentPanel({ runId }) {
     <div className="mt-3 rounded-xl border border-border bg-surface p-4" data-testid="be-payment-panel">
       <p className="text-[13px] font-semibold text-foreground">Belgium salary payment</p>
       <p className="text-[12px] text-foreground-muted">
-        Belgian payslips are paid only through this batch (never the generic bank file).
+        Belgium payslips are paid only through this batch (never the generic bank file).
       </p>
       {error && <p role="alert" className="text-[12px] text-error">{error}</p>}
       {loading && <p className="text-[12px] text-foreground-muted">Loading…</p>}

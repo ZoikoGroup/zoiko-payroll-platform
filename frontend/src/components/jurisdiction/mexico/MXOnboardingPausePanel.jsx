@@ -15,10 +15,10 @@ export default function MXOnboardingPausePanel() {
   const paused = data?.paused;
   return (
     <div className={card} data-testid="mx-onboarding-pause">
-      <h3 className="mb-1 text-[14px] font-semibold text-foreground">New Mexican organisations</h3>
+      <h3 className="mb-1 text-[14px] font-semibold text-foreground">New Mexico organisations</h3>
       <p className="mb-2 text-[12px] text-foreground-muted">
         State: <span className="font-semibold text-foreground" data-testid="mx-onboarding-state">{paused ? "PAUSED" : "OPEN"}</span>.
-        Pausing stops new organisations becoming Mexican and stops pilot grants; organisations that are already Mexican
+        Pausing stops new organisations starting Mexico payroll and stops pilot grants; organisations that already run Mexico payroll
         keep running. A different Super Admin approves each change.
       </p>
       <Messages error={error || actError} notice={notice} />

@@ -116,7 +116,7 @@ export default function ItalyStatutoryProfilePanel({ employee, onClose }) {
         ) : (
           <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
             <p className="text-[12px] text-foreground-muted">
-              {profile ? `Current version in force from ${profile.effectiveFrom}. ` : "No statutory profile yet — Italian payroll is blocked for this employee until one is saved. "}
+              {profile ? `Current version in force from ${profile.effectiveFrom}. ` : "No statutory profile yet — Italy payroll is blocked for this employee until one is saved. "}
               Saving always creates a new version; earlier versions stay as they were.
             </p>
 

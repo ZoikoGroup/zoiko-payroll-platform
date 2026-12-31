@@ -85,7 +85,7 @@ def build_za_journal(db: Session, organization_id: int, run_id: int, account_map
              .filter(PayslipItem.payroll_run_id == run.id, PayslipItem.country_code == ZA)
              .order_by(PayslipItem.id).all())
     if not items:
-        return _blocked(run.id, "the run has no South African payslips")
+        return _blocked(run.id, "the run has no South Africa payslips")
     accounts = account_map if account_map is not None else _account_map(db, organization_id, run.pay_date)
     if not accounts:
         return _blocked(run.id, "no ZA journal account map is configured for the employer registration (spec §10)")

@@ -18,7 +18,7 @@ const svc = read("service/superAdminService.js");
 check("no source document field or payload", !/sourceDocumentId|Source artifact|source document/i.test(tab));
 check("no second-approver wording", !/other than its author/i.test(tab));
 check("one-click button calls the apply-standard API",
-  tab.includes("Apply standard Swiss classification") && tab.includes("applyStandardSwissClassification()"));
+  tab.includes("Apply standard Switzerland classification") && tab.includes("applyStandardSwissClassification()"));
 check("service posts to taxability-rules/apply-standard",
   /applyStandardSwissClassification\s*=\s*\(\)\s*=>\s*_chRequest\(`\$\{CH_SA\}\/taxability-rules\/apply-standard`/.test(svc));
 check("confirm text says existing rules are kept", tab.includes("Rules you already have are"));

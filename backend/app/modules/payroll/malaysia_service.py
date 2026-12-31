@@ -153,7 +153,7 @@ def my_pack_activation_refusal(db: Session, pack, actor_id: Optional[int] = None
              .filter(ContributionRate.jurisdiction_pack_id == pack.id,
                      ContributionRate.organization_id.is_(None)).count())
     if not rates:
-        return "This pack has no Malaysian statutory rows yet. Set up the catalogue and load values first."
+        return "This pack has no Malaysia statutory rows yet. Set up the catalogue and load values first."
     return None
 
 
@@ -451,7 +451,7 @@ def _employee(db: Session, organization_id: int, employee_id: int):
     employee = (organization_scoped(db, PayrollEmployee, organization_id)
                 .filter(PayrollEmployee.id == employee_id).first())
     if employee is None:
-        raise NotFoundException("Malaysian employee")
+        raise NotFoundException("Malaysia employee")
     return employee
 
 
@@ -844,7 +844,7 @@ def record_my_declaration(db: Session, organization_id: int, employee_id: int, p
     data["tax_year"] = data.get("tax_year") or data["effective_from"].year
     if data["tax_year"] != data["effective_from"].year or (
             data.get("effective_to") and data["effective_to"].year != data["tax_year"]):
-        raise BadRequestException("A Malaysian tax declaration covers one tax year (its effective dates lie "
+        raise BadRequestException("A Malaysia tax declaration covers one tax year (its effective dates lie "
                                   "inside it).")
     data["value"] = _declaration_value(data["declaration_type"], data.get("value"))
     data.setdefault("legal_entity_id", getattr(employee, "legal_entity_id", None))
@@ -946,7 +946,7 @@ def _vault(db: Session, organization_id: int, vault_id: int):
     V = _models().PayrollMyIdentifierVault
     row = db.query(V).filter(V.id == vault_id, V.organization_id == organization_id).first()
     if row is None:
-        raise NotFoundException("Malaysian identifier")
+        raise NotFoundException("Malaysia identifier")
     return row
 
 
@@ -1050,7 +1050,7 @@ def approve_my_identifier_reveal(db: Session, organization_id: int, vault_id: in
         raise BadRequestException("There is no reveal request to approve.")
     if _last_event(db, row, "REVEAL_APPROVED", request.id) is not None:
         raise BadRequestException("This reveal request has already been approved.")
-    require_four_eyes(request.actor_id, actor_id, "Approving a Malaysian identifier reveal", db=db,
+    require_four_eyes(request.actor_id, actor_id, "Approving a Malaysia identifier reveal", db=db,
                       entity_type="my_identifier_access_event", entity_id=request.id,
                       current_status="REVEAL_REQUESTED")
     return _vault_event(db, row, "REVEAL_APPROVED", actor_id, reason=request.reason, purpose="REVEAL",
@@ -1236,7 +1236,7 @@ def calc_inputs(db: Session, run=None, employee=None, resolved_pack=None, as_of:
     # A run without a pay date yet is selected by its period end (2026-12-11, nobody blocked).
     pay_date = getattr(run, "pay_date", None) or as_of or (period[1] if period else None)
     if pay_date is None:
-        raise BadRequestException("Malaysian payroll needs the run's pay date: every rule is selected by it.")
+        raise BadRequestException("Malaysia payroll needs the run's pay date: every rule is selected by it.")
     return resolve_my_calc_inputs(db, employee.organization_id, employee, pay_date, period=period)
 
 
@@ -1502,7 +1502,7 @@ MY_DECISIONS = {
     "D-5": ("Filing payloads only; no live authority transport", False),
     "D-6": ("Release 1 pays MONTHLY only", False),
     "D-7": ("Contribution schedules stored as rows, never percentages", False),
-    "D-8": ("Retention period for Malaysian payroll and filing records", True),
+    "D-8": ("Retention period for Malaysia payroll and filing records", True),
 }
 
 
@@ -1533,7 +1533,7 @@ def _decision_state(db: Session, key: str) -> str:
 def _retention_employee(db: Session, employee_id: int, organization_id: int) -> None:
     employee = _employee(db, organization_id, employee_id)
     if (getattr(employee, "country_code", None) or "").upper() != MY:
-        raise NotFoundException("Malaysian employee")
+        raise NotFoundException("Malaysia employee")
 
 
 def _retained_record_label(db: Session, organization_id: int, employee_id: int) -> Optional[str]:

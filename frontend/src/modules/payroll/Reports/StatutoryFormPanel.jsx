@@ -587,7 +587,7 @@ function AuBasFormPanel({ form, onGenerated }) {
       </div>
       <p className="mt-2 text-[12px] text-foreground-secondary">
         {form.reportType === "AU_BAS"
-          ? "W1 and W2 come from finalized Australian pay runs with a pay date in the period, checked against their STP Pay Events."
+          ? "W1 and W2 come from finalized Australia pay runs with a pay date in the period, checked against their STP Pay Events."
           : "Every payday in the period, the date the fund must receive the super (7 business days, public holidays excluded) and the fund's reply recorded under Statutory records."}
       </p>
       <div className="mt-4 flex justify-end">

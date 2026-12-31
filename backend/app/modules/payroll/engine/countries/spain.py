@@ -126,7 +126,7 @@ def calculate(ctx: PayrollContext) -> dict:
     pay_date = ctx.pay_date or ctx.period_end
     if not isinstance(pay_date, date):
         _block(E.keyed(E.EMPLOYEE_FACT_MISSING, "pay_date"),
-               "a pay date or period end is required to resolve effective-dated Spanish values.", ctx)
+               "a pay date or period end is required to resolve effective-dated Spain values.", ctx)
     period_start, period_end = _period(ctx, pay_date)
 
     group = B.contribution_group(facts.get("contribution_group"))

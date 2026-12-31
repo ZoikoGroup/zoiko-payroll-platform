@@ -740,7 +740,7 @@ class DEEmployeeValidation(EmployeeValidationStrategy):
         "iban": {
             "required": True, "upper": True, "strip_chars": " ",
             "pattern": re.compile(r"^DE\d{20}$"),
-            "error": "German IBAN must be DE followed by 20 digits.",
+            "error": "Germany IBAN must be DE followed by 20 digits.",
         },
         "bic": {
             "upper": True, "strip_chars": " ",
@@ -960,7 +960,7 @@ class FREmployeeValidation(EmployeeValidationStrategy):
             "upper": True, "strip_chars": " ",
             # FR (2) + 12 bank/branch digits + 11 account + 2 key = 27 chars
             "pattern": re.compile(r"^FR\d{12}[0-9A-Z]{11}\d{2}$"),
-            "error": "French IBAN must be FR followed by 25 characters (12 digits, 11 alphanumeric, 2 digits).",
+            "error": "France IBAN must be FR followed by 25 characters (12 digits, 11 alphanumeric, 2 digits).",
         },
         "bic": {
             "upper": True, "strip_chars": " ",
@@ -1058,7 +1058,7 @@ class IEEmployeeValidation(EmployeeValidationStrategy):
         "iban": {
             "upper": True, "strip_chars": " ",
             "pattern": re.compile(r"^IE\d{2}[A-Z]{4}\d{6}\d{8}$"),
-            "error": "Irish IBAN must be 22 characters: IE, 2 check digits, a 4-letter bank code, "
+            "error": "Ireland IBAN must be 22 characters: IE, 2 check digits, a 4-letter bank code, "
                      "the 6-digit sort code and the 8-digit account number (e.g. IE29 AIBK 9311 5212 3456 78).",
         },
         "bic": {
@@ -1316,7 +1316,7 @@ class SEEmployeeValidation(EmployeeValidationStrategy):
             # 100 or over), then 4 digits. A coordination number has the same
             # shape with the day of birth + 60, so it passes the same check.
             "pattern": re.compile(r"^(\d{6}|\d{8})[-+]?\d{4}$"),
-            "error": "Swedish identity number must be YYMMDD or YYYYMMDD followed by 4 digits (personnummer or "
+            "error": "Sweden identity number must be YYMMDD or YYYYMMDD followed by 4 digits (personnummer or "
                      "coordination number), optionally separated by - (or + for a person aged 100 or over).",
         },
         "employer_reference": {
@@ -1439,7 +1439,7 @@ class CHEmployeeValidation(EmployeeValidationStrategy):
         "iban": {
             "upper": True, "strip_chars": " ",
             "pattern": re.compile(r"^CH\d{2}\d{5}[A-Z0-9]{12}$"),
-            "error": "Swiss IBAN must be CH, 2 check digits, a 5-digit bank clearing number (IID) and 12 characters.",
+            "error": "Switzerland IBAN must be CH, 2 check digits, a 5-digit bank clearing number (IID) and 12 characters.",
         },
         "bic": {
             "upper": True, "strip_chars": " ",
@@ -1534,7 +1534,7 @@ class SAEmployeeValidation(EmployeeValidationStrategy):
         "iban": {
             "upper": True, "strip_chars": " ",
             "pattern": re.compile(r"^SA\d{4}[A-Z0-9]{18}$"),
-            "error": "Saudi IBAN must be SA, 2 check digits, a 2-digit bank code and 18 letters or digits.",
+            "error": "Saudi Arabia IBAN must be SA, 2 check digits, a 2-digit bank code and 18 letters or digits.",
         },
         # Bank routing for Saudi (bank_routing.ROUTING_FIELDS["SA"]): SAMA
         # clearing code (4 digits) + branch code (3 digits) + account (12-18).
@@ -1599,7 +1599,7 @@ class NLEmployeeValidation(EmployeeValidationStrategy):
         "iban": {
             "upper": True, "strip_chars": " ",
             "pattern": re.compile(r"^NL\d{2}[A-Z]{4}\d{10}$"),
-            "error": "Dutch IBAN must be NL, 2 check digits, a 4-letter bank code and 10 digits.",
+            "error": "Netherlands IBAN must be NL, 2 check digits, a 4-letter bank code and 10 digits.",
         },
         "bic": {
             "upper": True, "strip_chars": " ",
@@ -2089,7 +2089,7 @@ class PLEmployeeValidation(EmployeeValidationStrategy):
     def validate(cls, compliance: dict) -> dict:
         keys = {str(k).strip().lower() for k in (compliance or {})}
         if keys & set(cls._VAULT_ONLY):
-            raise BadRequestException("Polish PESEL and NIP are held only in the encrypted identifier vault "
+            raise BadRequestException("Poland PESEL and NIP are held only in the encrypted identifier vault "
                                       "(/api/payroll/poland/employees/{id}/identifiers), never as an "
                                       "employee field.")
         return super().validate(compliance)
@@ -2100,7 +2100,7 @@ class PLEmployeeValidation(EmployeeValidationStrategy):
         if iban:
             if not re.fullmatch(r"PL\d{26}", iban) or not iban_checksum_ok(iban):
                 raise BadRequestException(
-                    "Polish IBAN must be PL followed by 26 digits with a valid check digit.")
+                    "Poland IBAN must be PL followed by 26 digits with a valid check digit.")
 
 
 # ── Malaysia (ZP-MY-ENG-001 Phase 0) ────────────────────────────────────────
@@ -2181,7 +2181,7 @@ class MYEmployeeValidation(EmployeeValidationStrategy):
     def validate(cls, compliance: dict) -> dict:
         keys = {str(k).strip().lower() for k in (compliance or {})}
         if keys & set(cls._VAULT_ONLY):
-            raise BadRequestException("Malaysian NRIC, TIN, EPF / SOCSO member numbers and work-pass numbers "
+            raise BadRequestException("Malaysia NRIC, TIN, EPF / SOCSO member numbers and work-pass numbers "
                                       "are held only in the encrypted identifier vault, never as an employee "
                                       "field.")
         return super().validate(compliance)
@@ -2211,7 +2211,7 @@ class BEEmployeeValidation(EmployeeValidationStrategy):
     def validate(cls, compliance: dict) -> dict:
         keys = {str(k).strip().lower() for k in (compliance or {})}
         if keys & set(cls._VAULT_ONLY):
-            raise BadRequestException("The Belgian NISS/INSZ is held only in the encrypted identifier vault, "
+            raise BadRequestException("The Belgium NISS/INSZ is held only in the encrypted identifier vault, "
                                       "never as an employee field.")
         return super().validate(compliance)
 
@@ -2221,7 +2221,7 @@ class BEEmployeeValidation(EmployeeValidationStrategy):
         if iban:
             if not re.fullmatch(r"BE\d{14}", iban) or not iban_checksum_ok(iban):
                 raise BadRequestException(
-                    "Belgian IBAN must be BE followed by 14 digits with a valid check digit.")
+                    "Belgium IBAN must be BE followed by 14 digits with a valid check digit.")
 
 
 class AEEmployeeValidation(EmployeeValidationStrategy):
@@ -2394,7 +2394,7 @@ class ESEmployeeValidation(EmployeeValidationStrategy):
             errors.append("children_under_3 cannot exceed children_count.")
         iban = cleaned.get("iban")
         if iban and (not re.fullmatch(r"ES\d{22}", iban) or not iban_checksum_ok(iban)):
-            errors.append("Spanish IBAN must be ES followed by 22 digits with a valid check digit.")
+            errors.append("Spain IBAN must be ES followed by 22 digits with a valid check digit.")
         if errors:
             raise BadRequestException("; ".join(errors))
 
@@ -2476,7 +2476,7 @@ class JPEmployeeValidation(EmployeeValidationStrategy):
     def validate(cls, compliance: dict) -> dict:
         keys = {str(k).strip().lower() for k in (compliance or {})}
         if keys & set(cls._VAULT_ONLY):
-            raise BadRequestException("The Japanese My Number is held only in the encrypted vault "
+            raise BadRequestException("The Japan My Number is held only in the encrypted vault "
                                       "(/api/payroll/japan/employees/{id}/my-number), never as an "
                                       "employee field.")
         return super().validate(compliance)

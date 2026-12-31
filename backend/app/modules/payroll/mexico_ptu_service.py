@@ -319,7 +319,7 @@ def allocate(db: Session, org_id: int, cycle_id: int, actor_id: Optional[int]) -
                       f"exclusion(s) for employee(s) {pending} are not approved yet — approve or remove them first", org_id)
     facts = qualifying_facts(db, row)
     if not facts:
-        raise BadRequestException(f"the employer has no committed Mexican payslip in {row.fiscal_year}")
+        raise BadRequestException(f"the employer has no committed Mexico payslip in {row.fiscal_year}")
     from app.modules.payroll import mexico_decision_config
 
     with mexico_decision_config.applying(db):                      # D-14 (sweep S1)

@@ -61,7 +61,7 @@ export default function DEReadinessTab({ pack }) {
         <PapGateStatus />
       </Collapsible>
       <Collapsible title="Source evidence" testId="de-readiness-sources"
-        summary="Source artifacts backing the German registries and their review status.">
+        summary="Source artifacts backing the Germany registries and their review status.">
         <SourceEvidenceTab />
       </Collapsible>
     </div>

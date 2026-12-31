@@ -28,7 +28,7 @@ function Matrix({ pack }) {
     <div className="space-y-4">
       <EarningClassMatrix slabs={slabs} ruleType={meta.ruleType}
         title="Earning classification (independent statutory bases, BE-006 / BE-007)"
-        description="Each obligation has its own base. REVIEW blocks the calculation while the component is non-zero; a treatment is signed by a Belgian payroll specialist (gate G1)."
+        description="Each obligation has its own base. REVIEW blocks the calculation while the component is non-zero; a treatment is signed by a Belgium payroll specialist (gate G1)."
         obligations={meta.obligations} componentOrder={meta.components} />
       <div className={card}>
         <h3 className="mb-2 text-[14px] font-semibold text-foreground">Treatments</h3>

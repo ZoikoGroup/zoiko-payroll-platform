@@ -60,7 +60,7 @@ def normalise(identifier_type: str, raw) -> str:
     from app.modules.payroll.employee_validation import iban_checksum_ok, pl_nip_is_valid, pl_pesel_is_valid
 
     if identifier_type not in IDENTIFIER_TYPES:
-        raise PlIdentifierError("unknown Polish identifier type")
+        raise PlIdentifierError("unknown Poland identifier type")
     if not isinstance(raw, str):
         raise PlIdentifierError(f"{identifier_type} must be text")
     value = re.sub(r"[\s-]", "", raw).upper()
@@ -74,7 +74,7 @@ def normalise(identifier_type: str, raw) -> str:
         return value
     digits = value[2:] if value.startswith("PL") else value
     if not re.fullmatch(r"\d{26}", digits) or not iban_checksum_ok("PL" + digits):
-        raise PlIdentifierError("NRS is not a valid Polish account number")
+        raise PlIdentifierError("NRS is not a valid Poland account number")
     return digits
 
 

@@ -482,7 +482,7 @@ def evaluate_employer_readiness(db: Session, profile: EmployerItalyProfile) -> t
                                         for r in rates)
     add("inps_classification", "INPS classification matrix covers this employer (IT-002)", covered,
         f"{scope} has IVS rows in {pack.pack_id} v{pack.version}." if covered else
-        f"No IVS rows for {scope or 'an uncaptured CSC'} in the Italian pack — payroll would block.")
+        f"No IVS rows for {scope or 'an uncaptured CSC'} in the Italy pack — payroll would block.")
     status = profile.fund_status if isinstance(profile.fund_status, dict) else {}
     fund = (status.get("fund") or "").upper()
     fund_ok = fund == "CIG" or (fund == "FIS" and (status.get("fisBand") or "").upper() in _FIS_BANDS)
@@ -610,10 +610,10 @@ def get_it_readiness(db: Session, pack_id: Optional[int] = None) -> dict:
                       "detail": detail})
 
     if pack is None:
-        add("statutory_pack", "Italian statutory tax pack exists", False,
+        add("statutory_pack", "Italy statutory tax pack exists", False,
             "No IT tax pack — run scripts/seed_italy_canonical_pack.py.")
         return {"packId": None, "packVersion": None, "packStatus": None, "ready": False, "items": items,
-                "blockers": ["No Italian tax pack exists."]}
+                "blockers": ["No Italy tax pack exists."]}
 
     rates, slabs = _pack_rows(db, pack)
     rate_keys = {r.component_key for r in rates if not (r.jurisdiction_state or "").startswith("CSC_")}
@@ -626,7 +626,7 @@ def get_it_readiness(db: Session, pack_id: Optional[int] = None) -> dict:
         source.title if source else "Link a Source Evidence artifact.")
     reviewed = bool(source and source.reviewer_approved_at)
     add("statutory_review", "G1 — IRPEF, deductions, wedge and local-tax content independently validated",
-        reviewed, "Reviewed." if reviewed else "Awaiting independent Italian payroll review.")
+        reviewed, "Reviewed." if reviewed else "Awaiting independent Italy payroll review.")
 
     required = [e["resolverKey"] for e in fallback_registry._ENGINE_CONSTANT_REGISTRY
                 if e["country"] == _COUNTRY and e.get("required", True)]
@@ -705,7 +705,7 @@ def preview_italy_calculation(db: Session, data) -> dict:
 
     pack = latest_it_tax_pack(db, data.jurisdictionPackId, as_of=data.payDate)
     if pack is None:
-        raise BadRequestException("No Italian tax pack exists — run the Italy seed first.")
+        raise BadRequestException("No Italy tax pack exists — run the Italy seed first.")
     rates, slabs = _pack_rows(db, pack)
     rates = _sg_rows_in_force(rates, data.payDate)
     slabs = _sg_rows_in_force(slabs, data.payDate)

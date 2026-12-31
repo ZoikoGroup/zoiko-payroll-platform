@@ -136,7 +136,7 @@ def preflight(db: Session, run) -> dict:
     reasons = []
     fp = run.mx_approval_fingerprint or {}
     if run.status != "Approved" or not fp.get("committedAt"):
-        reasons.append(("MX_CFDI_RUN_NOT_COMMITTED", "only a committed (Approved) Mexican run can be stamped (MX-016)"))
+        reasons.append(("MX_CFDI_RUN_NOT_COMMITTED", "only a committed (Approved) Mexico run can be stamped (MX-016)"))
     elif mexico_run_service.approval_drift(db, run):
         reasons.append(("MX_APPROVAL_INVALIDATED", "the run's approval no longer matches its inputs — reset and "
                                                    "re-approve before stamping"))
@@ -153,7 +153,7 @@ def preflight(db: Session, run) -> dict:
     for item in items:
         snap = item.mx_calculation_snapshot or {}
         if snap.get("blocked") or not snap.get("inputHash"):
-            reasons.append(("MX_CFDI_PAYSLIP_NOT_CALCULATED", f"payslip {item.id} has no Mexican calculation"))
+            reasons.append(("MX_CFDI_PAYSLIP_NOT_CALCULATED", f"payslip {item.id} has no Mexico calculation"))
             continue
         version, _root, cred = _employer_for(db, item, run.pay_date)
         if version is None:

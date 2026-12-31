@@ -316,9 +316,9 @@ def test_activation_needs_signed_gates_active_content_and_proven_fields(db, monk
     register = _mx_templates(db)["MX-PAYROLL-REGISTER"]
     why = _refusal(db, register)                                       # today: nothing signed, no Active pack
     assert "G1" in why and "MX-PAYROLL-2026 is not Active" in why
-    assert "no committed Mexican ordinary/correction payslip" in why
+    assert "no committed Mexico ordinary/correction payslip" in why
     ah.committed_world(db, monkeypatch, code="MXGATE1")                 # a real committed payslip proves the fields
-    assert "no committed Mexican" not in _refusal(db, register)
+    assert "no committed Mexico" not in _refusal(db, register)
     _signed(monkeypatch, unsigned=("G3",))
     _active_pack(db, "MX-PAYROLL-2026")
     why = _refusal(db, register)

@@ -520,8 +520,8 @@ def _calculate_au_payg_schedule1(ctx: PayrollContext, period_gross: Decimal) -> 
             # before the 2026-27 pack starts on 2026-07-01): say so plainly.
             exc = MissingComplianceConfigurationError(
                 f"PAYG Schedule 1 coefficient band for {scale}", "AU", getattr(ctx, "organization_id", None))
-            exc.args = (f"No Australian PAYG bands in force for {getattr(ctx, 'pay_date', None) or 'this pay date'} "
-                        f"- the Active Australian pack does not cover it. Enter and sign off a pack whose effective "
+            exc.args = (f"No Australia PAYG bands in force for {getattr(ctx, 'pay_date', None) or 'this pay date'} "
+                        f"- the Active Australia pack does not cover it. Enter and sign off a pack whose effective "
                         f"dates include this date before running payroll.",)
             raise exc
         raise MissingComplianceConfigurationError(

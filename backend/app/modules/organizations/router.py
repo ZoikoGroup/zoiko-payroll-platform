@@ -159,7 +159,7 @@ def _refuse_protected_changes(org, fields: dict, *, by_super_admin: bool) -> Non
             fields.pop("state")
         elif not by_super_admin:
             raise BadRequestException(
-                "The organization's state is used by payroll (for example the German church-tax default). Ask "
+                "The organization's state is used by payroll (for example the Germany church-tax default). Ask "
                 "support to change it.")
         else:
             fields["state"] = new or None

@@ -908,7 +908,7 @@ JURISDICTION_TAX_SCHEMAS = {
         "label": "UID / AHV Employer Number",
         "currency": "CHF",
         "fields": [
-            {"key": "uid", "label": "UID (Swiss business identification number)",
+            {"key": "uid", "label": "UID (Switzerland business identification number)",
              "pattern": r"^CHE-\d{3}\.\d{3}\.\d{3}$", "example": "CHE-123.456.789", "primary": True},
             {"key": "ahv_employer_number", "label": "AHV employer number (compensation office)",
              "pattern": r"^\d{7,12}$", "example": "1234567", "primary": False},

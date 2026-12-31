@@ -147,7 +147,7 @@ def test_a_new_myfuturefund_status_closes_the_previous_one(db, organization):
 @pytest.mark.parametrize("payload,country,message", [
     ({"status": "MAYBE"}, "IE", "status must be one of"),
     ({"status": "EXEMPT"}, "IE", "exemption reference"),
-    ({"status": "ENROLLED"}, "UK", "Irish employees only"),
+    ({"status": "ENROLLED"}, "UK", "Ireland employees only"),
 ])
 def test_myfuturefund_status_refusals(db, organization, payload, country, message):
     emp = _employee(db, organization, country=country)

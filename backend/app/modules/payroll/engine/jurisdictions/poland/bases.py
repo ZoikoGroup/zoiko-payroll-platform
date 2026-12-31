@@ -43,7 +43,7 @@ def components(ctx, pack: PlPack) -> dict:
     for name, amount in raw.items():
         component = upper(name)
         if component not in content.POLAND_COMPONENTS:
-            pack.block(E.keyed(E.COMPONENT_UNKNOWN, component or "NONE"), "unknown Polish pay component")
+            pack.block(E.keyed(E.COMPONENT_UNKNOWN, component or "NONE"), "unknown Poland pay component")
         value = dec(amount)
         if value < ZERO:
             pack.block(E.keyed(E.COMPONENTS_MISMATCH, component), "a pay component cannot be negative")

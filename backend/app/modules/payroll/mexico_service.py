@@ -64,7 +64,7 @@ OWNER_DECISIONS = (
     ("MX-D-RETENTION-PERIOD", "Retention period per record category", "MX-DECISION-RETENTION-PERIOD"),
     ("MX-D-RETENTION-END", "Deletion vs anonymisation at end of retention", "MX-DECISION-RETENTION-END"),
     ("MX-D-HOSTING", "Hosting and cross-border transfers (2025 privacy law)", "MX-DECISION-HOSTING"),
-    ("MX-D-Q9", "Q9 — Mexican identifiers (RFC, CURP, NSS, CLABE) at rest", "MX-DECISION-Q9"),     # Phase 10e
+    ("MX-D-Q9", "Q9 — Mexico identifiers (RFC, CURP, NSS, CLABE) at rest", "MX-DECISION-Q9"),     # Phase 10e
 )
 
 
@@ -244,11 +244,11 @@ def statutory_summary(db: Session) -> dict:
                            "blocker": c["blocker"]} for c in retention["categories"]],
             "documents": {"releaseGates": RELEASE_GATES_DOC, "activationRunbook": ACTIVATION_RUNBOOK_DOC,
                           "releaseChecklist": RELEASE_CHECKLIST_DOC, "unknownRunbook": UNKNOWN_RUNBOOK_DOC},
-            "note": f"Live Mexican payroll stays gated until G1–G8 are signed (ZP-MX-ENG-001 §22) — {signed}/8 signed. "
+            "note": f"Live Mexico payroll stays gated until G1–G8 are signed (ZP-MX-ENG-001 §22) — {signed}/8 signed. "
                     "A gate is signed only by uploaded evidence reviewed by a second Super Admin. The onboarding flag "
                     "is a kill switch only: Mexico opens for everyone only when the registry is AVAILABLE (all eight "
                     "gates, Q9, the identity key), or for one named organisation under an approved, non-binding "
-                    "pilot grant. Every Mexican calculation is BLOCKED until its content is transcribed."}
+                    "pilot grant. Every Mexico calculation is BLOCKED until its content is transcribed."}
 
 
 # ---- Governance hooks ----
@@ -419,14 +419,14 @@ def _mx_payslip_hold_view(item: PayslipItem) -> Optional[dict]:
 # BLOCKED_UNDECIDED and NOTHING is purged. Legal holds work now (shared
 # service). A CFDI (stamped XML and its events) is never deleted at all.
 MX_RETENTION_CATEGORIES = (
-    ("PAYROLL_RECORDS", "Payroll runs, payslips and Mexican calculation snapshots (incl. corrections)"),
+    ("PAYROLL_RECORDS", "Payroll runs, payslips and Mexico calculation snapshots (incl. corrections)"),
     ("CFDI", "CFDI de nómina XML, stamps, cancellations and their events — never deleted"),
     ("IMSS_INFONAVIT", "IMSS movements, SUA periods, branch ledgers and INFONAVIT notices"),
     ("AUTHORITY_FILINGS", "SAT ISR, IMSS, INFONAVIT and ISN liabilities, returns and payment evidence"),
     ("PAYMENTS_AND_JOURNAL", "Salary payment batches and outcomes; payroll journal exports"),
     ("TERMINATIONS", "Terminations, finiquito / liquidación evidence"),
     ("PTU_AND_ANNUAL", "PTU allocations and annual ISR adjustments"),
-    ("EMPLOYEE_IDENTITY", "RFC, CURP, NSS, CLABE and the Mexican statutory profile"),
+    ("EMPLOYEE_IDENTITY", "RFC, CURP, NSS, CLABE and the Mexico statutory profile"),
 )
 
 
