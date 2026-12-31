@@ -1252,11 +1252,15 @@ def update_run(
 def approve_run(
     run_id: int,
     background_tasks: BackgroundTasks,
+    payload: Optional[dict] = Body(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # Optional {"expectedStatus": "Draft"}: the status on the person's screen. A run that has already moved on is refused
+    # (409 RUN_STATUS_CHANGED) instead of being moved a second step by a double click or a second tab.
     return service.advance_payroll_run_status(
         db, run_id, current_user.id, current_user.organization_id, background_tasks=background_tasks,
+        expected_status=(payload or {}).get("expectedStatus"),
     )
 
 

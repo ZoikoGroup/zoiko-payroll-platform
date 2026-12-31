@@ -593,8 +593,10 @@ export const getRunStatusHistory = async (id) => api.get(`/api/payroll/runs/${id
 // A payslip next to the employee's previous payslip, line by line.
 export const getPayslipComparison = async (payslipId) => api.get(`/api/payroll/payslips/${payslipId}/comparison`);
 
-export const approveRun = async (id) => {
-  return await api.put(`/api/payroll/runs/${id}/approve`);
+// Moves a run one step on. expectedStatus (optional) = the status on screen: a run that has already moved on is
+// refused (409, errorCode RUN_STATUS_CHANGED) instead of being moved a second step by a double click or another tab.
+export const approveRun = async (id, expectedStatus) => {
+  return await api.put(`/api/payroll/runs/${id}/approve`, expectedStatus ? { expectedStatus } : undefined);
 };
 
 export const recalculateEmployeePayslip = async (runId, employeeId) => {

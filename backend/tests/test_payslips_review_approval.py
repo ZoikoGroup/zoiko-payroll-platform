@@ -86,6 +86,26 @@ def test_every_advance_is_recorded(db, world):
         ("Draft", "Review", "advance"), ("Review", "Approved", "advance")]
 
 
+def test_a_second_submit_with_the_old_status_does_not_move_the_run_again(db, world):
+    """Double click / second tab: the second request still says "Draft" and is refused (409 RUN_STATUS_CHANGED);
+    the run moved one step only. Without expectedStatus the run still moves one step (other callers unchanged)."""
+    org, _emp, run = world
+    out = service.advance_payroll_run_status(db, run.id, None, org.id, expected_status="Draft")
+    assert str(getattr(out.status, "value", out.status)) == "Review"
+    with pytest.raises(HTTPException) as exc:
+        service.advance_payroll_run_status(db, run.id, None, org.id, expected_status="Draft")
+    assert exc.value.status_code == 409
+    assert getattr(exc.value, "error_code", None) == "RUN_STATUS_CHANGED"
+    assert "already Review" in exc.value.detail
+    db.refresh(run)
+    assert str(getattr(run.status, "value", run.status)) == "Review"
+    assert [(e.from_status, e.to_status) for e in _events(db, run)] == [("Draft", "Review")]
+    service.advance_payroll_run_status(db, run.id, None, org.id, expected_status="review")     # case-insensitive
+    service.advance_payroll_run_status(db, run.id, None, org.id)                               # no expectedStatus: as before
+    db.refresh(run)
+    assert str(getattr(run.status, "value", run.status)) == "Authorized"
+
+
 def test_return_needs_a_reason_and_is_recorded(db, world):
     org, _emp, run = world
     service.advance_payroll_run_status(db, run.id, None, org.id)        # -> Review

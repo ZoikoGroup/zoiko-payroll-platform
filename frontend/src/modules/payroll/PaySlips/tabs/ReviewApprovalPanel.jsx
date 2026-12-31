@@ -76,7 +76,7 @@ export default function ReviewApprovalPanel({ runs, data, onView, onHistory, ope
   async function advance() {
     setBusy(true);
     try {
-      await approveRun(run.id);
+      await approveRun(run.id, run.status);
       addToast?.(`${run.period}: ${step.label.toLowerCase()} done.`, "success");
     } catch (err) {
       addToast?.(err.message || "The run could not be advanced.", "error");

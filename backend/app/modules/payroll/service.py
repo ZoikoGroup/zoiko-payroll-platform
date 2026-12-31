@@ -42585,6 +42585,12 @@ def _numbered_period_label(db: Session, organization_id: int, label: str, period
 
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
     enforce_run_period_not_future(db, organization_id, data.period_start, data.period_end)
+    if organization_id is not None:
+        # One run creation per organization at a time (row lock on the organization; a no-op on SQLite): two requests at
+        # the same moment (a double click, two tabs) used to both pass the "already generated" check below. The second
+        # now waits, then sees the first one's payslips and is refused by name.
+        from app.modules.organizations.models import Organization
+        db.query(Organization.id).filter(Organization.id == organization_id).with_for_update().all()
     # Resolve and store the calculation mode on the run for auditing
     calculation_mode = _resolve_calculation_mode(db, organization_id, data.calculation_mode)
 
@@ -43309,11 +43315,15 @@ def _run_has_country_payslips(db: Session, run: PayrollRun, country: str) -> boo
 
 def advance_payroll_run_status(
     db: Session, run_id: int, approver_id: int, organization_id: int = None,
-    background_tasks: "BackgroundTasks" = None,
+    background_tasks: "BackgroundTasks" = None, expected_status: Optional[str] = None,
 ) -> PayrollRun:
     """Moves a run one step forward in its lifecycle
     (Draft → Review → Approved → Authorized → Paid → Closed).
     Backs the single "Approve" button in the UI.
+
+    `expected_status` is the status the person saw when they pressed the button. When the run has already moved on
+    (a double click, a retry, another tab), the request is refused with 409 RUN_STATUS_CHANGED instead of moving the run
+    a second step. Without it the run moves one step, as before.
 
     Notification emails (and, for the Paid transition, payslip PDF generation)
     are dispatched via `background_tasks` when the caller provides one, so the
@@ -43321,9 +43331,17 @@ def advance_payroll_run_status(
     n-employee run. Falls back to running them inline if no background_tasks
     is passed (e.g. from a script or test)."""
     run = get_payroll_run_by_id(db, run_id, organization_id)
-    if _sg_run_has_payslips(db, run):
-        _sg_lock_run(db, run)
-        db.refresh(run)                   # the status another (serialised) caller may just have committed
+    # Every run (it was Singapore only): a second caller waits on the row lock (PostgreSQL SELECT … FOR UPDATE; a no-op on
+    # SQLite) and then sees the status the first caller committed.
+    db.query(PayrollRun.id).filter(PayrollRun.id == run.id).with_for_update().one()
+    db.refresh(run)
+    current_value = getattr(run.status, "value", run.status)
+    if expected_status and str(expected_status).strip().lower() != str(current_value).lower():
+        from app.core.exceptions import ZoikoException
+        raise ZoikoException(
+            status_code=http_status.HTTP_409_CONFLICT, error_code="RUN_STATUS_CHANGED",
+            message=f"This run is already {current_value} (it was {expected_status} on your screen), so it was not moved "
+                    "again. It was probably moved on a moment ago, by another click or in another tab.")
     current_idx = PAYROLL_STATUS_ORDER.index(run.status)
     if current_idx >= len(PAYROLL_STATUS_ORDER) - 1:
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail="This run has already reached its final status.")

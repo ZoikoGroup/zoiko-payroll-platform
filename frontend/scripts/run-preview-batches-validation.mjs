@@ -63,6 +63,26 @@ check("one failed batch keeps the others' rows", calls === 3 && out.employees.le
 check("failed batch is reported with its ids and message",
   out.failedBatches.length === 1 && out.failedBatches[0].ids.length === 50 && out.failedBatches[0].message === "Failed to fetch");
 check("progress reported after every batch", progress.join(",") === "50/120,100/120,120/120");
+
+// 2026-12-31: rows fill in batch by batch; each batch is announced before its request.
+{
+  const started = [];
+  const soFar = [];
+  let n = 0;
+  await b.previewInBatches(async (batch) => {
+    n += 1;
+    if (n === 1) throw new Error("Failed to fetch");
+    return part(batch, "DE", batch.length * 10);
+  }, Array.from({ length: 120 }, (_, i) => i + 1), {
+    onBatchStart: (ids) => started.push(`${ids[0]}-${ids[ids.length - 1]}`),
+    onProgress: (_done, _total, merged) => soFar.push(merged),
+  });
+  check("each batch is announced before its request", started.join(",") === "1-50,51-100,101-120");
+  check("while no batch has worked there are no rows so far", soFar[0] === null);
+  check("rows so far grow batch by batch and carry the failed batch",
+    soFar[1].employees.length === 50 && soFar[2].employees.length === 70
+    && soFar[2].failedBatches.length === 1 && soFar[2].failedBatches[0].ids[0] === 1);
+}
 let threw = null;
 try {
   await b.previewInBatches(async () => { throw new Error("Weekly pay isn't supported for IN"); }, [1, 2, 3]);
@@ -73,8 +93,33 @@ const page = read("modules/payroll/PayRollRuns/PayrollRunsPage.jsx");
 check("wizard previews through previewInBatches", page.includes("previewInBatches(") && page.includes("setPreviewProgress"));
 check("wizard creates the run in batches and resumes after a failed batch",
   page.includes("chunkIds(pending)") && page.includes("createdEmployeeIdsRef.current.add(empId)"));
-check("Calculate step shows batch progress",
-  read("modules/payroll/PayRollRuns/RunDetailPage.jsx").includes("Calculating ${previewProgress.done} of ${previewProgress.total} employees"));
+{
+  const detail = read("modules/payroll/PayRollRuns/RunDetailPage.jsx");
+  const table = read("modules/payroll/PayRollRuns/RunsTable.jsx");
+  const button = read("modules/payroll/PayRollRuns/ApproveRunButton.jsx");
+  check("Calculate step: message and real progress while calculating",
+    detail.includes("Calculating payroll for employees. Please wait…")
+    && detail.includes("${previewProgress.done} of ${previewProgress.total} employees calculated"));
+  check("Calculate step: totals wait for every employee (skeleton cards while calculating)", detail.includes('data-testid="totals-skeleton"'));
+  check("rows waiting for their batch show Pending / Calculating with skeleton cells, a lost batch shows Failed",
+    table.includes("Pending") && table.includes("Calculating") && table.includes('data-testid="calc-failed"')
+    && table.includes("waiting ? <CellSkeleton") && detail.includes("calculationStatusOf({"));
+  check("Recalculate: Recalculating… and no second calculation while one runs",
+    detail.includes('"Recalculating…"') && page.includes("if (loadingPreview) return;"));
+  check("Recalculate: the success message only when every employee came back",
+    page.includes('if (await loadPreview(selectedEmployees)) addToast?.("Payroll recalculated from the server.", "success");'));
+  check("Approve & Continue: Approving… and disabled while the run is created",
+    detail.includes("Approving…") && detail.includes("disabled={loading || creatingRun ||"));
+  check("Confirm & Create: one creation at a time, dialog open until the server answered, Retry on error",
+    page.includes("if (creatingRunRef.current) return false;") && page.includes("if (await createRunAndAdvance()) setShowConfirmModal(false);")
+    && page.includes('"Creating Payroll Run…"') && page.includes('createError ? "Retry" : "Confirm & Create"')
+    && page.includes("disabled={Boolean(creatingRun)}"));
+  check("Submit: Submitting Payroll…, one request at a time, success only from the server, status on screen sent",
+    button.includes('"Submitting Payroll…"') && button.includes("if (busyRef.current || disabled) return;")
+    && button.includes("await approveRun(runId, expectedStatus);") && detail.includes('expectedStatus="Draft"')
+    && !page.includes('"Payroll run submitted successfully."'));
+  check("Submit step no longer says funds are transferred at submit", !detail.includes("Irreversible Action") && detail.includes("No money is paid at this step"));
+}
 
 // ── German registration IDs ─────────────────────────────────────────────
 const de = Object.fromEntries(tax.getJurisdictionTaxFields("DE").map((f) => [f.key, f]));

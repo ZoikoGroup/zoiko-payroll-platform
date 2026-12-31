@@ -80,7 +80,7 @@ check("View history opens the history drawer", table.includes("onClick={() => on
 
 // ── Review & approval (phase 3): the run workflow, never a second layer ──
 const review = read(`${DIR}tabs/ReviewApprovalPanel.jsx`);
-check("advancing uses the existing run endpoint", review.includes("await approveRun(run.id)"));
+check("advancing uses the existing run endpoint, with the status on screen", review.includes("await approveRun(run.id, run.status)"));
 check("return needs a reason of >= 10 characters", review.includes("const MIN_REASON = 10")
   && review.includes("reason.trim().length < MIN_REASON") && review.includes("returnRunToDraft(run.id, reason.trim())"));
 check("return offered only for a run in Review", review.includes('run.status === "Review" && ('));

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Check, Plus, List, FileText, Play, AlertTriangle } from "lucide-react";
+import { Check, Plus, List, FileText, Play, AlertTriangle, Loader2 } from "lucide-react";
 import { useToast } from "../ToastContext";
 import RunsTable from "./RunsTable";
 import { describePreviewFailure, mergeAttendanceMissing } from "./reviewBlocked";
@@ -66,8 +66,14 @@ export default function PayrollRunsPage() {
   const [previewData, setPreviewData] = useState(null);
   const [previewError, setPreviewError] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
-  // { done, total } while a batched preview / run creation is running (previewBatches.js).
+  // While a batched preview runs (previewBatches.js): { done, total, ids, calculatingIds, failedIds }, so each row
+  // shows Pending / Calculating / Failed until its batch's figures arrive.
   const [previewProgress, setPreviewProgress] = useState(null);
+  // While Confirm & Create is creating the run: { done, total } employees sent so far. Also the guard against a
+  // second create (double click, Enter key) while the first is still running.
+  const [creatingRun, setCreatingRun] = useState(null);
+  const creatingRunRef = useRef(false);
+  const [createError, setCreateError] = useState("");
   // Employees already added to this wizard's run by earlier creation batches.
   const createdEmployeeIdsRef = useRef(new Set());
   const [selectedRun, setSelectedRun] = useState(null);
@@ -223,12 +229,18 @@ export default function PayrollRunsPage() {
   // a slower answer for the old period is dropped instead of shown.
   const calculationRef = useRef(0);
 
+  // Returns true when every selected employee was calculated (false when the
+  // preview failed, partly failed or was overtaken by a newer one).
   const loadPreview = useCallback(async (empIds) => {
     const calculationId = calculationRef.current;
     const stale = () => calculationId !== calculationRef.current;
+    const ids = Array.isArray(empIds) ? empIds : [];
     setLoadingPreview(true);
-    setPreviewProgress(null);
+    // Old figures are not left next to "Recalculating…": each row waits for its own batch instead.
+    setPreviewData(null);
+    setPreviewProgress(ids.length ? { done: 0, total: ids.length, ids, calculatingIds: [], failedIds: [] } : null);
     setPreviewError(null);
+    let complete = false;
     try {
       // In batches: one request for every employee of a large organisation
       // (449 in Germany) ran past the proxy timeout ("Failed to fetch").
@@ -242,11 +254,24 @@ export default function PayrollRunsPage() {
           wizardConfig.payDate,
           wizardConfig.schedule,
         ),
-        empIds,
-        { onProgress: (done, total) => { if (!stale()) setPreviewProgress(total > 0 ? { done, total } : null); } },
+        ids,
+        {
+          onBatchStart: (batchIds) => {
+            if (!stale()) setPreviewProgress((p) => (p ? { ...p, calculatingIds: batchIds } : p));
+          },
+          onProgress: (done, total, soFar) => {
+            if (stale()) return;
+            // Batches run in order, so while none has worked every employee sent so far failed.
+            const failedIds = soFar ? soFar.failedBatches.flatMap((b) => b.ids) : ids.slice(0, done);
+            setPreviewProgress(total > 0 ? { done, total, ids, calculatingIds: [], failedIds } : null);
+            // Rows fill in batch by batch; the totals and Approve wait for the whole calculation.
+            if (soFar) setPreviewData({ ...soFar, partial: true });
+          },
+        },
       );
-      if (stale()) return;
+      if (stale()) return false;
       setPreviewData(data);
+      complete = Boolean(data) && !data.failedBatches?.length;
       // 2026-12-29: employees whose payroll for this period is already generated are unticked; the rest can be run.
       const alreadyGenerated = new Set((data?.employees || []).filter((e) => e.alreadyGenerated).map((e) => e.employeeId));
       if (alreadyGenerated.size) setSelectedEmployees((prev) => prev.filter((id) => !alreadyGenerated.has(id)));
@@ -259,7 +284,7 @@ export default function PayrollRunsPage() {
         );
       }
     } catch (err) {
-      if (stale()) return;
+      if (stale()) return false;
       // Show the server's own code and reason (e.g. "No statutory configuration found for 'active statutory
       // pack' (FR)") and the request id when the proxy sent one, instead of a generic failure. A bare 500
       // ("Something went wrong on the server") is the only case that stays generic: it is a real defect.
@@ -273,6 +298,7 @@ export default function PayrollRunsPage() {
         setPreviewProgress(null);
       }
     }
+    return complete && !stale();
   }, [jurisdictionCountry, wizardConfig.periodStart, wizardConfig.periodEnd, wizardConfig.payDate, wizardConfig.schedule, calculationMode, addToast, setSelectedEmployees]);
 
   const loadReadiness = useCallback(async (empIds) => {
@@ -369,7 +395,14 @@ export default function PayrollRunsPage() {
   // and advances the wizard. Kept separate from nextStep() so confirming the
   // dialog can't re-enter nextStep()'s step-2 attendance-check branch (which
   // was reopening the same dialog a second time via a stale-state re-check).
+  // Returns true once every selected employee is in the run (the dialog then
+  // closes); false keeps the dialog open with the error and a Retry.
   const createRunAndAdvance = async () => {
+    // One creation at a time: a second click / Enter while the first is still
+    // running is ignored (the server also serialises run creation per organisation).
+    if (creatingRunRef.current) return false;
+    creatingRunRef.current = true;
+    setCreateError("");
     // In batches, like the preview: one request generating every payslip of a
     // large organisation ran past the proxy timeout. The first request creates
     // the run; each next one adds its employees to that same draft run (the
@@ -378,9 +411,10 @@ export default function PayrollRunsPage() {
     const pending = selectedEmployees.filter((id) => !createdEmployeeIdsRef.current.has(id));
     const batches = selectedEmployees.length === 0 ? [selectedEmployees] : chunkIds(pending);
     let done = selectedEmployees.length - pending.length;
+    setCreatingRun({ done, total: selectedEmployees.length });
     try {
       for (const batch of batches) {
-        if (selectedEmployees.length > 0) setPreviewProgress({ done, total: selectedEmployees.length });
+        if (selectedEmployees.length > 0) setCreatingRun({ done, total: selectedEmployees.length });
         const newRun = await createRun({
           periodStart: wizardConfig.periodStart,
           periodEnd: wizardConfig.periodEnd,
@@ -403,17 +437,23 @@ export default function PayrollRunsPage() {
         setAttendanceReadiness(err.trace);
       }
       const partial = done > 0 && selectedEmployees.length > 0
-        ? ` The run was created for ${done} of ${selectedEmployees.length} employees — try again to add the rest.`
+        ? ` The run was created for ${done} of ${selectedEmployees.length} employees — Retry adds the rest.`
         : "";
-      addToast?.(`${err?.message || "Failed to create payroll run. Please try again."}${partial}`, "error");
-      return;
+      const message = `${err?.message || "Failed to create payroll run. Please try again."}${partial}`;
+      setCreateError(message);
+      addToast?.(message, "error");
+      return false;
     } finally {
-      setPreviewProgress(null);
+      creatingRunRef.current = false;
+      setCreatingRun(null);
     }
+    addToast?.("Payroll run created. Review it and submit it for approval.", "success");
     if (wizardStep < 4) setWizardStep((s) => s + 1);
+    return true;
   };
 
   const nextStep = async () => {
+    if (creatingRunRef.current) return;            // the run is still being created
     if (wizardStep <= 2 && periodError) {
       addToast?.(periodError, "error");
       return;
@@ -428,12 +468,13 @@ export default function PayrollRunsPage() {
         );
         return;
       }
+      setCreateError("");
       setShowConfirmModal(true);
       return;
     }
     if (wizardStep < 4) setWizardStep((s) => s + 1);
     if (wizardStep === 3) {
-      addToast?.("Payroll run submitted successfully.", "success");
+      // Reached only after the server moved the run on (ApproveRunButton waits for it).
       // Light up the new run's Advance button. Run progress is NOT switched to
       // it: the panel only shows a run the user picks (dropdown or table row).
       if (createdRunId) setFlashRunId(createdRunId);
@@ -448,9 +489,9 @@ export default function PayrollRunsPage() {
     }
   };
 
-  const handleConfirmCreate = () => {
-    setShowConfirmModal(false);
-    createRunAndAdvance();
+  // The dialog stays open (button busy) until the server has created the run; on an error it shows the reason and Retry.
+  const handleConfirmCreate = async () => {
+    if (await createRunAndAdvance()) setShowConfirmModal(false);
   };
 
   const prevStep = () => {
@@ -459,9 +500,10 @@ export default function PayrollRunsPage() {
   };
 
   const recalculate = async () => {
+    if (loadingPreview) return;                    // already calculating
     loadReadiness(selectedEmployees);
-    await loadPreview(selectedEmployees);
-    addToast?.("Payroll data refreshed from server.", "success");
+    // Success only when every employee came back; a failure already shows its own message.
+    if (await loadPreview(selectedEmployees)) addToast?.("Payroll recalculated from the server.", "success");
   };
 
   const handleRunChanged = async (runId) => {
@@ -623,7 +665,9 @@ export default function PayrollRunsPage() {
             ) : (
               <button
                 onClick={() => { setView("list"); setWizardStep(0); setEmployees([]); setSelectedEmployees([]); resetCalculation(); }}
-                className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-error hover:text-error"
+                disabled={Boolean(creatingRun)}
+                title={creatingRun ? "The payroll run is being created" : undefined}
+                className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-error hover:text-error disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Cancel
               </button>
@@ -692,6 +736,7 @@ export default function PayrollRunsPage() {
               runId={createdRunId}
               loading={loadingEmployees || loadingPreview}
               previewProgress={previewProgress}
+              creatingRun={Boolean(creatingRun)}
               onNext={nextStep}
               onBack={prevStep}
               onRecalculate={recalculate}
@@ -750,18 +795,33 @@ export default function PayrollRunsPage() {
             <p className="text-[13px] text-foreground-muted mb-6">
               <strong>Note:</strong> Only <strong>Active Employees</strong> will be included in this payroll run.
             </p>
+            {createError && !creatingRun && (
+              <p role="alert" data-testid="create-run-error" className="mb-4 rounded-[12px] border border-error/30 bg-error/10 px-3 py-2 text-[12px] text-error">
+                {createError}
+              </p>
+            )}
+            {creatingRun && creatingRun.total > 50 && (
+              <p className="mb-4 text-[12px] text-foreground-muted" aria-live="polite">
+                {creatingRun.done} of {creatingRun.total} employees added to the run…
+              </p>
+            )}
             <div className="flex justify-end gap-3">
               <button
                 onClick={() => setShowConfirmModal(false)}
-                className="px-4 py-2 rounded-[12px] border border-border text-[13px] font-semibold text-foreground-muted hover:border-error hover:text-error transition-colors"
+                disabled={Boolean(creatingRun)}
+                className="px-4 py-2 rounded-[12px] border border-border text-[13px] font-semibold text-foreground-muted hover:border-error hover:text-error transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:border-border disabled:hover:text-foreground-muted"
               >
                 Cancel
               </button>
               <button
                 onClick={handleConfirmCreate}
-                className="px-4 py-2 rounded-[12px] bg-primary text-[13px] font-bold text-white hover:bg-primary-hover transition-colors"
+                disabled={Boolean(creatingRun)}
+                aria-busy={Boolean(creatingRun)}
+                data-testid="confirm-create-run"
+                className="flex items-center gap-2 px-4 py-2 rounded-[12px] bg-primary text-[13px] font-bold text-white hover:bg-primary-hover transition-colors disabled:opacity-70 disabled:cursor-not-allowed"
               >
-                Confirm & Create
+                {creatingRun && <Loader2 size={14} className="animate-spin" />}
+                {creatingRun ? "Creating Payroll Run…" : createError ? "Retry" : "Confirm & Create"}
               </button>
             </div>
           </div>

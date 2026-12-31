@@ -68,17 +68,22 @@ export function mergePreviewResults(parts) {
 }
 
 // Preview `ids` in batches through `fetchBatch(batchIds)` (one request each,
-// in order). onProgress(done, total) after every batch. A failed batch never
-// discards the batches that worked: the result carries `failedBatches`
-// ([{ ids, message }]) and the merged data of the rest; it throws only when
-// EVERY batch failed (so a whole-preview refusal still reaches the caller).
-export async function previewInBatches(fetchBatch, ids, { size = PREVIEW_BATCH_SIZE, onProgress } = {}) {
+// in order). onBatchStart(batchIds) before each request; onProgress(done,
+// total, soFar) after every batch, where soFar is the merged result of the
+// batches finished so far (null while none has worked) with their
+// `failedBatches`, so the screen can fill in rows as they arrive. A failed
+// batch never discards the batches that worked: the result carries
+// `failedBatches` ([{ ids, message }]) and the merged data of the rest; it
+// throws only when EVERY batch failed (so a whole-preview refusal still
+// reaches the caller).
+export async function previewInBatches(fetchBatch, ids, { size = PREVIEW_BATCH_SIZE, onProgress, onBatchStart } = {}) {
   const batches = chunkIds(ids, size);
   const parts = [];
   const failedBatches = [];
   let lastError = null;
   let done = 0;
   for (const batch of batches) {
+    onBatchStart?.(batch);
     try {
       parts.push(await fetchBatch(batch));
     } catch (err) {
@@ -86,7 +91,10 @@ export async function previewInBatches(fetchBatch, ids, { size = PREVIEW_BATCH_S
       failedBatches.push({ ids: batch, message: err?.message || "The calculation request failed." });
     }
     done += batch.length;
-    onProgress?.(done, Array.isArray(ids) ? ids.length : 0);
+    if (onProgress) {
+      const soFar = mergePreviewResults(parts);
+      onProgress(done, Array.isArray(ids) ? ids.length : 0, soFar ? { ...soFar, failedBatches: [...failedBatches] } : null);
+    }
   }
   if (parts.length === 0 && lastError) throw lastError;
   const merged = mergePreviewResults(parts);

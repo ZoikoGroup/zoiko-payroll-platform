@@ -61,7 +61,7 @@ check("the page shows the server's failure (code, message, request id)", page.in
 check("the API client keeps the request id", api.includes("requestId"));
 check("blocked rows show the short reason, also as the tooltip", table.includes("shortBlockedReason(emp)") && table.includes("title={shortBlockedReason(emp)}"));
 check("a run-level banner is built from blockedSummary", detail.includes("blockedBannerText(previewData?.blockedSummary"));
-check("Approve & Continue is disabled while a selected employee is blocked", detail.includes("selectedBlockedCount > 0") && /disabled=\{loading \|\| totals\.count === 0 \|\| selectedBlockedCount > 0/.test(detail));
+check("Approve & Continue is disabled while a selected employee is blocked", detail.includes("selectedBlockedCount > 0") && /disabled=\{loading \|\| creatingRun \|\| totals\.count === 0 \|\| selectedBlockedCount > 0/.test(detail));
 check("Payable Days never prints the literal \u2014 for blocked rows (display uses {\"\u2014\"})", !/>\u2014</.test(table));
 
 // Bug 16 (2026-12-16, Saudi): employees with no attendance showed Ready, 31/31 days and full pay.
@@ -89,6 +89,23 @@ check("attendance: the grid shows Attendance missing and the recorded days", tab
 check("attendance: the review cards use the totals without the gaps", detail.includes("totalsWithoutAttendanceGaps(totals, enrichedEmployees)") && detail.includes("fmtCurrency(shownTotals.totalNet)"));
 check("attendance: ticking / unticking on the review step checks attendance again", page.includes("const changeSelection = (next)") && page.includes("if (next.length) loadReadiness(next);")
   && page.includes("mergeAttendanceMissing(prev, empIds, data)"));
+
+// 2026-12-31: row status while the batched preview runs (Pending / Calculating / Failed, never "Not calculated").
+{
+  const running = rb.calculationStatusOf({ loading: true, progress: { ids: [1, 2, 3, 4], calculatingIds: [2], failedIds: [] },
+    failedBatches: [{ ids: [3], message: "Failed to fetch" }], selectedIds: [1, 2, 3, 4, 5] });
+  check("calc status: waiting row is Pending", running(1)?.status === "pending" && running("1")?.status === "pending");
+  check("calc status: row of the batch at the server is Calculating", running(2)?.status === "calculating");
+  check("calc status: row of a failed batch is Failed with its reason", running(3)?.status === "failed" && running(3).message === "Failed to fetch");
+  check("calc status: a row outside the calculation has none", running(5) === null);
+  const firstFailed = rb.calculationStatusOf({ loading: true, progress: { ids: [1, 2], calculatingIds: [], failedIds: [1, 2] } });
+  check("calc status: rows of a failed batch are Failed before any batch worked", firstFailed(2)?.status === "failed");
+  const done = rb.calculationStatusOf({ loading: false, progress: { ids: [1], calculatingIds: [1] }, failedBatches: [] });
+  check("calc status: nothing is Pending once the calculation finished", done(1) === null);
+  const whole = rb.calculationStatusOf({ loading: false, previewFailed: true, failedMessage: "No statutory configuration", selectedIds: [7] });
+  check("calc status: a failed preview marks the selected rows Failed with the reason",
+    whole(7)?.status === "failed" && whole(7).message === "No statutory configuration" && whole(8) === null);
+}
 
 if (failures.length) { console.error(`run-review-blocked validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("run-review-blocked validation passed");

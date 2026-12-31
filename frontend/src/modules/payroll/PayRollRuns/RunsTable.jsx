@@ -49,6 +49,11 @@ function Avatar({ name }) {
   );
 }
 
+// A money cell of a row still waiting for its calculation (2026-12-31): a placeholder bar, never "—" or 0.
+function CellSkeleton({ width = "w-16" }) {
+  return <span aria-hidden="true" data-testid="cell-skeleton" className={`inline-block h-3 ${width} animate-pulse rounded bg-border align-middle`} />;
+}
+
 function EmptyState() {
   return (
     <div className="px-6 py-16 text-center">
@@ -240,6 +245,8 @@ export default function RunsTable({
                       const grossShown = emp.monthlyGross == null || isSimple ? emp.monthlyGross : Number(emp.monthlyGross) - (Number(emp.overtime) || 0);
                       const empContribs = Object.fromEntries((emp.contribComponents || []).map((c) => [c.id, c.value]));
                       const empFmt = emp.currency ? createCurrencyFormatterForCode(emp.currency, emp.country) : fmtCurrency;
+                      // Pending / Calculating: the row's batch has not come back yet (the figures are still on their way).
+                      const waiting = emp.calcStatus === "pending" || emp.calcStatus === "calculating";
                       return (
                         <tr key={emp.id} className={`transition-colors ${isSelected ? "bg-primary/5 dark:bg-primary/10" : "hover:bg-background dark:hover:bg-surface-muted"}`}>
                           <td className="px-3 py-2.5">
@@ -288,7 +295,7 @@ export default function RunsTable({
                             </span>
                           </td>
                           <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                            {emp.attendanceMissing ? (
+                            {waiting ? <CellSkeleton width="w-10" /> : emp.attendanceMissing ? (
                               <span className="text-xs font-semibold text-error" data-testid="attendance-missing-days"
                                     title="Days with attendance recorded / working days expected in this pay period">
                                 {emp.attendanceMissing.recordedDays}/{emp.attendanceMissing.expectedDays} recorded
@@ -300,16 +307,16 @@ export default function RunsTable({
                             ) : <span className="text-xs text-foreground-muted">{"\u2014"}</span>}
                           </td>
                           <td className="px-3 py-2.5 text-right text-xs font-semibold text-foreground whitespace-nowrap">
-                            {fmtCurrencyLocal(grossShown, empFmt)}
+                            {waiting ? <CellSkeleton /> : fmtCurrencyLocal(grossShown, empFmt)}
                           </td>
                           {!isSimple && showBreakdown && contributionColumns.map((col) => (
                             <td key={col.id} className="px-3 py-2.5 text-right text-xs font-semibold text-category-teal whitespace-nowrap">
-                              {fmtCurrencyLocal(emp.blocked || emp.notCalculated || emp.attendanceMissing ? null : (empContribs[col.id] ?? 0), empFmt)}
+                              {waiting ? <CellSkeleton width="w-12" /> : fmtCurrencyLocal(emp.blocked || emp.notCalculated || emp.attendanceMissing ? null : (empContribs[col.id] ?? 0), empFmt)}
                             </td>
                           ))}
                           {showIncomeTax && showBreakdown && (
                             <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                              {emp.monthlyTax != null && Number(emp.monthlyTax) === 0 ? (
+                              {waiting ? <CellSkeleton width="w-12" /> : emp.monthlyTax != null && Number(emp.monthlyTax) === 0 ? (
                                 <span className="text-xs font-semibold text-foreground-muted" title="Taxable income is below the tax threshold">
                                   {fmtCurrencyLocal(emp.monthlyTax, empFmt)} <span className="text-[9px] font-normal">below threshold</span>
                                 </span>
@@ -344,7 +351,7 @@ export default function RunsTable({
                             data-testid="total-deductions"
                             title={!isSimple && totalDeductions != null && parts.length
                               ? parts.map((pt) => `${pt.label} ${fmtCurrencyLocal(pt.value, empFmt)}`).join(" · ") : undefined}>
-                            {emp.blocked || emp.notCalculated || emp.attendanceMissing
+                            {waiting ? <CellSkeleton width="w-14" /> : emp.blocked || emp.notCalculated || emp.attendanceMissing
                               ? "—"
                               : isSimple
                                 ? fmtCurrencyLocal((emp.monthlyGross || 0) - (emp.monthlyNet || 0), empFmt)
@@ -353,16 +360,37 @@ export default function RunsTable({
                           {showExtra && (
                             <td className="px-3 py-2.5 text-right text-xs font-semibold text-foreground whitespace-nowrap" data-testid="extra-benefits">
                               <span title={emp.overtimeNote || (Number(emp.overtime) > 0 ? emp.overtimeLabel : undefined) || undefined}>
-                                {emp.blocked || emp.notCalculated || emp.attendanceMissing ? "—" : fmtCurrencyLocal(extraBenefits, empFmt)}
+                                {waiting ? <CellSkeleton width="w-12" /> : emp.blocked || emp.notCalculated || emp.attendanceMissing ? "—" : fmtCurrencyLocal(extraBenefits, empFmt)}
                                 {emp.overtimeNote && <span className="ml-1 text-warning" aria-label="Overtime not paid">{"⚠"}</span>}
                               </span>
                             </td>
                           )}
                           <td className="px-3 py-2.5 text-right text-xs font-bold text-info whitespace-nowrap">
-                            {fmtCurrencyLocal(emp.monthlyNet, empFmt)}
+                            {waiting ? <CellSkeleton /> : fmtCurrencyLocal(emp.monthlyNet, empFmt)}
                           </td>
                           <td className="px-3 py-2.5 text-center">
-                            {emp.alreadyGenerated ? (
+                            {emp.calcStatus === "pending" ? (
+                              <span title="Waiting for its turn: employees are calculated in groups"
+                                    data-testid="calc-pending"
+                                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-surface-muted text-foreground-muted whitespace-nowrap">
+                                <span className="h-1.5 w-1.5 rounded-full bg-foreground-muted" />
+                                Pending
+                              </span>
+                            ) : emp.calcStatus === "calculating" ? (
+                              <span title="The server is calculating this employee's pay"
+                                    data-testid="calc-calculating"
+                                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-info/10 text-info whitespace-nowrap">
+                                <Loader2 size={10} className="animate-spin" />
+                                Calculating
+                              </span>
+                            ) : emp.calcStatus === "failed" ? (
+                              <span title={emp.calcMessage ? `${emp.calcMessage} Use Recalculate to try again.` : "The calculation request failed. Use Recalculate to try again."}
+                                    data-testid="calc-failed"
+                                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-error/10 text-error cursor-help whitespace-nowrap">
+                                <span className="h-1.5 w-1.5 rounded-full bg-error" />
+                                Failed
+                              </span>
+                            ) : emp.alreadyGenerated ? (
                               <span title={emp.blockedReasonMessage || "Payroll for this period is already generated"}
                                     data-testid="already-generated"
                                     className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-info/10 text-info cursor-help whitespace-nowrap">

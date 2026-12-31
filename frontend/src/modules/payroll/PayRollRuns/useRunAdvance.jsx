@@ -27,10 +27,16 @@ export default function useRunAdvance({ fmtCurrency, onAdvanced } = {}) {
     const landedOn = nextStatus(run.status);
     setAdvancingId(run.id);
     try {
-      await approveRun(run.id);
+      await approveRun(run.id, run.status);
       addToast?.(landedOn ? `Payroll run advanced to ${landedOn}.` : "Payroll run advanced.", "success");
       onAdvanced?.(run.id);
     } catch (err) {
+      if (err?.errorCode === "RUN_STATUS_CHANGED") {
+        // Already moved on (another click / tab): not moved again; reload so the list shows its real status.
+        addToast?.(err.message, "info");
+        onAdvanced?.(run.id);
+        return;
+      }
       addToast?.(err?.message ? `Couldn't advance the run: ${err.message}` : "Failed to advance payroll run.", "error");
     } finally {
       setAdvancingId(null);
