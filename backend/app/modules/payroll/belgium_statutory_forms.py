@@ -482,3 +482,123 @@ def form_325_10_sections(rows: list, months: list, fiches: list, year: int, year
         warnings.append(warning("INFO", "BE_INCOME_YEAR_OPEN",
                                 f"Income year {year} is not over: the totals so far."))
     return {"formSections": sections, "totals": {**totals, "fiches": len(fiche_rows)}, "warnings": warnings}
+
+
+# ── Category B: ONSS employee, employer and special contributions (P4) ──────
+ONSS_EMPLOYEE_RATE = "13.07%"
+LINE_LABELS = {"BASE": "Basic employer contribution", "WAGE_MODERATION": "Wage moderation",
+               "SPECIAL_160": "Special contribution 1.60%"}
+
+
+def onss_employee_rows(rows: list) -> list:
+    out = []
+    for r in rows:
+        ledger = r["ledger"]
+        net = money(ledger.get("ONSS_EMPLOYEE"))
+        bonus = money(ledger.get("WORK_BONUS_SOCIAL"))
+        out.append({"employeeId": r["employeeId"], "employeeName": r["employeeName"],
+                    "identifier": r.get("identifierMasked") or NOT_RECORDED,
+                    "workerClass": worker_label(r.get("workerCategory")), "gross": money(r.get("gross")),
+                    "base": money(ledger.get("ONSS_EMPLOYEE_BASE")), "basis": "108% of gross" if r.get("manual")
+                    else "100% of gross", "contribution": money(net + bonus), "socialWorkBonus": bonus,
+                    "employeeOnss": net})
+    return out
+
+
+def onss_employee_sections(rows: list, period_label: str) -> dict:
+    """Employee ONSS for one month: per employee the ONSS base (108% of gross pay for blue-collar workers), the
+    13.07% contribution, the social work bonus and the employee ONSS kept back, from the committed ledger."""
+    table = onss_employee_rows(rows)
+    columns = [["employeeName", "Employee", "text"], ["identifier", "NISS / BIS", "text"],
+               ["workerClass", "Worker class", "text"], ["gross", "Gross pay", "currency"],
+               ["basis", "ONSS base", "text"], ["base", "Base amount", "currency"],
+               ["contribution", f"Contribution {ONSS_EMPLOYEE_RATE}", "currency"],
+               ["socialWorkBonus", "Social work bonus", "currency"], ["employeeOnss", "Employee ONSS", "currency"]]
+    totals = {k: money(sum(r[k] for r in table)) for k in ("gross", "base", "contribution", "socialWorkBonus",
+                                                           "employeeOnss")}
+    warnings = no_payroll_note(rows, period_label)
+    off = [r for r in table if r["basis"].startswith("108") and r["gross"] and abs(r["base"] - r["gross"] * 1.08) > 0.05]
+    if off:
+        warnings.append(warning("INFO", "BE_MANUAL_BASE_NOT_108",
+                                f"{names(off)}: the ONSS base differs from 108% of gross pay (pay items outside the "
+                                "ONSS base, or a correction). The amounts are those payroll declared."))
+    sections = [{"key": "employees", "title": f"Employee ONSS - {period_label}", "kind": "table", "columns": columns,
+                 "rows": table + ([_total_row(table, columns)] if table else [])}]
+    return {"formSections": sections, "totals": totals, "warnings": warnings}
+
+
+def onss_employer_rows(rows: list) -> list:
+    out = []
+    for r in rows:
+        lines = r.get("employerLines") or {}
+        other = money(sum(v for k, v in lines.items() if k not in LINE_LABELS))
+        out.append({"employeeId": r["employeeId"], "employeeName": r["employeeName"],
+                    "workerClass": worker_label(r.get("workerCategory")),
+                    "employerBase": money(r["ledger"].get("ONSS_EMPLOYER_BASE")),
+                    "basic": money(lines.get("BASE")), "wageModeration": money(lines.get("WAGE_MODERATION")),
+                    "special160": money(lines.get("SPECIAL_160")), "otherLines": other,
+                    "funds": money(sum((r.get("funds") or {}).values())),
+                    "pensionSpecial": money(r.get("pensionSpecial")), "holidayFund": money(r.get("holidayFund")),
+                    "employerTotal": money(r.get("employerTotal"))})
+    return out
+
+
+def onss_employer_sections(rows: list, period_label: str) -> dict:
+    """Employer ONSS for one month: per employee the employer base, the basic contribution, wage moderation, the
+    special 1.60% contribution, fund contributions, the special pension contribution and the 5.57% quarterly holiday
+    contribution for blue-collar workers, as payroll worked them out (frozen payslip snapshots)."""
+    table = onss_employer_rows(rows)
+    columns = [["employeeName", "Employee", "text"], ["workerClass", "Worker class", "text"],
+               ["employerBase", "Employer base", "currency"], ["basic", "Basic contribution", "currency"],
+               ["wageModeration", "Wage moderation", "currency"], ["special160", "Special 1.60%", "currency"],
+               ["otherLines", "Other ONSS lines", "currency"], ["funds", "Fund contributions", "currency"],
+               ["pensionSpecial", "Special pension", "currency"], ["holidayFund", "Holiday 5.57% (blue-collar)",
+                                                                   "currency"],
+               ["employerTotal", "Employer total", "currency"]]
+    totals = {k: money(sum(r[k] for r in table)) for k, _l, kind in columns if kind == "currency"}
+    warnings = no_payroll_note(rows, period_label)
+    if any(r.get("corrections") for r in rows):
+        warnings.append(warning("INFO", "BE_CORRECTIONS_INCLUDED",
+                                "Corrections paid this month are included in the employer total; their lines are in "
+                                "the original month's form."))
+    sections = [{"key": "employees", "title": f"Employer ONSS - {period_label}", "kind": "table", "columns": columns,
+                 "rows": table + ([_total_row(table, columns)] if table else [])}]
+    return {"formSections": sections, "totals": totals, "warnings": warnings}
+
+
+def special_contribution_sections(rows: list, period_label: str) -> dict:
+    """Special social security contributions for one month: wage moderation, the special 1.60% contribution, the
+    special pension contribution, each fund contribution and the social work bonus, from the payslip snapshots. The
+    BSZB / CSSS is not calculated by payroll and is shown as such, never as zero."""
+    employer = onss_employer_rows(rows)
+    lines = [
+        {"line": "Wage moderation (employer)", "amount": money(sum(r["wageModeration"] for r in employer)),
+         "who": "Employer"},
+        {"line": "Special contribution 1.60% (employer)", "amount": money(sum(r["special160"] for r in employer)),
+         "who": "Employer"},
+        {"line": "Special pension contribution (employer)", "amount": money(sum(r["pensionSpecial"] for r in employer)),
+         "who": "Employer"},
+    ]
+    funds: dict = {}
+    for r in rows:
+        for key, value in (r.get("funds") or {}).items():
+            funds[key] = funds.get(key, 0.0) + float(value or 0)
+    for key in sorted(funds):
+        lines.append({"line": f"Fund contribution - {key.replace('_', ' ').title()}", "amount": money(funds[key]),
+                      "who": "Employer"})
+    bonus = money(sum(float(r["ledger"].get("WORK_BONUS_SOCIAL") or 0) for r in rows))
+    lines.append({"line": "Social work bonus (reduces employee ONSS)", "amount": bonus, "who": "Employee"})
+    columns = [["line", "Contribution", "text"], ["who", "Borne by", "text"], ["amount", "Amount", "currency"]]
+    employer_lines = [x for x in lines if x["who"] == "Employer"]
+    total = {"line": "Total employer special contributions", "who": "", "total": True,
+             "amount": money(sum(x["amount"] for x in employer_lines))}
+    sections = [
+        {"key": "contributions", "title": f"Special contributions - {period_label}", "kind": "table",
+         "columns": columns, "rows": lines + [total]},
+        {"key": "bssc", "title": "Special social security contribution (BSZB / CSSS)", "kind": "rows", "rows": [
+            {"key": "bssc", "label": "BSZB / CSSS", "value": NOT_CALCULATED, "type": "text"}]},
+    ]
+    totals = {"wageModeration": lines[0]["amount"], "special160": lines[1]["amount"],
+              "pensionSpecial": lines[2]["amount"], "funds": money(sum(funds.values())), "socialWorkBonus": bonus,
+              "employerTotal": total["amount"]}
+    return {"formSections": sections, "totals": totals, "warnings": no_payroll_note(rows, period_label) + [bssc_note()]}

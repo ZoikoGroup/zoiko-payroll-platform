@@ -56513,3 +56513,66 @@ def generate_be_325_10(db: Session, organization_id: int, report_template_id: in
                       + built["warnings"] + bsf.no_payroll_note(rows, f"income year {year}"),
     })
     return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+def _be_monthly_onss_form(db: Session, organization_id: int, report_template_id: int, report_type: str,
+                          generator: str, rule: str, year: int, month: int, build, boxes, needs, employee_needs):
+    """Shared body of the monthly Belgium ONSS forms: (template, rendered data, year, month), saved by the caller."""
+    template, bsf, start, end, key, label, employer, rows = _be_month_form(
+        db, organization_id, report_template_id, report_type, generator, year, month)
+    built = build(bsf)(rows, label)
+    due = bsf.rule_due(rule, year, month)
+    box_values = {"employer_name": employer.get("legalName"), "total_employee_count": len(rows),
+                  **boxes(built["totals"])}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, label, due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, needs) + bsf.employee_checks(rows, employee_needs)
+                      + [bsf.warning("INFO", "BE_ONSS_PROVISION_DUE",
+                                     "Due date: the monthly ONSS provision is paid by the 5th of the next month; the "
+                                     "quarter's balance follows the DmfA (see the ONSS payment reconciliation).")]
+                      + built["warnings"],
+    })
+    return template, rendered, year, month
+
+
+def generate_be_onss_employee(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium employee ONSS for one month (Category B, Belgium forms P4): per employee the ONSS base (108% for
+    blue-collar workers), the 13.07% contribution, the social work bonus and the employee ONSS kept back."""
+    template, rendered, year, month = _be_monthly_onss_form(
+        db, organization_id, report_template_id, "BE_ONSS_EMPLOYEE", "generate_be_onss_employee", "ONSS_EMPLOYEE",
+        year, month, lambda bsf: bsf.onss_employee_sections,
+        lambda t: {"total_onss_base": t["base"], "total_onss_employee": t["employeeOnss"],
+                   "total_social_work_bonus": t["socialWorkBonus"]},
+        ("onssNumberMasked",), ("identifier", "workerCategory"))
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_be_onss_employer(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium employer ONSS for one month (Category B, Belgium forms P4): per employee the employer base and each
+    employer contribution line, fund contributions, the special pension contribution and the quarterly holiday
+    contribution for blue-collar workers, as payroll worked them out."""
+    template, rendered, year, month = _be_monthly_onss_form(
+        db, organization_id, report_template_id, "BE_ONSS_EMPLOYER", "generate_be_onss_employer", "ONSS_EMPLOYER",
+        year, month, lambda bsf: bsf.onss_employer_sections,
+        lambda t: {"total_employer_base": t["employerBase"], "total_employer_onss": t["employerTotal"],
+                   "total_holiday_fund": t["holidayFund"]},
+        ("onssNumberMasked", "employerCategory"), ("workerCategory", "jointCommittee"))
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_be_special_contributions(db: Session, organization_id: int, report_template_id: int, year: int,
+                                      month: int, actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium special social security contributions for one month (Category B, Belgium forms P4): wage moderation,
+    special 1.60%, special pension, fund contributions and the social work bonus; the BSZB / CSSS shown as not
+    calculated by payroll."""
+    template, rendered, year, month = _be_monthly_onss_form(
+        db, organization_id, report_template_id, "BE_SPECIAL_CONTRIBUTIONS", "generate_be_special_contributions",
+        "SPECIAL", year, month, lambda bsf: bsf.special_contribution_sections,
+        lambda t: {"total_wage_moderation": t["wageModeration"], "total_special_160": t["special160"],
+                   "total_pension_special": t["pensionSpecial"], "total_funds": t["funds"]},
+        ("onssNumberMasked",), ())
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)

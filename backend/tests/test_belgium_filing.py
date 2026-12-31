@@ -678,3 +678,57 @@ def test_belgium_281_10_and_325_10_follow_the_ledger_and_belcotax(world):
     assert march["declared"] == "1.00"
     diff = [v for v in summary.rendered_data["validation"] if v["code"] == "BE_325_274_DIFFERENCE"]
     assert diff and diff[0]["fix"] == "filings"
+
+
+# ── Belgium forms P4: employee ONSS, employer ONSS, special contributions ───
+def test_belgium_onss_forms_show_the_declared_contributions(world):
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    employee_onss = _ledger_total(w, "ONSS_EMPLOYEE")
+    base = _ledger_total(w, "ONSS_EMPLOYEE_BASE")
+
+    emp = service.generate_be_onss_employee(w.db, w.org, _active_be_form(w.db, "BE_ONSS_EMPLOYEE").id, 2026, 3,
+                                            actor_id=w.a)
+    row = _form_section(emp, "employees")["rows"][0]
+    assert row["employeeOnss"] == pytest.approx(employee_onss) and row["base"] == pytest.approx(base)
+    assert row["basis"] == "100% of gross" and row["workerClass"] == "White-collar"
+    assert row["contribution"] == pytest.approx(employee_onss + row["socialWorkBonus"])
+    assert emp.rendered_data["dueDate"] == "2026-04-05"
+
+    er = service.generate_be_onss_employer(w.db, w.org, _active_be_form(w.db, "BE_ONSS_EMPLOYER").id, 2026, 3,
+                                           actor_id=w.a)
+    row = _form_section(er, "employees")["rows"][0]
+    from app.modules.payroll.models import PayslipItem
+    from app.modules.payroll import belgium_service as be
+
+    item = w.db.query(PayslipItem).filter_by(employee_id=w.employee.id).one()
+    snap = be.be_snapshot_facts(w.db, (PayslipItem.id == item.id,), total="be_employer_total",
+                                lines="be_onss_employer")[0]
+    assert row["employerTotal"] == pytest.approx(float(snap.total))
+    assert row["basic"] == pytest.approx(float(snap.lines["BASE"]))
+    assert row["holidayFund"] == 0                                         # white-collar: no 5.57% quarterly
+    codes = {v["code"]: v.get("fix") for v in er.rendered_data["validation"]}
+    assert codes.get("BE_JOINT_COMMITTEE_MISSING", "employee") == "employee"
+
+    special = service.generate_be_special_contributions(
+        w.db, w.org, _active_be_form(w.db, "BE_SPECIAL_CONTRIBUTIONS").id, 2026, 3, actor_id=w.a)
+    lines = {r["line"]: r["amount"] for r in _form_section(special, "contributions")["rows"]}
+    assert lines["Wage moderation (employer)"] == pytest.approx(float(snap.lines.get("WAGE_MODERATION") or 0))
+    assert _form_section(special, "bssc")["rows"][0]["value"] == "Not calculated by payroll"   # never 0
+    assert "BE_BSSC_NOT_CALCULATED" in {v["code"] for v in special.rendered_data["validation"]}
+
+
+def test_belgium_onss_employee_shows_the_108_percent_base_for_blue_collar():
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    row = {"employeeId": 1, "employeeName": "Blue Collar", "identifierMasked": "XX.XX.XX-XXX.XX",
+           "workerCategory": "MANUAL", "manual": True, "gross": 3000,
+           "ledger": {"ONSS_EMPLOYEE_BASE": 3240, "ONSS_EMPLOYEE": 423.47, "WORK_BONUS_SOCIAL": 0}}
+    built = bsf.onss_employee_sections([row], "March 2026")
+    table = built["formSections"][0]["rows"]
+    assert table[0]["basis"] == "108% of gross" and table[0]["base"] == 3240 and table[0]["workerClass"] == "Blue-collar"
+    assert table[-1]["total"] and built["warnings"] == []
+    built = bsf.onss_employee_sections([{**row, "ledger": {**row["ledger"], "ONSS_EMPLOYEE_BASE": 3000}}], "March 2026")
+    assert built["warnings"][0]["code"] == "BE_MANUAL_BASE_NOT_108"
