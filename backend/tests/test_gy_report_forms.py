@@ -480,9 +480,17 @@ def test_gy_specimen_form_5_nis_schedules_payments_and_form_2(db, organization):
     codes = {w["code"] for w in form5["validation"]}
     assert "EMPLOYEE_TIN_MISSING" not in codes
 
-    f2 = service.generate_gy_nis_schedule(db, organization.id, make("GY_NIS_SCHEDULE"), 2026, 1).rendered_data
+    f2_template = make("GY_NIS_SCHEDULE")
+    f2 = service.generate_gy_nis_schedule(db, organization.id, f2_template, 2026, 1).rendered_data
     rows = f2["formSections"][0]["rows"]
     assert [r["employee"] for r in rows if not r.get("total")] == ["Rajesh Persaud"]
+    # The NIS Number saved under Edit organization is the employer's number on the form's totals too.
+    company = service.get_company_details(db, organization.id)
+    company.tax_identifiers = {"nis_number": "NIS-7654321"}
+    db.commit()
+    again = service.generate_gy_nis_schedule(db, organization.id, f2_template, 2026, 1).rendered_data
+    assert again["employerTotals"]["employer_nis_number"] == "NIS-7654321"
+    assert "NIS_EMPLOYER_MISSING" not in {w["code"] for w in again["validation"]}
     assert (rows[0]["insurable"], rows[0]["employeeShare"], rows[0]["employerShare"]) == (280000, 15680, 23520)
     assert rows[0]["nis"] == "XXS-001"                            # last 4 letters/digits shown
     assert f2["dueDate"] == "2026-02-16"

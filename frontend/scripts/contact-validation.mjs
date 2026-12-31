@@ -85,6 +85,18 @@ check("org page keeps a failed save in the modal", orgPage.includes("setSaveErro
 check("org service never sends country / currency / state",
   !/country:|currency:|state:/.test(orgSvc.slice(orgSvc.indexOf("ORG_PROFILE_API_KEYS"), orgSvc.indexOf("export const uploadOrganizationLogo"))));
 
+// Tax & registration on Edit organization (2026-12-31): the numbers the reports ask for have a field in every country.
+const jt = await import("../src/utils/jurisdictionTax.js");
+const taxKeys = (country) => jt.getJurisdictionTaxFields(jt.getJurisdictionCode(country)).map((f) => f.key);
+for (const [country, key] of [["Barbados", "nis_number"], ["Guyana", "nis_number"], ["Cayman Islands", "nib_employer_number"],
+  ["Bahamas", "nib_employer_number"], ["Dominican Republic", "tss_employer_number"], ["Jamaica", "nht_employer_number"],
+  ["Trinidad and Tobago", "nibtt_employer_number"], ["Puerto Rico", "hacienda_ein"], ["Canada", "payroll_account"], ["Singapore", "cpf_submission_number"]]) {
+  check(`edit organization: ${country} has ${key}`, taxKeys(country).includes(key));
+}
+check("sign-up asks Singapore for its registration IDs only", jt.getRegistrationTaxFields("Singapore").map((f) => f.key).join() === "uen,cpf_submission_number");
+check("no new mandatory number at sign-up in the added countries", ["BB", "KY", "DO", "GY", "JM", "BS", "TT", "PR", "SE", "IT", "SG", "CH", "BR", "JP", "NZ"]
+  .every((c) => jt.getJurisdictionTaxFields(c).every((f) => !f.required)));
+
 if (failures.length) {
   console.error(`contact-validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

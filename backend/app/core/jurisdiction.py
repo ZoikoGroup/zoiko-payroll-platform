@@ -1369,6 +1369,20 @@ def primary_tax_value(country, identifiers) -> Optional[str]:
     return None
 
 
+def tax_no_after_edit(country, current_tax_no, old_ids, new_ids) -> Optional[str]:
+    """tax_no after the tax IDs were edited: the main ID when there is one. Saving another ID alone (e.g. the NIS number)
+    never replaces a main number entered before the country had its own fields; a tax_no taken from one of the old IDs
+    follows the edit."""
+    primary = get_primary_tax_field(country)
+    main = (new_ids or {}).get(primary["key"]) if primary else None
+    if main:
+        return str(main).strip()
+    current = str(current_tax_no or "").strip()
+    if current and current not in {str(v).strip() for v in (old_ids or {}).values() if v}:
+        return current_tax_no
+    return primary_tax_value(country, new_ids) or current_tax_no
+
+
 def get_jurisdiction_field_keys(country):
     schema = get_jurisdiction_schema(country)
     if not schema:

@@ -19731,7 +19731,7 @@ def generate_gy_nis_schedule(
 
     box_values = {
         "employer_name": company.name if company else None,
-        "employer_nis_number": (company.tax_identifiers or {}).get("nis_employer_number") if company else None,
+        "employer_nis_number": _gy_employer(db, organization_id)[2],
         "total_employee_count": len(employee_rows),
         "total_insurable_earnings": float(total_earnings),
         "total_nis_employee": float(total_nis_employee),
@@ -50030,7 +50030,7 @@ def sync_organization_tax_identifiers_to_company(db: Session, organization_id: i
     reports and forms use it. Only the IDs the admin changed are replaced or cleared;
     every other ID and field of the compliance record stays as it is. Skipped (logged)
     when the compliance record is set up for a different country."""
-    from app.core.jurisdiction import get_jurisdiction_code, primary_tax_value
+    from app.core.jurisdiction import get_jurisdiction_code, tax_no_after_edit
     from app.modules.organizations.models import Organization
 
     if not changed and not removed:
@@ -50045,7 +50045,8 @@ def sync_organization_tax_identifiers_to_company(db: Session, organization_id: i
         logging.getLogger("zoiko").warning("Org %s tax IDs not copied: compliance record is %s, organisation is %s",
                        organization_id, row_code, org_code)
         return
-    ids = dict(row.tax_identifiers or {})
+    old_ids = dict(row.tax_identifiers or {})
+    ids = dict(old_ids)
     ids.update(changed)
     for key in removed:
         ids.pop(key, None)
@@ -50053,9 +50054,7 @@ def sync_organization_tax_identifiers_to_company(db: Session, organization_id: i
     if org_code == "UK":
         row.paye_reference = ids.get("paye_reference")
         row.accounts_office_reference = ids.get("accounts_office_reference")
-    primary = primary_tax_value(org_code, ids)
-    if primary:
-        row.tax_no = primary
+    row.tax_no = tax_no_after_edit(org_code, row.tax_no, old_ids, ids)
     db.commit()
 
 
@@ -50319,7 +50318,7 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
     if tax_identifiers_payload is not None:
         from app.core.jurisdiction import (
             get_jurisdiction_code,
-            primary_tax_value,
+            tax_no_after_edit,
             validate_tax_identifiers_or_raise,
         )
 
@@ -50330,6 +50329,7 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
             validated = validate_tax_identifiers_or_raise(jurisdiction_code, tax_identifiers_payload)
         else:
             validated = {k: v for k, v in tax_identifiers_payload.items() if v}
+        old_ids = dict(row.tax_identifiers or {})
         row.tax_identifiers = validated or None
         # Keep dedicated UK HMRC reference columns in sync with tax_identifiers.
         if jurisdiction_code == "UK":
@@ -50344,15 +50344,16 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
         # Mirror the primary identifier into the legacy tax_no column unless the
         # caller explicitly overrode taxNo in the same payload.
         if "taxNo" not in payload:
-            row.tax_no = primary_tax_value(jurisdiction_code, validated) or row.tax_no
+            row.tax_no = tax_no_after_edit(jurisdiction_code, row.tax_no, old_ids, validated)
         # Keep "My Organization" showing the same IDs (2026-12-18): the organisation
         # record takes the saved set when it is the same country; never otherwise.
         from app.modules.organizations.models import Organization as _Org
 
         _org = db.get(_Org, organization_id)
         if _org is not None and jurisdiction_code and get_jurisdiction_code(_org.country) == jurisdiction_code:
+            _org_old_ids = dict(_org.tax_identifiers or {})
             _org.tax_identifiers = validated or None
-            _org.tax_no = primary_tax_value(jurisdiction_code, validated) or _org.tax_no
+            _org.tax_no = tax_no_after_edit(jurisdiction_code, _org.tax_no, _org_old_ids, validated)
     elif (row.jurisdiction_country or "").upper() == "UK" and (
         "payeReference" in payload or "accountsOfficeReference" in payload
     ):

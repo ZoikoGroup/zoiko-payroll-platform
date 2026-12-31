@@ -226,9 +226,159 @@ export const JURISDICTION_TAX_SCHEMAS = {
       { key: "ccc", label: "CCC (Social Security contribution account)", pattern: "^[0-9][0-9 /-]{8,19}$", example: "28123456789", primary: false },
     ],
   },
+  // Added 2026-12-31: these 15 countries were missing, so Edit organization and Company Compliance had no place for
+  // the numbers their reports ask for. test_frontend_tax_fields_mirror_the_backend fails when the two lists differ.
+  BB: {
+    label: "TAMIS TIN / NIS Number",
+    fields: [
+      { key: "tamis_tin", label: "TAMIS TIN", pattern: "^\\d{9,13}$", example: "1234567890123", primary: true },
+      { key: "nis_number", label: "NIS Number", pattern: "^[A-Za-z0-9-]{4,20}$", example: "NIS-1234567", primary: false },
+    ],
+  },
+  KY: {
+    label: "Pension employer number",
+    fields: [
+      { key: "nib_employer_number", label: "Pension employer number", pattern: "^[A-Za-z0-9-]{4,20}$", example: "NIB-000123", primary: true },
+      { key: "pension_plan_name", label: "Pension plan name", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Cayman Islands Retirement Plan", primary: false, complianceOnly: true },
+      { key: "ky_pension_waiting_months", label: "Months before a work-permit holder joins the pension plan", pattern: "^\\d{1,2}$", example: "9", primary: false, complianceOnly: true },
+    ],
+  },
+  DO: {
+    label: "RNC (Registro Nacional del Contribuyente)",
+    fields: [
+      { key: "rnc", label: "RNC", pattern: "^\\d{1,3}-?\\d{2}-?\\d{5}-?\\d{1,2}$|^\\d{9,11}$", example: "1-01-12345-6", primary: true },
+      { key: "tss_employer_number", label: "TSS employer registration number", pattern: "^[A-Za-z0-9-]{4,20}$", example: "TSS-000123", primary: false, complianceOnly: true },
+    ],
+  },
+  GY: {
+    label: "GRA TIN / NIS Number",
+    fields: [
+      { key: "gra_tin", label: "GRA TIN", pattern: "^\\d{7,10}$", example: "1234567", primary: true },
+      { key: "nis_number", label: "NIS Number", pattern: "^[A-Za-z0-9-]{4,20}$", example: "NIS-1234567", primary: false },
+    ],
+  },
+  JM: {
+    label: "TRN (Taxpayer Registration Number)",
+    fields: [
+      { key: "trn", label: "TRN", pattern: "^\\d{9}$", example: "123456789", primary: true },
+      { key: "nht_employer_number", label: "NHT employer number", pattern: "^[A-Za-z0-9-]{4,20}$", example: "NHT-000123", primary: false, complianceOnly: true },
+    ],
+  },
+  BS: {
+    label: "NIB Employer Number",
+    fields: [
+      { key: "nib_employer_number", label: "NIB Employer Number", pattern: "^[A-Za-z0-9-]{4,20}$", example: "NIB-000123", primary: true },
+    ],
+  },
+  TT: {
+    label: "BIR File Number / NIBTT Employer Number",
+    fields: [
+      { key: "bir_file_number", label: "BIR File Number", pattern: "^\\d{9,10}$", example: "1234567890", primary: true },
+      { key: "nibtt_employer_number", label: "NIBTT Employer Number", pattern: "^[A-Za-z0-9-]{4,20}$", example: "NIBTT-000123", primary: false },
+    ],
+  },
+  PR: {
+    label: "Hacienda Employer Identification Number (EIN) / SUTA Account",
+    fields: [
+      { key: "hacienda_ein", label: "Hacienda Employer Identification Number", pattern: "^\\d{9}$", example: "660123456", primary: true },
+      { key: "dtrh_suta_account", label: "DTRH SUTA Account Number", pattern: "^[A-Za-z0-9-]{4,20}$", example: "SUTA-000123", primary: false },
+    ],
+  },
+  SE: {
+    label: "Organisation number / Tax account",
+    fields: [
+      { key: "employer_org_number", label: "Employer organisation number (organisationsnummer)", pattern: "^\\d{6}-?\\d{4}$", example: "556123-4567", primary: true },
+      { key: "tax_account_reference", label: "Skatteverket tax account reference", pattern: "^[0-9A-Z-]{4,30}$", example: "5561234567-0001", primary: false },
+    ],
+  },
+  IT: {
+    label: "Codice fiscale / Partita IVA / Matricola INPS / PAT INAIL",
+    fields: [
+      { key: "codice_fiscale", label: "Codice fiscale (employer)", pattern: "^(\\d{11}|[A-Z0-9]{16})$", example: "01234567890", primary: true },
+      { key: "partita_iva", label: "Partita IVA", pattern: "^\\d{11}$", example: "01234567890", primary: false },
+      { key: "matricola_inps", label: "Matricola INPS", pattern: "^\\d{10}$", example: "1234567890", primary: false },
+      { key: "pat_inail", label: "PAT INAIL", pattern: "^\\d{8}(\\d{2})?$", example: "12345678", primary: false },
+    ],
+  },
+  SG: {
+    label: "UEN / CPF Submission Number (CSN)",
+    fields: [
+      { key: "uen", label: "UEN", pattern: "^(\\d{8}[A-Z]|\\d{9}[A-Z]|[TSR]\\d{2}[A-Z]{2}\\d{4}[A-Z])$", example: "201912345K", primary: true },
+      { key: "cpf_submission_number", label: "CPF Submission Number (CSN)", pattern: "^[A-Z0-9]{9,10}-?[A-Z]{3}-?\\d{2}$", example: "201912345KPTE01", primary: false },
+      { key: "cpf_ezpay_method", label: "CPF EZPay submission method", pattern: "^(FILE_UPLOAD|ONLINE_FORM)$", example: "FILE_UPLOAD", primary: false, complianceOnly: true, options: ["FILE_UPLOAD", "ONLINE_FORM"] },
+      { key: "cpf_payment_method", label: "CPF payment method", pattern: "^(DIRECT_DEBIT|PAYNOW|OTHER)$", example: "DIRECT_DEBIT", primary: false, complianceOnly: true, options: ["DIRECT_DEBIT", "PAYNOW", "OTHER"] },
+      { key: "ais_status", label: "IRAS AIS participation", pattern: "^(PARTICIPANT|NOT_PARTICIPATING)$", example: "PARTICIPANT", primary: false, complianceOnly: true, options: ["PARTICIPANT", "NOT_PARTICIPATING"] },
+      { key: "ais_submission_mode", label: "IRAS AIS submission mode", pattern: "^(EXPORT_ONLY|DIRECT_API)$", example: "EXPORT_ONLY", primary: false, complianceOnly: true, options: ["EXPORT_ONLY", "DIRECT_API"] },
+      { key: "corppass_authorised", label: "Corppass authorisation for AIS in place", pattern: "^(YES|NO)$", example: "YES", primary: false, complianceOnly: true, options: ["YES", "NO"] },
+      { key: "annual_reporting_owner", label: "Annual IRAS reporting owner", pattern: "^[A-Za-z0-9 .,'@&()/-]{2,100}$", example: "Finance Manager", primary: false, complianceOnly: true },
+      { key: "employs_foreign_workers", label: "Employs EP / S Pass / Work Permit holders", pattern: "^(YES|NO)$", example: "NO", primary: false, complianceOnly: true, options: ["YES", "NO"] },
+      { key: "mom_sector", label: "MOM Work Permit sector", pattern: "^(SERVICES|MANUFACTURING|CONSTRUCTION|PROCESS|MARINE_SHIPYARD|NOT_APPLICABLE)$", example: "SERVICES", primary: false, complianceOnly: true, options: ["SERVICES", "MANUFACTURING", "CONSTRUCTION", "PROCESS", "MARINE_SHIPYARD", "NOT_APPLICABLE"] },
+      { key: "mom_levy_payment", label: "MOM levy payment method", pattern: "^(GIRO|PAYNOW_QR|NOT_APPLICABLE)$", example: "GIRO", primary: false, complianceOnly: true, options: ["GIRO", "PAYNOW_QR", "NOT_APPLICABLE"] },
+      { key: "pwm_applicable", label: "Progressive Wage Model applies to some employees", pattern: "^(YES|NO)$", example: "NO", primary: false, complianceOnly: true, options: ["YES", "NO"] },
+      { key: "sdl_payment_route", label: "SDL payment route", pattern: "^(CPF_EZPAY|OTHER)$", example: "CPF_EZPAY", primary: false, complianceOnly: true, options: ["CPF_EZPAY", "OTHER"] },
+      { key: "bank_workflow_validated", label: "Salary bank-payment workflow validated", pattern: "^(YES|NO)$", example: "NO", primary: false, complianceOnly: true, options: ["YES", "NO"] },
+      { key: "pdpa_controls_approved", label: "PDPA / NRIC handling controls approved", pattern: "^(YES|NO)$", example: "NO", primary: false, complianceOnly: true, options: ["YES", "NO"] },
+    ],
+  },
+  CH: {
+    label: "UID / AHV Employer Number",
+    fields: [
+      { key: "uid", label: "UID (Switzerland business identification number)", pattern: "^CHE-\\d{3}\\.\\d{3}\\.\\d{3}$", example: "CHE-123.456.789", primary: true },
+      { key: "ahv_employer_number", label: "AHV employer number (compensation office)", pattern: "^\\d{7,12}$", example: "1234567", primary: false },
+      { key: "compensation_office", label: "Compensation office (Ausgleichskasse)", pattern: "^[A-Za-z][A-Za-z0-9 ,.'&()-]{1,98}$", example: "SVA Aargau", primary: false, complianceOnly: true },
+    ],
+  },
+  BR: {
+    label: "CNPJ / CNAE",
+    fields: [
+      { key: "cnpj", label: "CNPJ (legal-entity registry number)", pattern: "^[0-9A-Z]{12}[0-9]{2}$", example: "11222333000181", primary: true },
+      { key: "cnae", label: "CNAE (principal economic activity)", pattern: "^\\d{7}$", example: "6201501", primary: false },
+    ],
+  },
+  JP: {
+    label: "Corporate Number / Labour Insurance Number",
+    fields: [
+      { key: "corporate_number", label: "Corporate Number (NTA, 13 digits)", pattern: "^\\d{13}$", example: "1234567890123", primary: true },
+      { key: "labour_insurance_number", label: "Labour insurance number (14 digits)", pattern: "^\\d{14}$", example: "13101234567000", primary: false },
+    ],
+  },
+  NZ: {
+    label: "NZBN",
+    fields: [
+      { key: "nzbn", label: "NZBN (New Zealand Business Number, 13 digits)", pattern: "^\\d{13}$", example: "9429041234567", primary: true },
+    ],
+  },
 };
 
 const COUNTRY_NAME_TO_CODE = {
+  "canada": "CA",
+  "barbados": "BB",
+  "cayman islands": "KY",
+  "dominican republic": "DO",
+  "guyana": "GY",
+  "jamaica": "JM",
+  "bahamas": "BS",
+  "the bahamas": "BS",
+  "trinidad and tobago": "TT",
+  "trinidad & tobago": "TT",
+  "puerto rico": "PR",
+  "sweden": "SE",
+  "italy": "IT",
+  "italia": "IT",
+  "singapore": "SG",
+  "switzerland": "CH",
+  "swiss confederation": "CH",
+  "brazil": "BR",
+  "brasil": "BR",
+  "república federativa do brasil": "BR",
+  "republica federativa do brasil": "BR",
+  "japan": "JP",
+  "nippon": "JP",
+  "nihon": "JP",
+  "new zealand": "NZ",
+  "newzealand": "NZ",
+  "aotearoa": "NZ",
+  "aotearoa new zealand": "NZ",
   india: "IN",
   "united states": "US",
   usa: "US",
@@ -292,6 +442,22 @@ const COUNTRY_NAME_TO_CODE = {
 };
 
 const CODE_TO_COUNTRY_NAME = {
+  CA: "Canada",
+  BB: "Barbados",
+  KY: "Cayman Islands",
+  DO: "Dominican Republic",
+  GY: "Guyana",
+  JM: "Jamaica",
+  BS: "Bahamas",
+  TT: "Trinidad and Tobago",
+  PR: "Puerto Rico",
+  SE: "Sweden",
+  IT: "Italy",
+  SG: "Singapore",
+  CH: "Switzerland",
+  BR: "Brazil",
+  JP: "Japan",
+  NZ: "New Zealand",
   IN: "India",
   US: "United States",
   UK: "United Kingdom",
