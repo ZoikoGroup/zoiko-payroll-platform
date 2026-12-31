@@ -594,38 +594,10 @@ export default function AttendancePage() {
       }));
     }
 
-    // If the selected range has no saved attendance at all, fall back to
-    // today's in-progress rows so the per-employee view is not simply blank.
-    if (Array.isArray(visibleRecords) && visibleRecords.length) {
-      const map = new Map();
-      visibleRecords.forEach((r) => {
-        const key = r.employeeId || r.name || "unknown";
-        if (map.has(key)) return;
-        const isLeave = r.status === "leave";
-        map.set(key, {
-          employeeId: r.employeeId,
-          name: r.name || r.employee || "Unknown",
-          department: r.department || "",
-          totalDays: 1,
-          present: r.status === "present" ? 1 : 0,
-          absent: r.status === "absent" ? 1 : 0,
-          leave: isLeave ? 1 : 0,
-          // Same convention as the server and as _count_unpaid_leave_days:
-          // "unpaid" or missing/legacy null is unpaid, "paid" is paid, and
-          // sick/casual count toward Leave Days only.
-          unpaidLeaves: isLeave && (r.leaveType == null || r.leaveType === "unpaid") ? 1 : 0,
-          paidLeaves: isLeave && r.leaveType === "paid" ? 1 : 0,
-          totalHours: Number(r.hours || 0),
-          avgCheckIn: r.checkIn || "",
-          avgCheckOut: r.checkOut || "",
-          avgBreak: 0,
-        });
-      });
-      return [...map.values()];
-    }
-
+    // No saved attendance in the period: no rows. (Before 2026-12-31 the table fell back to today's UNSAVED Records grid,
+    // which showed every employee with 1 present day under a period whose cards and exports said 0.)
     return [];
-  }, [summaryRows, summaryError, visibleRecords]);
+  }, [summaryRows, summaryError]);
 
   // Search is applied server-side (see loadSummary), so these rows are already
   // filtered. The name is kept because the stat cards and both XLSX exports
@@ -1493,7 +1465,7 @@ export default function AttendancePage() {
             ) : employeeAttendanceSummary.length === 0 ? (
               <div className="text-center py-8">
                 <List size={32} className="mx-auto mb-2 opacity-40" />
-                No attendance records found for this period
+                No attendance saved for {formatDisplayDate(periodRange.start)} – {formatDisplayDate(periodRange.end)}. Record it in the Records tab or upload a sheet.
               </div>
             ) : (
               <>

@@ -123,4 +123,13 @@ assert.ok(!page.includes('type="time"'), "no browser time pickers on the attenda
 assert.equal(page.split("<ClockTimeInput").length - 1, 4, "bulk and per-employee clock in / out use the one control");
 assert.ok(clock.includes('type="text"') && clock.includes('placeholder="hh:mm"') && clock.split("<select").length - 1 === 1, "one AM/PM selector");
 assert.ok(page.includes("Clock in is missing or not a valid time") && page.includes("Clock out is missing or not a valid time"));
+// Summary of a period with no saved attendance (2026-12-31): no rows from today's unsaved Records grid, so the table and
+// exports always match the cards; the empty message names the period.
+{
+  const start = page.indexOf("const employeeAttendanceSummary = useMemo(");
+  const body = page.slice(start, page.indexOf("}, [summaryRows, summaryError]);", start));
+  assert.ok(start > 0 && body.length > 0, "summary rows depend only on the server rows");
+  assert.ok(!body.includes("visibleRecords") && !body.includes("totalDays: 1"), "no fallback to today's unsaved grid");
+  assert.ok(page.includes("No attendance saved for {formatDisplayDate(periodRange.start)}"), "empty message names the period");
+}
 console.log("attendance period validation passed");
