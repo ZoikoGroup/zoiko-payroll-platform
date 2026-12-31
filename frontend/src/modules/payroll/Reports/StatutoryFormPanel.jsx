@@ -3,6 +3,16 @@ import { Link } from "react-router-dom";
 import { CalendarClock, ExternalLink, FileText } from "lucide-react";
 import { EmployeeSelect, Field, Notice, PrimaryButton, formatDate, inputClass, useCountryEmployees } from "./reportsUi";
 import {
+  generateBe274,
+  generateBe28110,
+  generateBe32510,
+  generateBeDmfa,
+  generateBeHolidayContribution,
+  generateBeOnssEmployee,
+  generateBeOnssEmployer,
+  generateBeOnssPayment,
+  generateBeSpecialContributions,
+  generateBeWhtRegister,
   generateAuBas,
   generateAuIncomeStatement,
   generateAuStpFinalisation,
@@ -175,6 +185,9 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   za_month / za_year       South Africa EMP201, UIF declaration, UI-19 per month of the SARS tax year (March -
 //                             February) / EMP501 interim and annual, EMP601 / EMP701 register per tax year
 //   za_employee_year          South Africa IRP5 / IT3(a) per employee and tax year
+//   be_month / be_quarter / be_year  Belgium withholding register, 274, ONSS and special contributions per month /
+//                             DmfA and ONSS payment per quarter / 325.10 and holiday contribution per year
+//   be_employee_year          Belgium 281.10 per employee and income year
 //   generic_run / au_superstream / au_stp  one finalized payroll run of this country
 //   dedicated                 generated from the country's own workspace
 
@@ -339,7 +352,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
         au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
-        tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7, za_employee_year: generateZaIrp5,
+        tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7, za_employee_year: generateZaIrp5, be_employee_year: generateBe28110,
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
@@ -477,6 +490,15 @@ export const PERIOD_GENERATORS = {
   ZA_EMP601_701: ["year", generateZaEmp601701],
   ZA_UIF_DECLARATION: ["month", generateZaUifDeclaration],
   ZA_UI19: ["month", generateZaUi19],
+  BE_WHT_REGISTER: ["month", generateBeWhtRegister],
+  BE_274: ["month", generateBe274],
+  BE_ONSS_EMPLOYEE: ["month", generateBeOnssEmployee],
+  BE_ONSS_EMPLOYER: ["month", generateBeOnssEmployer],
+  BE_SPECIAL_CONTRIBUTIONS: ["month", generateBeSpecialContributions],
+  BE_DMFA: ["quarter", generateBeDmfa],
+  BE_ONSS_PAYMENT: ["quarter", generateBeOnssPayment],
+  BE_325_10: ["year", generateBe32510],
+  BE_HOLIDAY_CONTRIBUTION: ["year", generateBeHolidayContribution],
   TT_NIBTT_DATA: ["month", generateTtNibttData],
   TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
   TT_PAYE_ANNUAL_RETURN: ["year", generateTtPayeAnnualReturn],
@@ -752,7 +774,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
     "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year", "jm_employee_year",
-    "za_employee_year",
+    "za_employee_year", "be_employee_year",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -790,7 +812,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year", "be_month", "be_quarter", "be_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

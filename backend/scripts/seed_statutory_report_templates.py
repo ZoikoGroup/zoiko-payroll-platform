@@ -4112,6 +4112,9 @@ _be = _json("be_calculation_snapshot.")
 
 
 def _be_templates():
+    """The earlier Belgium register and DmfA / 274 run summary. No longer seeded (Belgium forms P6, 2026-12-31: the
+    ten Category A + B forms of _be_form_templates replace them); kept as the reference of the Belgium snapshot paths
+    the field catalogue offers (tests/test_report_templates_coming_soon.py)."""
     tax_label = "ONSS Employer Number / KBO-BCE"
     withholding = _be("withholding", "Withholding Tax", "be_withholding")
     onss_employee = _be("onss_employee", "ONSS (Employee, net of work bonus)", "be_employee_total")
@@ -4283,13 +4286,19 @@ def be_filing_calendar_2026_2027():
 
 
 def seed_belgium(db):
-    from app.modules.payroll import belgium_reports
-
-    print("Seeding Belgium report templates (ZP-BE-ENG-001, Draft)...")
-    seeded = _seed_country(db, "BE", "2026", "ONSS / SPF Finances", "ZP-BE-ENG-001 v1.0", _be_templates())
-    # The three Belgian employee documents (individual account etc.) — Draft,
-    # created only when missing; be_seed_report_templates flushes, never commits.
-    seeded += belgium_reports.be_seed_report_templates(db, "2026")
+    """The ten Belgium statutory forms of the 2026 specimen pack, Categories A and B (Belgium forms P6, 2026-12-31),
+    Draft, and the 2026 / 2027 due dates. The earlier register / DmfA-274 run summary (_be_templates) and the employee
+    documents of belgium_reports (individual account, Belcotax employee copy, holiday certificate) are no longer
+    seeded: they are not Category A / B forms (the 281.10 replaces the Belcotax employee copy). Their code stays, so
+    reports already generated from them still open; a Super Admin supersedes any released copies."""
+    print("Seeding Belgium statutory forms (2026 specimen pack, Categories A and B; Draft)...")
+    seeded = []
+    for key, t in _be_form_templates().items():
+        seeded.append(_seed_template(
+            db, template_key=key, name=t["name"], report_type=t["report_type"], country="BE",
+            reporting_year=BE_FORM_YEAR, document_scope=t["scope"], components=t["components"],
+            description=t["description"], regulatory_authority=t["authority"],
+            source_references="Belgium specimen pack 2026, Categories A and B"))
     print("Seeding Belgium 2026 / 2027 filing calendar (274, DmfA, ONSS quarter, Belcotax; no source yet)...")
     from app.modules.payroll.models import StatutoryFilingCalendar as Cal
 
@@ -4305,7 +4314,7 @@ def seed_belgium(db):
                 periodKey=period_key, periodLabel=period_label, dueDate=due,
             ), actor_id=None,
         )
-    print(f"  seeded {len(be_rows)} Belgium due dates.")
+    print(f"  added {len(be_rows)} Belgium due dates." if be_rows else "  Belgium due dates already present.")
     db.commit()
     return seeded
 

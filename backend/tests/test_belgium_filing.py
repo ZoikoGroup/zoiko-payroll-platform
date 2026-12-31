@@ -611,7 +611,7 @@ def test_belgium_withholding_register_and_274_show_what_payroll_withheld(world):
     assert rows["paid"] == "Not recorded"
     fixes = {v["code"]: v.get("fix") for v in form.rendered_data["validation"]}
     assert fixes["BE_FILING_NOT_BUILT"] == "filings"
-    assert fixes["BE_EMPLOYER_WITHHOLDINGFREQUENCY_MISSING"] == "compliance"     # form incomplete until recorded
+    assert fixes["BE_WHT_FREQUENCY_UNKNOWN"] == "compliance"     # form incomplete until recorded
     total = _form_section(form, "declaration")["rows"][-1]
     assert total["total"] and total["withheld"] == pytest.approx(withheld)
 
@@ -622,7 +622,7 @@ def test_belgium_withholding_register_and_274_show_what_payroll_withheld(world):
     again = service.generate_be_274(w.db, w.org, template.id, 2026, 3, actor_id=w.a)
     rows = {r["key"]: r["value"] for r in _form_section(again, "status")["rows"]}
     assert rows["filing"].startswith("Prepared") and rows["receipt"] == "Not recorded"   # never "filed" without receipt
-    assert "BE_FILING_NOT_SENT" in {v["code"] for v in again.rendered_data["validation"]}
+    assert "BE_FORM_FILING_NOT_SENT" in {v["code"] for v in again.rendered_data["validation"]}
     assert rows["paid"] == 0 and rows["outstanding"] == pytest.approx(withheld)
     assert "BE_PAYMENT_NOT_RECORDED" in {v["code"] for v in again.rendered_data["validation"]}
     w.db.refresh(form)
@@ -693,7 +693,7 @@ def test_belgium_onss_forms_show_the_declared_contributions(world):
                                             actor_id=w.a)
     row = _form_section(emp, "employees")["rows"][0]
     assert row["employeeOnss"] == pytest.approx(employee_onss) and row["base"] == pytest.approx(base)
-    assert row["basis"] == "100% of gross" and row["workerClass"] == "White-collar"
+    assert row["basis"] == "Standard" and row["workerClass"] == "White-collar"
     assert row["contribution"] == pytest.approx(employee_onss + row["socialWorkBonus"])
     assert emp.rendered_data["dueDate"] == "2026-04-05"
 
@@ -720,7 +720,7 @@ def test_belgium_onss_forms_show_the_declared_contributions(world):
     assert "BE_BSSC_NOT_CALCULATED" in {v["code"] for v in special.rendered_data["validation"]}
 
 
-def test_belgium_onss_employee_shows_the_108_percent_base_for_blue_collar():
+def test_belgium_onss_employee_shows_the_increased_base_for_blue_collar():
     from app.modules.payroll import belgium_statutory_forms as bsf
 
     row = {"employeeId": 1, "employeeName": "Blue Collar", "identifierMasked": "XX.XX.XX-XXX.XX",
@@ -728,10 +728,8 @@ def test_belgium_onss_employee_shows_the_108_percent_base_for_blue_collar():
            "ledger": {"ONSS_EMPLOYEE_BASE": 3240, "ONSS_EMPLOYEE": 423.47, "WORK_BONUS_SOCIAL": 0}}
     built = bsf.onss_employee_sections([row], "March 2026")
     table = built["formSections"][0]["rows"]
-    assert table[0]["basis"] == "108% of gross" and table[0]["base"] == 3240 and table[0]["workerClass"] == "Blue-collar"
-    assert table[-1]["total"] and built["warnings"] == []
-    built = bsf.onss_employee_sections([{**row, "ledger": {**row["ledger"], "ONSS_EMPLOYEE_BASE": 3000}}], "March 2026")
-    assert built["warnings"][0]["code"] == "BE_MANUAL_BASE_NOT_108"
+    assert table[0]["basis"] == "Blue-collar (increased base)" and table[0]["base"] == 3240   # as payroll declared it
+    assert table[0]["workerClass"] == "Blue-collar" and table[-1]["total"] and built["warnings"] == []
 
 
 # ── Belgium forms P5: DmfA, ONSS payment, holiday contribution ──────────────
@@ -789,3 +787,46 @@ def test_belgium_holiday_contribution_is_for_blue_collar_workers_only(world):
     assert annual["annual"] == "Not recorded" and annual["quarterly"] == 180.45
     assert built["warnings"][0]["fix"] == "filings"
     assert bsf.holiday_contribution_sections([blue], 2026, 999.0)["warnings"] == []
+
+
+# ── Belgium forms P6: wiring, routes and form PDFs ───────────────────────────
+BE_FORM_TYPES = ("BE_WHT_REGISTER", "BE_274", "BE_281_10", "BE_325_10", "BE_ONSS_EMPLOYEE", "BE_ONSS_EMPLOYER",
+                 "BE_DMFA", "BE_ONSS_PAYMENT", "BE_HOLIDAY_CONTRIBUTION", "BE_SPECIAL_CONTRIBUTIONS")
+
+
+def test_every_belgium_form_is_wired_end_to_end():
+    from pathlib import Path
+
+    from app.main import app
+    from app.modules.payroll import service, uk_ca_form_pdf
+    from scripts.seed_statutory_report_templates import _be_form_templates
+
+    assert sorted(t["report_type"] for t in _be_form_templates().values()) == sorted(BE_FORM_TYPES)
+    frontend = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    renderer = (frontend / "modules/payroll/Reports/templateReportRenderer.js").read_text(encoding="utf-8")
+    panel = (frontend / "modules/payroll/Reports/StatutoryFormPanel.jsx").read_text(encoding="utf-8")
+    for t in BE_FORM_TYPES:
+        kind = service._catalog_generator("BE", t)
+        assert kind.startswith("be_"), t
+        assert t in service._REPORT_COMPONENTS_BY_TYPE and uk_ca_form_pdf.FORMS[t][0] == "BE", t
+        assert f'"{t}"' in renderer, t
+        assert f"{t}: [" in panel or kind == "be_employee_year", t
+    paths = {getattr(r, "path", "") for r in app.routes}
+    for slug in ("wht-register", "274", "281-10", "325-10", "onss-employee", "onss-employer", "special-contributions",
+                 "dmfa", "onss-payment", "holiday-contribution"):
+        assert f"/api/payroll/belgium/forms/{slug}" in paths, slug
+
+
+def test_belgium_form_pdfs_print_in_euro_and_say_incomplete(world):
+    from app.modules.payroll import caribbean_reports, service, uk_ca_form_pdf
+
+    w = world
+    _approve(w, _run(w))
+    form = service.generate_be_274(w.db, w.org, _active_be_form(w.db, "BE_274").id, 2026, 3, actor_id=w.a)
+    assert caribbean_reports.is_incomplete(form.rendered_data["validation"])     # withholding frequency missing
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(w.db, w.org, form)
+    assert pdf[:4] == b"%PDF" and len(pdf) > 2000 and uk_ca_form_pdf._SYMBOLS["BE"] == "€"
+    fiche = service.generate_be_281_10(w.db, w.org, _active_be_form(w.db, "BE_281_10").id, w.employee.id, "2026",
+                                       actor_id=w.a)
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(w.db, w.org, fiche)
+    assert pdf[:4] == b"%PDF" and NISS.encode() not in pdf

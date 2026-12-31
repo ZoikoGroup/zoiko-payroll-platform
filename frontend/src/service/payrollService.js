@@ -4336,6 +4336,29 @@ export const generateZaEmp501 = async (payload) => {
 };
 
 // IRP5 / IT3(a) for one employee and SARS tax year; the EMP601 / EMP701 register for a tax year.
+// Belgium statutory forms (Categories A and B, 2026 specimen pack; 2026-12-31).
+export const generateBeWhtRegister = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/wht-register", { report_template_id: reportTemplateId, year, month });
+export const generateBe274 = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/274", { report_template_id: reportTemplateId, year, month });
+export const generateBeOnssEmployee = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/onss-employee", { report_template_id: reportTemplateId, year, month });
+export const generateBeOnssEmployer = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/onss-employer", { report_template_id: reportTemplateId, year, month });
+export const generateBeSpecialContributions = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/special-contributions", { report_template_id: reportTemplateId, year, month });
+export const generateBeDmfa = async ({ reportTemplateId, year, quarter }) =>
+  await api.post("/api/payroll/belgium/forms/dmfa", { report_template_id: reportTemplateId, year, quarter });
+export const generateBeOnssPayment = async ({ reportTemplateId, year, quarter }) =>
+  await api.post("/api/payroll/belgium/forms/onss-payment", { report_template_id: reportTemplateId, year, quarter });
+export const generateBe32510 = async ({ reportTemplateId, year }) =>
+  await api.post("/api/payroll/belgium/forms/325-10", { report_template_id: reportTemplateId, year });
+export const generateBeHolidayContribution = async ({ reportTemplateId, year }) =>
+  await api.post("/api/payroll/belgium/forms/holiday-contribution", { report_template_id: reportTemplateId, year });
+export const generateBe28110 = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/belgium/forms/281-10", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
 export const generateZaIrp5 = async ({ reportTemplateId, employeeId, taxYear }) =>
   await api.post("/api/payroll/south-africa/reports/irp5", {
     report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,

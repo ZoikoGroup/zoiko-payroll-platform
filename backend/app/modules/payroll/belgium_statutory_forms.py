@@ -16,6 +16,7 @@ The NISS / BIS is only ever shown masked (belgium_service._be_identifier_masked)
 import calendar
 from datetime import date
 
+from app.modules.payroll.belgium_filing import FICHE
 from app.modules.payroll.caribbean_reports import EMPLOYEE_FIX, NOT_RECORDED, money, names, warning
 
 COMPLIANCE_FIX = "Payroll -> Compliances -> Belgium Compliance Centre -> Employer registration"
@@ -27,7 +28,7 @@ SPECIMEN_NOTE = ("The specimen pack's worked figures are examples only; this for
 
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December")
-MANUAL = "MANUAL"                                    # blue-collar (arbeider / ouvrier): ONSS on 108% of gross pay
+MANUAL = "MANUAL"                       # blue-collar (arbeider / ouvrier): ONSS on the increased manual-worker base
 WORKER_LABELS = {"MANUAL": "Blue-collar", "EMPLOYEE": "White-collar", "APPRENTICE": "Apprentice", "STUDENT": "Student",
                  "FLEXI": "Flexi-job", "OCCASIONAL": "Occasional", "OTHER": "Other"}
 FILED = ("ACCEPTED", "SETTLED")                      # an authority receipt is on file
@@ -117,12 +118,13 @@ def employer_checks(employer: dict, needs=("enterpriseNumber", "onssNumberMasked
         return [warning("WARNING", "BE_EMPLOYER_NOT_REGISTERED",
                         "No Active Belgium employer registration is in force for this period. Add and activate it "
                         f"under {COMPLIANCE_FIX}.")]
-    labels = {"enterpriseNumber": "enterprise number (KBO / BCE)", "onssNumberMasked": "ONSS employer number",
-              "employerCategory": "ONSS employer category", "withholdingFrequency": "withholding declaration frequency"}
+    checks = {"enterpriseNumber": ("BE_EMPLOYER_ENTERPRISE_NUMBER_MISSING", "enterprise number (KBO / BCE)"),
+              "onssNumberMasked": ("BE_EMPLOYER_ONSS_NUMBER_MISSING", "ONSS employer number"),
+              "employerCategory": ("BE_EMPLOYER_CATEGORY_MISSING", "ONSS employer category")}
     for key in needs:
         if not employer.get(key):
-            out.append(warning("WARNING", f"BE_EMPLOYER_{key.upper()}_MISSING",
-                               f"The {labels[key]} is not recorded. Add it under {COMPLIANCE_FIX}."))
+            code, label = checks[key]
+            out.append(warning("WARNING", code, f"The {label} is not recorded. Add it under {COMPLIANCE_FIX}."))
     return out
 
 
@@ -179,7 +181,7 @@ def filing_status(filing: dict, what: str, period_label: str) -> tuple:
             "WARNING", "BE_FILING_REJECTED",
             f"The {what} for {period_label} was rejected. Correct it and send it again under {FILINGS_FIX}.")]
     return f"Prepared ({str(status or 'Draft').title()}) - not sent", NOT_RECORDED, [warning(
-        "WARNING", "BE_FILING_NOT_SENT",
+        "WARNING", "BE_FORM_FILING_NOT_SENT",
         f"The {what} for {period_label} is prepared but not sent. Approve and send it under {FILINGS_FIX}.")]
 
 
@@ -340,7 +342,7 @@ def form_274_sections(rows: list, period_label: str, frequency, filing: dict, ob
                                 "This employer declares withholding tax quarterly: the quarter's form 274 covers this "
                                 "month. The month is shown so it can be checked against the register."))
     if not frequency:
-        warnings.append(warning("WARNING", "BE_EMPLOYER_WITHHOLDINGFREQUENCY_MISSING",
+        warnings.append(warning("WARNING", "BE_WHT_FREQUENCY_UNKNOWN",
                                 f"The withholding declaration frequency is not recorded. Add it under {COMPLIANCE_FIX}."))
     if totals["withheld"]:
         warnings += payment_check("Form 274", totals["withheld"], summary, "SPF Finances", period_label)
@@ -348,8 +350,8 @@ def form_274_sections(rows: list, period_label: str, frequency, filing: dict, ob
 
 
 # ── Category A: Belcotax 281.10 and 325.10 (P3) ──────────────────────────────
-BOX_CODES_NOTE = ("The amounts are grouped as on the 281.10; the official Belcotax box codes are added when the verified "
-                  "2026 Belcotax content is loaded, so check them against the Belcotax-on-web screen before filing.")
+BOX_CODES_NOTE = (f"The amounts are grouped as on the {FICHE}; the official Belcotax box codes are added when the verified "
+                  "Belcotax content is loaded, so check them against the Belcotax-on-web screen before filing.")
 
 
 def fiche_amounts(row: dict) -> dict:
@@ -368,7 +370,7 @@ def fiche_status(filing: dict, year: int) -> tuple:
     label = f"income year {year}"
     if filing and filing.get("kind") == "CANCELLATION":
         return "Cancelled at Belcotax", f"Version {filing.get('version')} (cancellation)", []
-    status, _receipt, warnings = filing_status(filing, "281.10 fiche", label)
+    status, _receipt, warnings = filing_status(filing, f"{FICHE} fiche", label)
     if not filing:
         return status, "-", warnings
     kind = "correction" if filing.get("kind") == "CORRECTION" else "original"
@@ -410,13 +412,13 @@ def form_281_10_sections(row: dict, year: int, filing: dict, year_closed: bool) 
              "type": "currency"},
         ]},
         {"key": "status", "title": "Belcotax", "kind": "rows", "rows": [
-            {"key": "fiche", "label": "281.10 fiche", "value": status, "type": "text"},
+            {"key": "fiche", "label": f"{FICHE} fiche", "value": status, "type": "text"},
             {"key": "version", "label": "Version", "value": version, "type": "text"},
         ]},
     ]
     warnings = list(warnings)
     if not year_closed:
-        warnings.append(warning("INFO", "BE_INCOME_YEAR_OPEN",
+        warnings.append(warning("INFO", "BE_FORM_INCOME_YEAR_OPEN",
                                 f"Income year {year} is not over: the amounts so far. The fiche is prepared and sent "
                                 "after the year ends."))
     warnings.append(warning("INFO", "BE_BOX_CODES_PENDING", BOX_CODES_NOTE))
@@ -456,12 +458,12 @@ def form_325_10_sections(rows: list, months: list, fiches: list, year: int, year
         states[key] = states.get(key, 0) + 1
     totals = {k: money(sum(r[k] for r in fiche_rows)) for k in ("gross", "onssEmployee", "taxable", "withholding")}
     sections = [
-        {"key": "fiches", "title": f"281.10 fiches - income year {year}", "kind": "table", "columns": fiche_columns,
+        {"key": "fiches", "title": f"{FICHE} fiches - income year {year}", "kind": "table", "columns": fiche_columns,
          "rows": fiche_rows + ([_total_row(fiche_rows, fiche_columns)] if fiche_rows else [])},
         {"key": "months", "title": "Withholding tax by month against form 274", "kind": "table",
          "columns": month_columns, "rows": month_rows},
         {"key": "control", "title": "Control totals", "kind": "rows", "rows": [
-            {"key": "fiches", "label": "Number of 281.10 fiches", "value": len(fiche_rows), "type": "number"},
+            {"key": "fiches", "label": f"Number of {FICHE} fiches", "value": len(fiche_rows), "type": "number"},
             {"key": "taxable", "label": "Total taxable remuneration", "value": totals["taxable"], "type": "currency"},
             {"key": "withholding", "label": "Total withholding tax", "value": totals["withholding"],
              "type": "currency"},
@@ -472,22 +474,23 @@ def form_325_10_sections(rows: list, months: list, fiches: list, year: int, year
     ]
     if rows and not fiches:
         warnings.append(warning("WARNING", "BE_BELCOTAX_NOT_BUILT",
-                                f"No 281.10 fiches are prepared for income year {year}. Prepare them after the year "
+                                f"No {FICHE} fiches are prepared for income year {year}. Prepare them after the year "
                                 f"ends under {FILINGS_FIX}."))
     if rows and not declared_any:
         warnings.append(warning("INFO", "BE_274_NOT_FILED",
                                 "No form 274 of the year is prepared under Filings & settlement yet, so the months "
                                 "cannot be checked against what was declared."))
     if not year_closed:
-        warnings.append(warning("INFO", "BE_INCOME_YEAR_OPEN",
+        warnings.append(warning("INFO", "BE_FORM_INCOME_YEAR_OPEN",
                                 f"Income year {year} is not over: the totals so far."))
     return {"formSections": sections, "totals": {**totals, "fiches": len(fiche_rows)}, "warnings": warnings}
 
 
 # ── Category B: ONSS employee, employer and special contributions (P4) ──────
-ONSS_EMPLOYEE_RATE = "13.07%"
 LINE_LABELS = {"BASE": "Basic employer contribution", "WAGE_MODERATION": "Wage moderation",
-               "SPECIAL_160": "Special contribution 1.60%"}
+               "SPECIAL_160": "Special employer contribution"}
+# The rates themselves are pack content (engine/jurisdictions/belgium/standard_values.py); the forms name the
+# contributions and show the amounts payroll worked out, never a rate of their own.
 
 
 def onss_employee_rows(rows: list) -> list:
@@ -499,29 +502,24 @@ def onss_employee_rows(rows: list) -> list:
         out.append({"employeeId": r["employeeId"], "employeeName": r["employeeName"],
                     "identifier": r.get("identifierMasked") or NOT_RECORDED,
                     "workerClass": worker_label(r.get("workerCategory")), "gross": money(r.get("gross")),
-                    "base": money(ledger.get("ONSS_EMPLOYEE_BASE")), "basis": "108% of gross" if r.get("manual")
-                    else "100% of gross", "contribution": money(net + bonus), "socialWorkBonus": bonus,
+                    "base": money(ledger.get("ONSS_EMPLOYEE_BASE")), "basis": "Blue-collar (increased base)" if r.get("manual")
+                    else "Standard", "contribution": money(net + bonus), "socialWorkBonus": bonus,
                     "employeeOnss": net})
     return out
 
 
 def onss_employee_sections(rows: list, period_label: str) -> dict:
-    """Employee ONSS for one month: per employee the ONSS base (108% of gross pay for blue-collar workers), the
-    13.07% contribution, the social work bonus and the employee ONSS kept back, from the committed ledger."""
+    """Employee ONSS for one month: per employee the ONSS base (the increased base for blue-collar workers), the
+    employee contribution, the social work bonus and the employee ONSS kept back, from the committed ledger."""
     table = onss_employee_rows(rows)
     columns = [["employeeName", "Employee", "text"], ["identifier", "NISS / BIS", "text"],
                ["workerClass", "Worker class", "text"], ["gross", "Gross pay", "currency"],
                ["basis", "ONSS base", "text"], ["base", "Base amount", "currency"],
-               ["contribution", f"Contribution {ONSS_EMPLOYEE_RATE}", "currency"],
+               ["contribution", "Employee contribution", "currency"],
                ["socialWorkBonus", "Social work bonus", "currency"], ["employeeOnss", "Employee ONSS", "currency"]]
     totals = {k: money(sum(r[k] for r in table)) for k in ("gross", "base", "contribution", "socialWorkBonus",
                                                            "employeeOnss")}
     warnings = no_payroll_note(rows, period_label)
-    off = [r for r in table if r["basis"].startswith("108") and r["gross"] and abs(r["base"] - r["gross"] * 1.08) > 0.05]
-    if off:
-        warnings.append(warning("INFO", "BE_MANUAL_BASE_NOT_108",
-                                f"{names(off)}: the ONSS base differs from 108% of gross pay (pay items outside the "
-                                "ONSS base, or a correction). The amounts are those payroll declared."))
     sections = [{"key": "employees", "title": f"Employee ONSS - {period_label}", "kind": "table", "columns": columns,
                  "rows": table + ([_total_row(table, columns)] if table else [])}]
     return {"formSections": sections, "totals": totals, "warnings": warnings}
@@ -550,9 +548,9 @@ def onss_employer_sections(rows: list, period_label: str) -> dict:
     table = onss_employer_rows(rows)
     columns = [["employeeName", "Employee", "text"], ["workerClass", "Worker class", "text"],
                ["employerBase", "Employer base", "currency"], ["basic", "Basic contribution", "currency"],
-               ["wageModeration", "Wage moderation", "currency"], ["special160", "Special 1.60%", "currency"],
+               ["wageModeration", "Wage moderation", "currency"], ["special160", "Special contribution", "currency"],
                ["otherLines", "Other ONSS lines", "currency"], ["funds", "Fund contributions", "currency"],
-               ["pensionSpecial", "Special pension", "currency"], ["holidayFund", "Holiday 5.57% (blue-collar)",
+               ["pensionSpecial", "Special pension", "currency"], ["holidayFund", "Holiday (blue-collar, quarterly)",
                                                                    "currency"],
                ["employerTotal", "Employer total", "currency"]]
     totals = {k: money(sum(r[k] for r in table)) for k, _l, kind in columns if kind == "currency"}
@@ -574,7 +572,7 @@ def special_contribution_sections(rows: list, period_label: str) -> dict:
     lines = [
         {"line": "Wage moderation (employer)", "amount": money(sum(r["wageModeration"] for r in employer)),
          "who": "Employer"},
-        {"line": "Special contribution 1.60% (employer)", "amount": money(sum(r["special160"] for r in employer)),
+        {"line": "Special employer contribution", "amount": money(sum(r["special160"] for r in employer)),
          "who": "Employer"},
         {"line": "Special pension contribution (employer)", "amount": money(sum(r["pensionSpecial"] for r in employer)),
          "who": "Employer"},
@@ -639,7 +637,7 @@ def dmfa_sections(rows: list, period_label: str, filing: dict) -> dict:
                ["workerClass", "Worker class", "text"], ["jointCommittee", "Joint committee", "text"],
                ["employeeBase", "ONSS base", "currency"], ["employeeOnss", "Employee ONSS", "currency"],
                ["socialWorkBonus", "Social work bonus", "currency"], ["employerBase", "Employer base", "currency"],
-               ["employerOnss", "Employer ONSS", "currency"], ["holidayFund", "Holiday 5.57%", "currency"],
+               ["employerOnss", "Employer ONSS", "currency"], ["holidayFund", "Holiday (quarterly)", "currency"],
                ["due", "Due to ONSS", "currency"]]
     totals = quarter_liability(rows)
     status, receipt, warnings = filing_status(filing, "DmfA", period_label)
@@ -721,16 +719,16 @@ def holiday_contribution_sections(rows: list, year: int, annual_notice) -> dict:
               "base": money(r["ledger"].get("ONSS_MANUAL_108_BASE") or r["ledger"].get("ONSS_EMPLOYEE_BASE")),
               "quarterly": money(r.get("holidayFund"))} for r in manual]
     columns = [["employeeName", "Blue-collar worker", "text"], ["identifier", "NISS / BIS", "text"],
-               ["base", "Holiday base (108%)", "currency"], ["quarterly", "Quarterly 5.57%", "currency"]]
+               ["base", "Holiday base", "currency"], ["quarterly", "Quarterly contribution", "currency"]]
     totals = {"workers": len(table), "base": money(sum(r["base"] for r in table)),
               "quarterly": money(sum(r["quarterly"] for r in table))}
     sections = [
         {"key": "workers", "title": f"Holiday contribution - {year}", "kind": "table", "columns": columns,
          "rows": table + ([_total_row(table, columns)] if table else [])},
-        {"key": "annual", "title": "Annual contribution (10.27%, ONSS yearly notice)", "kind": "rows", "rows": [
-            {"key": "quarterly", "label": "Quarterly contributions declared (5.57%)", "value": totals["quarterly"],
+        {"key": "annual", "title": "Annual holiday contribution (ONSS yearly notice)", "kind": "rows", "rows": [
+            {"key": "quarterly", "label": "Quarterly contributions declared", "value": totals["quarterly"],
              "type": "currency"},
-            {"key": "annual", "label": "Annual contribution per ONSS notice (10.27%)",
+            {"key": "annual", "label": "Annual contribution per ONSS notice",
              "value": money(annual_notice) if annual_notice is not None else NOT_RECORDED,
              "type": "currency" if annual_notice is not None else "text"},
         ]},
@@ -742,6 +740,6 @@ def holiday_contribution_sections(rows: list, year: int, annual_notice) -> dict:
                                 "White-collar holiday pay is paid by the employer directly."))
     elif annual_notice is None:
         warnings.append(warning("WARNING", "BE_HOLIDAY_NOTICE_NOT_RECORDED",
-                                f"ONSS's annual holiday notice for {year} (10.27%, payable by 30 April) is not recorded. "
+                                f"ONSS's annual holiday notice for {year} is not recorded (it is payable by {rule_due('HOLIDAY', year):%d %B}). "
                                 f"Record it under {FILINGS_FIX} when it arrives."))
     return {"formSections": sections, "totals": totals, "warnings": warnings}

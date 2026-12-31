@@ -806,3 +806,112 @@ def be_withdraw_parallel_import(import_id: int, body: Dict[str, Any] = Body(...)
     out = _bp().withdraw_be_parallel_import(db, _org_id(current_user), import_id, body.get("reason"), _actor(current_user))
     db.commit()
     return out
+
+
+# ── Statutory forms, Categories A and B (2026 specimen pack; Belgium forms P6, 2026-12-31) ─────────────────────────
+# Generated from approved payroll into Report History (Payroll -> Reports -> Belgium); behind the same Belgium guard.
+# Generating saves a report, so it is a write: org admin, as every Belgium write.
+from app.modules.payroll.schemas import (  # noqa: E402
+    AUEmployeeReportGenerateRequest, GeneratedReportResponse, GYAnnualReportGenerateRequest,
+    GYMonthlyReportGenerateRequest, USForm941GenerateRequest,
+)
+
+
+@router.post("/forms/wht-register", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate a Belgium withholding tax register for one month from approved payroll")
+def generate_be_wht_register(data: GYMonthlyReportGenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_wht_register(db, _org_id(current_user), data.report_template_id, data.year, data.month,
+                     actor_id=current_user.id)
+
+
+@router.post("/forms/274", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate Belgium form 274 (Finprof withholding tax) for one month from approved payroll")
+def generate_be_274(data: GYMonthlyReportGenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_274(db, _org_id(current_user), data.report_template_id, data.year, data.month,
+                     actor_id=current_user.id)
+
+
+@router.post("/forms/281-10", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate a Belgium Belcotax employee tax certificate for one employee and income year from approved payroll")
+def generate_be_281_10(data: AUEmployeeReportGenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_281_10(db, _org_id(current_user), data.report_template_id, data.employee_id,
+                     data.financial_year or "", actor_id=current_user.id)
+
+
+@router.post("/forms/325-10", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate the Belgium Belcotax summary of the employee tax certificates for one income year")
+def generate_be_325_10(data: GYAnnualReportGenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_325_10(db, _org_id(current_user), data.report_template_id, data.year,
+                     actor_id=current_user.id)
+
+
+@router.post("/forms/onss-employee", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate Belgium employee ONSS contributions for one month from approved payroll")
+def generate_be_onss_employee(data: GYMonthlyReportGenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_onss_employee(db, _org_id(current_user), data.report_template_id, data.year, data.month,
+                     actor_id=current_user.id)
+
+
+@router.post("/forms/onss-employer", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate Belgium employer ONSS contributions for one month from approved payroll")
+def generate_be_onss_employer(data: GYMonthlyReportGenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_onss_employer(db, _org_id(current_user), data.report_template_id, data.year, data.month,
+                     actor_id=current_user.id)
+
+
+@router.post("/forms/special-contributions", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate Belgium special social security contributions for one month from approved payroll")
+def generate_be_special_contributions(data: GYMonthlyReportGenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_special_contributions(db, _org_id(current_user), data.report_template_id, data.year, data.month,
+                     actor_id=current_user.id)
+
+
+@router.post("/forms/dmfa", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate a Belgium DmfA for one quarter from approved payroll")
+def generate_be_dmfa(data: USForm941GenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_dmfa(db, _org_id(current_user), data.report_template_id, data.year, data.quarter,
+                     actor_id=current_user.id)
+
+
+@router.post("/forms/onss-payment", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate a Belgium ONSS payment reconciliation for one quarter from approved payroll")
+def generate_be_onss_payment(data: USForm941GenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_onss_payment(db, _org_id(current_user), data.report_template_id, data.year, data.quarter,
+                     actor_id=current_user.id)
+
+
+@router.post("/forms/holiday-contribution", response_model=GeneratedReportResponse, response_model_by_alias=True,
+             summary="Generate the Belgium annual holiday contribution (blue-collar) for one year from approved payroll")
+def generate_be_holiday_contribution(data: GYAnnualReportGenerateRequest, db: Session = Depends(get_db),
+        current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import service
+
+    return service.generate_be_holiday_contribution(db, _org_id(current_user), data.report_template_id, data.year,
+                     actor_id=current_user.id)

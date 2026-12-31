@@ -4931,6 +4931,246 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/belgium/forms/274",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "274",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/belgium/forms/281-10",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "281-10",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/belgium/forms/325-10",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "325-10",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/belgium/forms/dmfa",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "dmfa",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/belgium/forms/holiday-contribution",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "holiday-contribution",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/belgium/forms/onss-employee",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "onss-employee",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/belgium/forms/onss-employer",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "onss-employer",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/belgium/forms/onss-payment",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "onss-payment",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/belgium/forms/special-contributions",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "special-contributions",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/belgium/forms/wht-register",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "wht-register",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_be_accumulator_entries",
+    "payroll_be_employment_classifications",
+    "payroll_be_identifier_vault",
+    "payroll_be_worker_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/belgium/holiday-certificates/{row_id}/approve",
    "data_class": "worker",
    "action": "approve",
