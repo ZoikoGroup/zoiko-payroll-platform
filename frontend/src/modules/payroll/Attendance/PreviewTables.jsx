@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Download } from "lucide-react";
 import * as XLSX from "xlsx";
 import { formatMinutes } from "./overtimeView";
-import { overtimeStateText, waitingMinutes } from "./attendancePreview";
+import { dayRuleText, overtimeStateText, waitingMinutes } from "./attendancePreview";
 
 const th = "px-3 py-2 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted whitespace-nowrap";
 const td = "px-3 py-2 text-[12px] text-foreground-muted whitespace-nowrap";
@@ -50,7 +50,7 @@ export function PreviewEmployees({ employees }) {
         <table className="w-full">
           <thead className="sticky top-0 bg-background">
             <tr>
-              {["Employee", "Working days", "Hours per day", "Expected hours", "Days to save", "Hours entered", "Overtime", "Below minimum (HD)"].map((h) => <th key={h} className={th}>{h}</th>)}
+              {["Employee", "Working days", "Hours per day", "Expected hours", "Days to save", "Hours entered", "Overtime", "Full days", "Half days", "Absent"].map((h) => <th key={h} className={th}>{h}</th>)}
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -65,7 +65,9 @@ export function PreviewEmployees({ employees }) {
                 <td className={td} title={e.rule.overtime.reason || undefined}>
                   {e.rule.overtime.state === "ON" ? formatMinutes(e.totals.overtimeMinutes) : overtimeStateText(e.rule.overtime.state)}
                 </td>
-                <td className={td}>{e.totals.HD ? `${e.totals.HD} day${e.totals.HD === 1 ? "" : "s"}` : "None"}</td>
+                <td className={td}>{e.totals.P || 0}</td>
+                <td className={td} title={e.rule.expectedMinutes ? dayRuleText(e.rule) : undefined}>{e.totals.HD || 0}</td>
+                <td className={td}>{e.totals.A || 0}</td>
               </tr>
             ))}
           </tbody>

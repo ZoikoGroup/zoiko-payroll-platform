@@ -66,7 +66,7 @@ def test_category_limits_apply_only_to_changed_categories(db, organization):
             _save_cats(db, organization, {"category": "full_time", **bad})
     p = _save_cats(db, organization, {"category": "full_time", "workingDays": 6, "expectedWeeklyHours": 45})
     assert _cat(p, "full_time").working_days == 6 and _cat(p, "full_time").expected_weekly_hours == 45
-    assert _cat(p, "freelancer").working_days == 0
+    assert not any(c.category in ("consultant", "freelancer") for c in p.employee_categories)   # retired 2026-12-31
     _cat(get_active_policy(db, organization.id), "contract").working_days = 22      # saved before the limit existed
     db.commit()
     p = _save_cats(db, organization, {"category": "contract", "workingDays": 22, "expectedHours": 8, "minimumHours": 4, "graceTimeMinutes": 10,
@@ -134,3 +134,22 @@ def test_standard_minimum_and_grace_are_saved_defaulted_and_validated(db, organi
         PayrollPolicyUpdate(standardGraceMinutes=300)
     p = update_policy(db, p.id, PayrollPolicyUpdate(standardMinimumMinutes=None, standardGraceMinutes=None), organization.id)
     assert (p.standard_minimum_effective_minutes, p.standard_grace_effective_minutes) == (240, 10)
+
+
+def test_consultant_and_freelancer_are_retired_new_policies_skip_them_and_old_rows_are_hidden(db, organization):
+    """2026-12-31: no employee can be Consultant or Freelancer (employment_type is Full-time / Part-time / Contract / Intern). A new policy has
+    only the four categories; an older policy's rows stay in the table but are never returned, and a save naming them changes nothing."""
+    from app.modules.payroll.policy.models import PolicyEmployeeCategory
+    from app.modules.payroll.policy.schemas import PayrollPolicyResponse
+    from app.modules.payroll.policy.service import get_active_policy
+    policy = get_active_policy(db, organization.id)
+    assert sorted(c.category for c in policy.employee_categories) == ["contract", "full_time", "intern", "part_time"]
+    db.add(PolicyEmployeeCategory(policy_id=policy.id, category="freelancer", working_days=0, expected_hours=0, minimum_hours=0,
+                                  paid_leave_eligible=False))                   # a row created before the retirement
+    db.commit()
+    db.refresh(policy)
+    shown = PayrollPolicyResponse.model_validate(policy).model_dump(by_alias=True)["employeeCategories"]
+    assert sorted(c["category"] for c in shown) == ["contract", "full_time", "intern", "part_time"]
+    p = _save_cats(db, organization, {"category": "freelancer", "workingDays": 6, "expectedHours": 8},
+                   {"category": "full_time", "workingDays": 6})
+    assert _cat(p, "full_time").working_days == 6 and _cat(p, "freelancer").working_days == 0    # the retired row is not touched

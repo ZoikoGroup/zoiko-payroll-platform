@@ -43,9 +43,10 @@ DEFAULT_CATEGORY_DEFAULTS = {
     EmployeeCategoryType.PART_TIME.value:  dict(working_days=5, expected_hours=4, minimum_hours=2, paid_leave_eligible=True),
     EmployeeCategoryType.INTERN.value:     dict(working_days=5, expected_hours=8, minimum_hours=4, paid_leave_eligible=False),  # off until the organization's admin turns it on
     EmployeeCategoryType.CONTRACT.value:   dict(working_days=5, expected_hours=8, minimum_hours=4, paid_leave_eligible=False),
-    EmployeeCategoryType.CONSULTANT.value: dict(working_days=5, expected_hours=8, minimum_hours=0, paid_leave_eligible=False),
-    EmployeeCategoryType.FREELANCER.value: dict(working_days=0, expected_hours=0, minimum_hours=0, paid_leave_eligible=False),
 }
+# Consultant and Freelancer (retired 2026-12-31): no employee can be either, so a new policy does not get them, the policy API does not return
+# them and a save ignores them. Rows of older policies stay in the table, unused.
+RETIRED_CATEGORIES = frozenset({EmployeeCategoryType.CONSULTANT.value, EmployeeCategoryType.FREELANCER.value})
 
 
 def _policy_query(db: Session):
@@ -146,7 +147,7 @@ def _apply_policy_defaults(policy: PayrollPolicy, locks: dict) -> None:
 
 
 def _seed_allowance_components_from_defaults(db: Session, policy: PayrollPolicy, locks: dict) -> None:
-    """Unlike employee categories (a fixed 6-value enum, always seeded),
+    """Unlike employee categories (a fixed set, always seeded: Full Time, Part Time, Intern, Contract),
     allowance components are entirely Super-Admin-defined — there is no
     default set at all. An org under a jurisdiction whose compliance pack
     defines components (policy_defaults["allowance_components"], a dict
@@ -544,6 +545,8 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
 
     updates = data.model_dump(exclude_unset=True, by_alias=False)
     category_updates = updates.pop("employee_categories", None)
+    if category_updates:
+        category_updates = [c for c in category_updates if c.get("category") not in RETIRED_CATEGORIES]
     overtime_update = updates.pop("overtime_rule", None)
     allowance_updates = updates.pop("allowance_components", None)
 

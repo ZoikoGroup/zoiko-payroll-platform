@@ -28918,7 +28918,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             if is_active and period_start and period_end:
                 from app.modules.payroll.overtime_service import overtime_unpaid_note as _overtime_unpaid_note
                 _ot_note = _overtime_unpaid_note(db, organization_id, emp, emp_country, emp_rate_map, period_start, period_end, _ot_facts)
-            # Short days review (attendance phase 3): days below the category minimum that have no choice yet are paid in full; say so.
+            # Half-day rule (2026-12-31): the days deducted from the hours worked (half days, below the minimum), and any admin override.
             _short_note = None
             if is_active and period_start and period_end:
                 from app.modules.payroll import short_days as _short_days

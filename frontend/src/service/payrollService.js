@@ -1459,8 +1459,6 @@ export const EMPLOYEE_CATEGORY_LABELS = {
   part_time: "Part Time",
   intern: "Intern",
   contract: "Contract",
-  consultant: "Consultant",
-  freelancer: "Freelancer",
 };
 
 // ── Payroll Mail (SMTP send identity) ───────────────────────────────────

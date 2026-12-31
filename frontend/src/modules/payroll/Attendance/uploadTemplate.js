@@ -15,7 +15,7 @@ export const INSTRUCTION_LINES = {
     "Pay is reduced only by Absent days and Unpaid Leave (a half day deducts half a day). Paid leave and present days are paid in full.",
     "Weekly off days and company holidays are skipped automatically: enter working days only.",
     "Overtime is paid only for time beyond where overtime starts (Payroll Policy > Leave & Overtime: the standard working day, or each category's expected hours), above the minimum overtime, at your rate per hour for the employee's currency.",
-    "Short days: a present day with fewer hours than the category's minimum hours is listed in Attendance > Summary > Review short days, where you choose full day, half day or unpaid leave. Until you choose, it is paid as a full day.",
+    "Hours worked decide the day: the expected hours or more (less the grace time) = full day; the minimum hours to under the expected hours = half day (half a day unpaid); under the minimum hours = absent (the whole day unpaid). An admin can change a day in Attendance > Summary > Day overrides.",
   ],
   summary: [
     "Summary columns",

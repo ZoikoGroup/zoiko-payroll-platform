@@ -48,6 +48,8 @@ class EmployeeCategoryType(str, enum.Enum):
     PART_TIME  = "part_time"
     INTERN     = "intern"
     CONTRACT   = "contract"
+    # Retired 2026-12-31: no employee can have these types (employment_type is Full-time / Part-time / Contract / Intern), so they are no
+    # longer seeded, returned or saved (policy.service.RETIRED_CATEGORIES). Kept here only so rows created before then still load.
     CONSULTANT = "consultant"
     FREELANCER = "freelancer"
 

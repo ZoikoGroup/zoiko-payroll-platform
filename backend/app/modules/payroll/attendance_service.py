@@ -420,7 +420,7 @@ def attendance_grid(db: Session, organization_id: int, start: date, end: date, *
 
 # ── PDF ──────────────────────────────────────────────────────────────────
 
-_PDF_LEGEND = ("P present, HD half day or below minimum hours, A absent, L leave not deducted, UL unpaid leave, H holiday, WO weekly off, "
+_PDF_LEGEND = ("P full day, HD half day (minimum to under expected hours), A absent or under the minimum hours, L leave not deducted, UL unpaid leave, H holiday, WO weekly off, "
                "NR not recorded, + overtime that day")
 
 

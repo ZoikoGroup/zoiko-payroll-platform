@@ -1,7 +1,7 @@
 // Policy > Employee Categories: "Working hours come from" (Plan C, 2026-12-29). One switch, saved as overtimeRule.thresholdSource:
 // "standard_day" = the standard working day (daily hours, minimum, grace below) for everyone; "category_hours" = each category's own
-// expected hours, minimum hours and grace. It drives attendance P / HD / short marks, the Summary's expected hours, the short days review,
-// daily and weekly overtime and the run preview's "hours short of expected" line. Weekly off days stay in Integrations › Attendance.
+// expected hours, minimum hours and grace. It drives the half-day rule (full day / half day / absent, deducted automatically), the
+// Summary's expected hours, the day overrides list and daily and weekly overtime. Weekly off days stay in Integrations › Attendance.
 import { useState } from "react";
 import { AlertTriangle, Clock, Lock } from "lucide-react";
 import { EMPLOYEE_CATEGORY_LABELS } from "../../../service/payrollService";
@@ -82,7 +82,7 @@ export default function WorkingHoursCard({ view, policy, entitled, errors, onFie
     <Card data-testid="working-hours-source">
       <CardTitle icon={Clock}>Working hours come from</CardTitle>
       <p className="-mt-2 mb-3 text-[12px] text-foreground-muted">
-        One switch decides whose hours drive attendance marks, expected hours, the short days review and overtime thresholds.
+        One switch decides whose hours decide a full day, a half day and an absent day, the expected hours, and where overtime starts.
       </p>
       <div role="radiogroup" aria-label="Working hours come from" className="inline-flex overflow-hidden rounded-[11px] border border-border bg-surface-muted">
         {HOURS_SOURCES.map((s) => {
@@ -135,13 +135,13 @@ export default function WorkingHoursCard({ view, policy, entitled, errors, onFie
           <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warning" />
           <span>
             On <strong>Standard working day</strong>, {shorter.map((c) => `${EMPLOYEE_CATEGORY_LABELS[c.category] || c.category} (${fmtDay(Number(c.expectedHours) * 60)})`).join(", ")}
-            {" "}{shorter.length > 1 ? "run" : "runs"} shorter than the standard day ({fmtDay(standard)}): their employees may show &ldquo;short&rdquo; marks.
+            {" "}{shorter.length > 1 ? "run" : "runs"} shorter than the standard day ({fmtDay(standard)}): their employees&apos; days are judged on the standard day and may be deducted as half days or absent.
             Recommended: switch to <strong>Employee categories</strong> so each category&apos;s own hours apply.
           </span>
         </p>
       )}
       <p className="mt-3 text-[11px] text-foreground-muted">
-        Drives: attendance short / HD marks · Summary expected hours · short days review · daily and weekly overtime · run preview shortfall line (never deducted).
+        Full day: the expected hours or more (less the grace time) · Half day: the minimum hours to under the expected hours (half a day unpaid) · Under the minimum: absent (the whole day unpaid) · Overtime starts after the full day.
         Countries whose law sets overtime hours keep them.
       </p>
     </Card>
