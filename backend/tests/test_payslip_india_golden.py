@@ -58,6 +58,8 @@ def test_india_pdf_spec_example_zones_and_net():
     """Section 7.2: Basic 25,000 + HRA 5,000; PF 3,000 + Karnataka PT 200 -> net 26,800, with every zone A-I."""
     reader, text = _render(_spec_data())
     assert len(reader.pages) == 1
+    # Compared without line breaks: where a cell wraps depends on the font (Arial on Windows, the wider DejaVu on the CI and server).
+    text = " ".join(text.split())
     for expected in ("MONTHLY PAYSLIP", "INDIA · NOVEMBER 2026", "PAY PERIOD", "01–30 Nov 2026", "ISSUED", "PAID", "30 Nov 2026",
                      "EMPLOYEE DETAILS", "Father's name", "Rajesh Mehta", "Joined", "23 Feb 2026", "UAN", "100123456789",
                      "Work location", "Karnataka", "Payment method", "CALENDAR DAYS", "PAID DAYS", "LOP DAYS", "OVERTIME",
@@ -78,6 +80,7 @@ def test_india_pdf_spec_example_zones_and_net():
 
 def test_india_pdf_statutory_lines_show_at_zero_and_no_guardian_row_when_blank():
     _reader, text = _render(_spec_data(complianceFields={}, uan=""))
+    text = " ".join(text.split())
     for line in ("Overtime pay", "Dearness allowance", "Income tax (TDS)", "Employee State Insurance", "Other deductions"):
         assert line in text
     assert text.count("₹0.00") >= 6

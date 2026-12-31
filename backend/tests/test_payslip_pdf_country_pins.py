@@ -41,8 +41,9 @@ PINNED = {
     "HK": "fe67a47762f305a9c10cc7743ad277faa4840c1d686e774d40ff69695e49c544",
     "SG": "96ed1c64e6395a8874d5e3ad9de1392aaa9aebbcf0477c3eb768ec75f07722a6",
     # IN re-recorded 2026-12-31: India has its own payslip layout (ZP-IN-PSL-001, india_payslip_pdf.py), in the Vera font like the others;
-    # re-recorded again 2026-12-31 for the exact reference layout (initials badge, icons, rounded boxes, Powered-by logo).
-    "IN": "ee75ef62cd319a9d3f7809bac66234bf45925388759728b47ae796235ba5fe92",
+    # re-recorded again 2026-12-31 for the exact reference layout (initials badge, icons, rounded boxes, Powered-by logo); the footer logo
+    # is a JPEG (embedded as it is), not a PNG re-compressed with the host zlib, so the bytes match on Windows and the Linux CI.
+    "IN": "16fda2eeea9e1373bf55d5a2cb801aee4db78cc871271f9d3f3b492849560ad6",
     # NL re-recorded 2026-12-13 (QA bug 11): Dutch money style (€ 3.500,00, 3.000,00), same as the screen and run preview.
     "NL": "c6e95e833e24c240b0eefb2a1f8e7fceeaf037177c5853bd19260f099565b23d",
 }

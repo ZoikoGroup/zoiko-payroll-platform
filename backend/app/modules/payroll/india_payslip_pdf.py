@@ -39,7 +39,9 @@ LIGHT = "#EEF3FA"
 BORDER = "#D5DEEA"
 MUTED = "#5B6B7F"
 PEACH = "#FDEEE3"                     # employer contribution amounts
-POWERED_BY_LOGO = Path(__file__).resolve().parents[2] / "email_assets" / "zoikopayroll-logo-email.png"
+# A JPEG (flattened on white): reportlab embeds JPEG bytes as they are, while a PNG is re-compressed with the host's zlib, which made the
+# PDF bytes differ between Windows and the Linux CI / production image.
+POWERED_BY_LOGO = Path(__file__).resolve().parents[2] / "email_assets" / "zoikopayroll-logo-footer.jpg"
 
 # Earnings every India payslip shows, even at 0.00 (zone E), in this order; anything else follows.
 _FIXED_EARNINGS = (("basic", "Basic pay"), ("hra", "House rent allowance"), ("special", "Special allowance"),
@@ -503,12 +505,15 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
     employer = [p(company_name, style("en", 11.5, bold, navy, leading=14)),
                 p(company_address or "Registered address to be confirmed", style("ea", 8.2, color=muted, leading=10.5))]
     paid_value = _fmt_date(data.get("payDate")) if paid and data.get("payDate") else "Pending"
-    box_widths = [width * 0.6 * w for w in (0.4, 0.3, 0.3)]
+    box_widths = [width * 0.64 * w for w in (0.38, 0.31, 0.31)]
 
     def date_box(label, value, box_width):
+        # The value stays on one line in any font (DejaVu on the server is wider than Arial): it shrinks to fit instead of wrapping.
+        content_width = box_width - 3.6 * mm - 2 * mm - 6.5 * mm
+        text, size = fit_line(value, bold, content_width, 8.8, 6.5)
         inner = with_icon("calendar", [p(label, style("bl", 6.8, bold, muted, leading=8.5)),
-                                       p(value, style("bv", 8.8, bold, navy, leading=11))], navy,
-                          content_width=box_width - 3.6 * mm - 2 * mm - 6 * mm)
+                                       Paragraph(escape(text), style("bv", size, bold, navy, leading=11))], navy,
+                          content_width=content_width)
         cell = Table([[inner]], colWidths=[box_width - 3 * mm])
         cell.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, border), ("ROUNDEDCORNERS", [radius] * 4),
                                   ("BACKGROUND", (0, 0), (-1, -1), colors.white), ("LEFTPADDING", (0, 0), (-1, -1), 2.5 * mm),
@@ -519,7 +524,7 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
                           date_box("ISSUED", _fmt_date(issued_on or period_end), box_widths[1]),
                           date_box("PAID", paid_value, box_widths[2])]], colWidths=box_widths),
                   ("ALIGN", (0, 0), (-1, -1), "RIGHT"))
-    context = tight(Table([[employer, boxes]], colWidths=[width * 0.4, width * 0.6]))
+    context = tight(Table([[employer, boxes]], colWidths=[width * 0.36, width * 0.64]))
     story += [context, Spacer(1, 5 * mm)]
 
     def header_bar(kind, text, fill=None, text_style=None, icon_color=colors.white, corners=(radius, radius, 0, 0)):
@@ -538,7 +543,7 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
     right_cells = [("Employee ID", data.get("employeeCode")), ("Department", data.get("department")),
                    ("Work location", state), ("UAN", data.get("uan")), ("Payment method", _payment_method())]
     rows = [[p(a[0], s_label), p(a[1], s_value), p(b[0], s_label), p(b[1], s_value)] for a, b in zip(left_cells, right_cells)]
-    details = Table(rows, colWidths=[width * 0.16, width * 0.34, width * 0.16, width * 0.34])
+    details = Table(rows, colWidths=[width * 0.19, width * 0.31, width * 0.19, width * 0.31])
     details.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, border), ("ROUNDEDCORNERS", [0, 0, radius, radius]),
                                  ("LINEBELOW", (0, 0), (-1, -2), 0.4, border), ("LINEAFTER", (1, 0), (1, -1), 0.4, border),
                                  ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 3 * mm),
@@ -634,7 +639,7 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
     issuer, _ = fit_line(company_name, regular, 60 * mm, 7, 7)
     issued_text = f"Issued by {issuer} · Detailed statutory wage-slip data available in secure employee record · Powered by"
     logo_h = 3.6 * mm
-    logo_w = logo_h * 202 / 72 if POWERED_BY_LOGO.is_file() else 0
+    logo_w = logo_h * 606 / 216 if POWERED_BY_LOGO.is_file() else 0
 
     def footer(canvas, doc):
         canvas.saveState()
@@ -651,7 +656,7 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
         canvas.drawString(x, 12 * mm, issued_text if logo_w else issued_text + " Zoiko Payroll")
         if logo_w:
             try:
-                canvas.drawImage(str(POWERED_BY_LOGO), x + text_w + 1.5 * mm, 12 * mm - 1.1 * mm, logo_w, logo_h, mask="auto")
+                canvas.drawImage(str(POWERED_BY_LOGO), x + text_w + 1.5 * mm, 12 * mm - 1.1 * mm, logo_w, logo_h)
             except Exception:                      # the footer logo never blocks the payslip
                 pass
         canvas.setFont(regular, 7)
