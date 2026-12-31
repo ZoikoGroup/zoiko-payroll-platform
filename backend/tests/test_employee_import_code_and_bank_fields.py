@@ -235,3 +235,63 @@ def test_unchanged_legacy_values_stay_editable(db, organization):
     with pytest.raises(HTTPException) as exc:
         service.update_employee(db, emp.id, EmployeeUpdate(ifscCode="UBINO532762"), organization.id)
     assert exc.value.status_code == 400
+
+
+# ── India: annual Basic / HRA set on the employee (Employees -> Edit -> Salary structure; import columns) 2026-12-31 ──────
+def test_india_basic_and_hra_are_saved_when_valid_and_blank_uses_the_policy_split(db, organization, no_advisory_lock):
+    from decimal import Decimal as D
+
+    from app.modules.payroll.schemas import EmployeeUpdate
+    emp = _create(db, organization, ctc=D("960000"), basic=D("480000"), hra=D("192000"))
+    assert (emp.basic, emp.hra) == (D("480000"), D("192000"))
+    blank = _create(db, organization, email="blank@example.com", employee_code="B-1", ctc=D("600000"))
+    assert (blank.basic, blank.hra) == (D("300000.00"), D("120000.00"))          # Payroll Policy default 50% / 20%
+    updated = service.update_employee(db, emp.id, EmployeeUpdate(basic=D("500000"), hra=D("200000")), organization.id)
+    assert (updated.basic, updated.hra) == (D("500000"), D("200000"))
+
+
+def test_india_basic_and_hra_above_the_ctc_or_invalid_are_refused(db, organization, no_advisory_lock):
+    from decimal import Decimal as D
+
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.schemas import EmployeeUpdate
+    with pytest.raises(BadRequestException, match=r"Annual Basic and HRA together \(₹7,00,000.00\) can't be more than "
+                                                  r"the annual CTC \(₹6,00,000.00\)"):
+        _create(db, organization, ctc=D("600000"), basic=D("500000"), hra=D("200000"))
+    emp = _create(db, organization, ctc=D("600000"))
+    with pytest.raises(BadRequestException, match="Annual Basic must be more than 0"):
+        service.update_employee(db, emp.id, EmployeeUpdate(basic=D("0")), organization.id)
+    with pytest.raises(BadRequestException, match="Annual HRA can't be negative"):
+        service.update_employee(db, emp.id, EmployeeUpdate(hra=D("-1")), organization.id)
+    # Only an edit of Basic / HRA is checked: another change to an older record is never blocked by it.
+    assert service.update_employee(db, emp.id, EmployeeUpdate(designation="Lead"), organization.id).designation == "Lead"
+    result = service.bulk_create_employees(db, BulkEmployeeRequest(employees=[
+        _row("Too Much", "too@example.com", ctc=600000, basic=500000, hra=200000, designation="Analyst",
+             dateOfJoining="2026-01-15"),
+    ]), organization.id)
+    assert result["failed"] and "can't be more than the annual CTC" in result["failed"][0]["reason"]
+
+
+def test_basic_and_hra_on_the_employee_fix_a_refused_payslip_after_recalculation(db, organization, monkeypatch):
+    """End to end: a payslip with no Basic / HRA is refused; the admin sets Basic / HRA on the employee, recalculates the
+    run, and the PDF is produced with the Basic, HRA and Special Allowance lines."""
+    from decimal import Decimal as D
+
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+    from app.modules.payroll.schemas import EmployeeUpdate
+    from tests.payslip_pdf_harness import _pdf_text, render_payslip
+
+    item, _pdf, _text = render_payslip(db, organization, monkeypatch, "IN", ctc="960000")
+    item.basic_salary, item.hra, item.special_allowance = D("0"), D("0"), D("0")     # a payslip saved without its lines
+    db.commit()
+    with pytest.raises(BadRequestException, match="Open Employees → Golden Employee → Edit → Salary structure"):
+        service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    service.update_employee(db, item.employee_id, EmployeeUpdate(basic=D("480000"), hra=D("192000")), organization.id)
+    run = db.get(PayrollRun, item.payroll_run_id)
+    db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).delete()
+    db.commit()
+    service.generate_payslips_for_run(db, run, organization.id)                     # recalculate the run
+    fixed = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).one()
+    text = _pdf_text(service.generate_payslip_pdf_bytes(db, fixed.id, organization.id))
+    assert "₹40,000.00" in text and "₹16,000.00" in text and "₹24,000.00" in text     # Basic, HRA, Special Allowance

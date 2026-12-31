@@ -17,6 +17,7 @@ import { normalizeDateValue, normalizeEmploymentType, normalizeStatus, parseAmou
 import { ACCEPT_ATTRIBUTE, applyTextFormat, fileTypeError, friendlyReadError, rowCountError, TEXT_BASE_HEADINGS } from "./employeeImportFile";
 import { findHeaderRow, HEADER_SCAN_ROWS, hiddenRowIndexes, pickSheet, rowPreview, tableFromHeaderRow } from "./employeeImportSheet";
 import ImportColumnMapping from "./ImportColumnMapping";
+import { basicHraErrors } from "./salarySplit";
 import {
   BANK_TEXT_MAX_LENGTH, COLUMN_MAP, EMPLOYEE_CODE_MAX_LENGTH, countryName, countrySpecs, currencyCode,
   instructionRowsFor, sampleRowFor, templateHeadersFor,
@@ -202,6 +203,9 @@ function toRowObject(rawRow, importCountry, mapping) {
     ? String(row.panNumber).toUpperCase().trim() : "";
   row.ifscCode = isIndia && row.ifscCode ? String(row.ifscCode).toUpperCase().trim() : "";
   row.uan = isIndia ? row.uan : "";
+  // India: optional annual Basic / HRA (blank -> null: the server applies the Payroll Policy split).
+  row.basic = isIndia && String(row.basic ?? "").trim() !== "" ? parseAmount(row.basic) : null;
+  row.hra = isIndia && String(row.hra ?? "").trim() !== "" ? parseAmount(row.hra) : null;
   // Statutory columns belong to one country; another country's filled-in
   // columns mean the row (or file) is for that country, not this import.
   row.complianceFields = {};
@@ -270,6 +274,12 @@ function validateRow(row, entitlement, importCountry) {
   if (dobProblem) errors.push(dobProblem);
   if (typeof row.ctc !== "number" || !(row.ctc > 0)) {
     errors.push(row.ctc === "" ? "CTC must be a positive number" : `CTC "${row.ctc}" is not a number — e.g. 1200000, 12,00,000 or 12 lakh`);
+  }
+  for (const [key, label] of [["basic", "Annual Basic"], ["hra", "Annual HRA"]]) {
+    if (row[key] !== null && row[key] !== undefined && typeof row[key] !== "number") errors.push(`${label} "${row[key]}" is not a number — e.g. 600000 or 6,00,000`);
+  }
+  if (typeof row.basic !== "string" && typeof row.hra !== "string") {
+    errors.push(...Object.values(basicHraErrors(typeof row.ctc === "number" ? row.ctc : null, row.basic, row.hra)));
   }
   if (!row.countryCode) {
     errors.push("Country is required — it decides which country's payroll engine calculates this employee");

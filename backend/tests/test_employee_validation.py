@@ -154,3 +154,19 @@ def test_tax_regime_absent_when_not_submitted():
     cleaned = INEmployeeValidation.validate({})
     columns = INEmployeeValidation.sync_to_columns(cleaned)
     assert "tax_regime" not in columns
+
+
+def test_india_guardian_name_and_relationship_are_optional_together_and_normalized():
+    """ZP-IN-PSL-001 zone C (2026-12-31): Form V's father's / mother's / spouse's name. Both or neither; "father" -> "Father"."""
+    assert INEmployeeValidation.validate({}) == {}
+    cleaned = INEmployeeValidation.validate({"guardian_name": "Rajesh Mehta", "guardian_relationship": "father"})
+    assert cleaned == {"guardian_name": "Rajesh Mehta", "guardian_relationship": "Father"}
+    assert INEmployeeValidation.validate({"guardian_name": "Priya", "guardian_relationship": "wife"})["guardian_relationship"] == "Spouse"
+    for bad in ({"guardian_name": "Rajesh Mehta"}, {"guardian_relationship": "Mother"}):
+        with pytest.raises(BadRequestException, match="go together"):
+            INEmployeeValidation.validate(bad)
+    with pytest.raises(BadRequestException, match="guardian_relationship must be one of"):
+        INEmployeeValidation.validate({"guardian_name": "Rajesh Mehta", "guardian_relationship": "Uncle"})
+    with pytest.raises(BadRequestException, match="without digits"):
+        INEmployeeValidation.validate({"guardian_name": "R4jesh", "guardian_relationship": "Father"})
+

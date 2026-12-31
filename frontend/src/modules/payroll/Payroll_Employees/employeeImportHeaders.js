@@ -121,6 +121,10 @@ export const FIELD_ALIASES = {
     "UAN", "UAN No", "UAN Number", "PF UAN", "Universal Account Number",
     "EPF UAN", "PF UAN No", "UAN ID", "Universal Account No",
   ],
+  // India: ANNUAL Basic / HRA only. A plain "Basic" / "Basic Salary" heading is a MONTHLY pay column (MONTHLY_PAY_KEYS)
+  // and plain "HRA" is ambiguous, so neither is accepted here.
+  basic: ["Annual Basic", "Basic Annual", "Basic per Annum", "Basic PA", "Yearly Basic", "Annual Basic Salary", "Basic Salary per Annum"],
+  hra: ["Annual HRA", "HRA Annual", "HRA per Annum", "HRA PA", "Yearly HRA", "Annual House Rent Allowance"],
   // The company's own employee ID: kept as the employee's code; blank ->
   // the platform generates one; an ID that matches an existing employee
   // marks the row as already imported (skipped, never created twice).
@@ -143,6 +147,11 @@ export const COMPLIANCE_ALIASES = {
       "Regime", "Income Tax Regime", "IT Regime",
       "Tax Regime Opted", "Regime Opted", "Opted Regime", "Tax Option", "Old/New Regime", "New/Old Regime", "IT Regime Opted",
     ],
+    guardian_name: [
+      "Guardian", "Guardian Name", "Father Name", "Father's Name", "Fathers Name", "Father / Spouse Name", "Father/Husband Name",
+      "Parent / Spouse Name", "Parent Name", "Relation Name", "Relative Name",
+    ],
+    guardian_relationship: ["Relation", "Relationship", "Guardian Relationship", "Relation Type", "Relationship Type", "Relation with Employee"],
   },
   US: { ssn: ["Social Security Number", "Social Security No"] },
   UK: {
@@ -250,11 +259,12 @@ export const FIELD_LABELS = {
   bankName: "Bank Name", bankAccountNumber: "Bank Account Number", accountHolderName: "Account Holder Name",
   bankBranch: "Bank Branch", countryCode: "Country",
   ifscCode: "IFSC Code", panNumber: "PAN Number", uan: "UAN", employeeCode: "Employee ID",
+  basic: "Annual Basic", hra: "Annual HRA",
 };
 // Without these the employee cannot be created (the column step asks for them).
 export const REQUIRED_FIELDS = ["name", "email", "designation", "dateOfJoining", "ctc"];
 // India's own employee columns; hidden for other countries.
-export const INDIA_ONLY_FIELDS = ["ifscCode", "panNumber", "uan"];
+export const INDIA_ONLY_FIELDS = ["ifscCode", "panNumber", "uan", "basic", "hra"];
 
 function editDistance(a, b) {
   const row = Array.from({ length: b.length + 1 }, (_, i) => i);

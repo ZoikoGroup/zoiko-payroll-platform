@@ -30,6 +30,7 @@ import HKStatutoryFormsModal from "./HKStatutoryFormsModal";
 import GermanyOvertimePanel from "./GermanyOvertimePanel";
 import { deleteEmployee, getCustomFields } from "../../../service/payrollService";
 import { COUNTRY_FIELD_SPECS } from "./countryFieldSpecs";
+import { hasBasicHraSplit, specialAllowance } from "./salarySplit";
 
 const DEPARTMENT_STYLES = {
   Engineering: "bg-info/10 text-info",
@@ -233,6 +234,15 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                 <h4 className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-3">Salary structure</h4>
                 <dl className="divide-y divide-border">
                   <DetailRow label="Annual CTC" value={formatCurrency(employee.ctc, currencyInfoForCountry(employee.countryCode, currencyInfo, orgCountryCode))} />
+                  {hasBasicHraSplit(employee.countryCode) && (
+                    <>
+                      <DetailRow label="Annual Basic" value={employee.basic == null ? "Not set — Payroll Policy split is used" : formatCurrency(employee.basic, currencyInfoForCountry(employee.countryCode, currencyInfo, orgCountryCode))} />
+                      <DetailRow label="Annual HRA" value={employee.hra == null ? "Not set — Payroll Policy split is used" : formatCurrency(employee.hra, currencyInfoForCountry(employee.countryCode, currencyInfo, orgCountryCode))} />
+                      {employee.basic != null && employee.hra != null && (
+                        <DetailRow label="Special Allowance" value={formatCurrency(specialAllowance(employee.ctc, employee.basic, employee.hra), currencyInfoForCountry(employee.countryCode, currencyInfo, orgCountryCode))} />
+                      )}
+                    </>
+                  )}
                 </dl>
               </div>
 
@@ -246,6 +256,10 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   {/* PAN is India's tax ID — a Hong Kong employee shows their HK
                       identifiers and HKICL routing in the block below instead. */}
                   {(employee.countryCode === "IN" || employee.panNumber) && <DetailRow label="PAN" value={employee.panNumber} />}
+                  {/* Form V: "Father's / Mother's / Spouse's / Guardian's name", labelled by the relationship as on the payslip. */}
+                  {employee.countryCode === "IN" && employee.complianceFields?.guardian_name && employee.complianceFields?.guardian_relationship && (
+                    <DetailRow label={`${employee.complianceFields.guardian_relationship}'s name`} value={employee.complianceFields.guardian_name} />
+                  )}
                 </dl>
                 {employee.countryCode === "UK" && (
                   <div className="mt-3 space-y-2">

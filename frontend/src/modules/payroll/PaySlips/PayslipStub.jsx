@@ -11,6 +11,7 @@ import { nlEmployeeLines, nlEmployerLines } from "../PayRollRuns/nlPayslipLines"
 import { beDeductionRows, beEmployerLines, beObligationLines } from "../PayRollRuns/bePayslipLines";
 import { getPayslipById } from "../../../service/payrollService";
 import MexicoRecibo from "./MexicoRecibo";
+import IndiaPayslipView from "./IndiaPayslipView";
 
 const printStyles = `
 @media print {
@@ -108,6 +109,10 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
   if ((payslip.country || payslip.countryCode) === "MX" && payslip.mxCalculationSnapshot?.result
       && payslip.status !== "FAILED") {
     return <MexicoRecibo payslip={payslip} onClose={onClose} />;
+  }
+  // India (ZP-IN-PSL-001): its own payslip, the same zones and figures as the India PDF. A blocked payslip keeps the view below.
+  if (String(payslip.country || payslip.countryCode || "").toUpperCase() === "IN" && payslip.status !== "Failed") {
+    return <IndiaPayslipView payslip={payslip} onClose={onClose} company={company} />;
   }
 
   const companyName = company?.name?.trim() || "Company name not set";

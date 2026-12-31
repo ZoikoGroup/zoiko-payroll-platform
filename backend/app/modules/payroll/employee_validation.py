@@ -237,6 +237,10 @@ class EmployeeValidationStrategy:
         return result
 
 
+# India's guardian relationships, in the order the form lists them; the payslip prints "<Relationship>'s Name".
+IN_GUARDIAN_RELATIONSHIPS = ("Father", "Mother", "Spouse", "Guardian")
+
+
 class INEmployeeValidation(EmployeeValidationStrategy):
     """India's pan/uan/ifsc live on dedicated PayrollEmployee columns, not
     here — this only covers the fields that don't already have a column."""
@@ -248,8 +252,24 @@ class INEmployeeValidation(EmployeeValidationStrategy):
             "error": "ESI number must be 10 or 17 digits.",
         },
         "tax_regime": {"choices": ["Old", "New"]},
+        # Form V (Code on Wages) "father's / mother's / spouse's name" (ZP-IN-PSL-001 zone C, 2026-12-31): the payslip labels the
+        # name by the relationship ("Father's Name: ..."). Optional; when one is given the other is required (_validate_combination).
+        "guardian_name": {
+            "pattern": re.compile(r"^[^\d<>{}]{2,150}$"),
+            "error": "Guardian name must be 2-150 characters, without digits.",
+        },
+        "guardian_relationship": {
+            "choices": list(IN_GUARDIAN_RELATIONSHIPS),
+            "aliases": {"dad": "Father", "mom": "Mother", "mum": "Mother", "husband": "Spouse", "wife": "Spouse"},
+        },
     }
     duplicate_field = None  # PAN (the real dedup key) is a dedicated column — checked separately
+
+    @classmethod
+    def _validate_combination(cls, cleaned: dict) -> None:
+        # A name with no relationship cannot be labelled on the payslip, and a relationship with no name is empty.
+        if bool(cleaned.get("guardian_name")) != bool(cleaned.get("guardian_relationship")):
+            raise BadRequestException("Guardian name and relationship go together: fill in both, or leave both blank.")
 
     # Same dead-plumbing gap US's state_tax_jurisdiction/w4_filing_status
     # and UK's own FIELD_COLUMN_MAP entries were added to close: without

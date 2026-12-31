@@ -41098,6 +41098,29 @@ def _fill_missing_basic_hra(fields: dict, db: Session = None, organization_id: O
             fields["hra"] = min(default_hra, max(Decimal("0"), _round2(room))) if ctc_val > 0 else default_hra
 
 
+def _validate_basic_hra(fields: dict, country_code: Optional[str], current=None) -> None:
+    """India: the annual Basic and HRA set on the employee (Employees -> Edit -> Salary structure, or the import's
+    "Annual Basic (IN)" / "Annual HRA (IN)" columns). Checked only when Basic or HRA is being written: Basic above 0, HRA
+    not negative, and Basic + HRA within the annual CTC (Special Allowance is the rest of the CTC)."""
+    if (country_code or "").upper() != "IN" or ("basic" not in fields and "hra" not in fields):
+        return
+    from app.modules.payroll.money_format import format_money
+
+    def amount(key):
+        value = fields[key] if key in fields else getattr(current, key, None)
+        return None if value is None or value == "" else Decimal(str(value))
+
+    ctc, basic, hra = amount("ctc"), amount("basic"), amount("hra")
+    if basic is not None and basic <= 0 and (ctc or 0) > 0:
+        raise BadRequestException("Annual Basic must be more than 0.")
+    if hra is not None and hra < 0:
+        raise BadRequestException("Annual HRA can't be negative.")
+    if basic is not None and hra is not None and ctc is not None and basic + hra > ctc:
+        rs = lambda v: format_money(v, "IN", "\u20b9", 2)
+        raise BadRequestException(f"Annual Basic and HRA together ({rs(basic + hra)}) can't be more than the annual CTC "
+                                  f"({rs(ctc)}). Special Allowance is the rest of the CTC.")
+
+
 def _assert_employee_country_entitled(db: Session, organization_id: int, country_code: str) -> None:
     """Country entitlement gate (billing/jurisdiction_entitlement.py) for
     employee WRITE paths only — deliberately not inside
@@ -41256,6 +41279,7 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
     _validate_employee_contact(employee_data, country_code)
     _validate_employee_bank(employee_data, country_code)
     _fill_missing_basic_hra(employee_data, db, organization_id)
+    _validate_basic_hra(employee_data, country_code)
     strategy = get_employee_validation_strategy(country_code)
     employee_data["compliance_fields"] = strategy.validate(employee_data.get("compliance_fields") or {})
     employee_data.update(strategy.sync_to_columns(employee_data["compliance_fields"]))
@@ -41353,6 +41377,7 @@ def update_employee(db: Session, employee_id: int, data: EmployeeUpdate, organiz
     # saved before these rules does not block editing other fields.
     _validate_employee_contact(updates, country_code, current=employee)
     _validate_employee_bank(updates, country_code, current=employee)
+    _validate_basic_hra(updates, country_code, current=employee)
 
     check_duplicate_employee_identifiers(
         db, organization_id,
@@ -41820,6 +41845,7 @@ def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_i
             _assert_employee_country_entitled(db, organization_id, country_code)
             _validate_employee_contact(mapped, country_code)
             _validate_employee_bank(mapped, country_code)
+            _validate_basic_hra(mapped, country_code)
             strategy = get_employee_validation_strategy(country_code)
             mapped["compliance_fields"] = strategy.validate(row.complianceFields or {})
             mapped.update(strategy.sync_to_columns(mapped["compliance_fields"]))
@@ -41949,6 +41975,7 @@ def bulk_update_employees(db: Session, data: BulkEmployeeRequest, organization_i
                 mapped.update(strategy.sync_to_columns(mapped["compliance_fields"]))
             _validate_employee_contact(mapped, mapped.get("country_code", employee.country_code), current=employee)
             _validate_employee_bank(mapped, mapped.get("country_code", employee.country_code), current=employee)
+            _validate_basic_hra(mapped, mapped.get("country_code", employee.country_code), current=employee)
             if mapped.get("bank_account") and mapped["bank_account"] != _account_key(employee.bank_account):
                 check_duplicate_bank_account(db, organization_id, mapped["bank_account"], exclude_employee_id=employee.id)
             check_duplicate_employee_identifiers(
@@ -42879,6 +42906,10 @@ def _notify_payslips_ready(db: Session, run: "PayrollRun", organization_id: int)
         for item_id, payslip_number, employee_id, email, name in recipients:
             try:
                 pdf_bytes = generate_payslip_pdf_bytes(db, item_id, organization_id)
+            except PayslipTotalsMismatch:   # the email still goes, without the attachment
+                logger.warning(f"[payroll-mail] payslip {payslip_number or item_id} not attached: its lines do not add up "
+                               f"to its totals")
+                pdf_bytes = None
             except Exception as exc:
                 logger.warning(f"[payroll-mail] payslip PDF generation failed for payslip {item_id}: {exc}")
                 pdf_bytes = None
@@ -43604,6 +43635,10 @@ def send_payslip_email(db: Session, organization_id: int, payslip_id: int, actor
     db.commit()
     try:
         pdf_bytes = generate_payslip_pdf_bytes(db, item.id, organization_id)
+    except PayslipTotalsMismatch:   # the email still goes, without the attachment
+        _mail_log.warning("[payroll-mail] payslip %s not attached: its lines do not add up to its totals",
+                          item.payslip_number or item.id)
+        pdf_bytes = None
     except Exception:  # noqa: BLE001 — the email still goes, without the attachment
         _mail_log.warning("[payroll-mail] payslip PDF generation failed for payslip %s", item.id)
         pdf_bytes = None
@@ -44882,6 +44917,10 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "workState": item.work_state,
         "workLocality": item.work_locality,
         "period": run.period_label,
+        # The pay period's dates and the payslip's own date (India payslip, ZP-IN-PSL-001 zone B).
+        "periodStart": run.period_start,
+        "periodEnd": run.period_end,
+        "issuedOn": item.created_at.date() if getattr(item, "created_at", None) else None,
         "payDate": run.pay_date,
         "salary": item.gross_pay or z,
         "basicPay": item.basic_salary or z,
@@ -46430,6 +46469,37 @@ def _payslip_company_identity(db: Session, organization_id, company) -> tuple:
     return name or "Company Name", address
 
 
+class PayslipTotalsMismatch(BadRequestException):
+    """The payslip PDF is refused because its lines do not add up to its stored totals (India, Option A). The message
+    says what is wrong and how to fix it; `short` is one line for the list of payslips left out of a ZIP."""
+
+    def __init__(self, message: str, short: str = ""):
+        super().__init__(message)
+        self.short = short or message
+
+
+def _render_in_payslip_pdf_bytes(db: Session, data: dict, item, run, company_name: str, company_address: str) -> bytes:
+    """India's payslip PDF (india_payslip_pdf.py). The work location is the employee's work state, else the organisation's
+    registered state (Company Details) - the same rule Professional Tax uses."""
+    from app.modules.payroll import india_payslip_pdf
+    from app.modules.organizations.models import Organization
+
+    state = (data.get("workState") or "").strip() or _resolve_org_jurisdiction_state_fallback(db, item.organization_id, "IN")
+    org = db.query(Organization).filter(Organization.id == item.organization_id).first()
+    paid = _status_value(getattr(run, "status", None)) in ("Paid", "Closed") or _status_value(item.status) == "Paid"
+    created = getattr(item, "created_at", None)
+    try:
+        return india_payslip_pdf.render(
+            data, period_start=run.period_start, period_end=run.period_end, company_name=company_name,
+            company_address=company_address, state=state, logo_ref=getattr(org, "logo_path", None), paid=paid,
+            joining=(getattr(item, "tax_rule_snapshot", None) or {}).get("joining"), line_items_coded=payslip_line_items_coded,
+            issued_on=created.date() if created else None)
+    except india_payslip_pdf.IndiaPayslipMismatch as exc:
+        __import__("logging").getLogger("zoiko").warning("[payslip-pdf] India payslip %s (organisation %s) refused: its lines do not add up to its totals",
+                       item.id, item.organization_id)            # no amounts in the log; the user sees them in the message
+        raise PayslipTotalsMismatch(str(exc), exc.short) from exc
+
+
 @_stamps_jp_test_banner
 def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: int = None) -> bytes:
     """Renders a professional PDF payslip document styled after the Nova Tech
@@ -46512,6 +46582,11 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         _ae_pdf = _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address)
         if _ae_pdf is not None:
             return _ae_pdf
+    # India (ZP-IN-PSL-001, 2026-12-31): its own wage slip in the spec's zone order (masthead with the logo, pay period, employee
+    # details with the guardian and UAN, attendance, earnings / deductions with the statutory lines at 0.00, net pay, employer
+    # contributions). Reads the stored payslip only; refused when its lines do not add up to the stored totals.
+    if country == "IN":
+        return _render_in_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
     from app.modules.payroll.money_format import format_money as _format_money, money_symbol as _money_symbol
     # One way to write money per country (money_format.py), the same as the on-screen payslip and the run review: Netherlands
     # "€ 1.583,33", Germany "1.583,33 €", India "₹1,23,456.78", Switzerland "CHF 1’583.33", Japan "¥ 753,333" (Bug 13).

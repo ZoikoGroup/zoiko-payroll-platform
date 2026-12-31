@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import {
   createEmployee, updateEmployee, EMPLOYMENT_TYPES, EMPLOYEE_STATUSES, DEPARTMENTS,
-  getGermanyStatutoryConfigurationReadiness,
+  getGermanyStatutoryConfigurationReadiness, getActivePolicy,
 } from "../../../service/payrollService";
+import { basicHraErrors, hasBasicHraSplit, specialAllowance, splitFromPolicy } from "./salarySplit";
 import { COUNTRIES, COUNTRY_FIELD_SPECS } from "./countryFieldSpecs";
 import { currencyInfoForCountry } from "../../../utils/currency";
 import { bankFieldsFor, bankComplianceKeys, ifscWarning } from "./bankFieldsFor";
@@ -117,6 +118,8 @@ function validate(form, countryAllowed, original) {
   if (!form.designation.trim()) errors.designation = "Designation is required";
   if (!form.dateOfJoining) errors.dateOfJoining = "Date of joining is required";
   if (!form.ctc || Number(form.ctc) <= 0) errors.ctc = "Enter a valid annual CTC";
+  // India: annual Basic / HRA on the employee (same rules as the server); blank uses the Payroll Policy split.
+  if (hasBasicHraSplit(form.countryCode)) Object.assign(errors, basicHraErrors(form.ctc, form.basic, form.hra));
   // The API returns PAN masked (e.g. A*****234F); an unchanged mask is resolved server-side.
   if (form.countryCode === "IN" && form.panNumber && !form.panNumber.includes("*") && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(form.panNumber.toUpperCase())) {
     errors.panNumber = "PAN format looks incorrect (e.g. ABCDE1234F)";
@@ -185,6 +188,10 @@ export default function EmployeeForm({ employee, onSaved, onCancel, currencyInfo
   // this is informational, and creating the employee record is always
   // safe regardless (see service.get_germany_statutory_configuration_readiness).
   const [germanyReadiness, setGermanyReadiness] = useState(null);
+  // India salary structure: the organisation's Payroll Policy split pre-fills Basic / HRA for a new employee (and the
+  // "Re-split from policy" link); once the admin types Basic or HRA the CTC no longer changes them.
+  const [splitPct, setSplitPct] = useState({ basic: 50, hra: 20 });
+  const [splitTouched, setSplitTouched] = useState(isEdit);
   const [germanyReadinessError, setGermanyReadinessError] = useState("");
 
   useEffect(() => {
@@ -200,8 +207,40 @@ export default function EmployeeForm({ employee, onSaved, onCancel, currencyInfo
     return () => { cancelled = true; };
   }, [form.countryCode]);
 
+  useEffect(() => {
+    if (!hasBasicHraSplit(form.countryCode)) return;
+    let cancelled = false;
+    getActivePolicy()
+      .then((p) => {
+        if (cancelled || !p) return;
+        setSplitPct({ basic: p.basicPct ?? 50, hra: p.hraPct ?? 20 });
+      })
+      .catch(() => {});                      // the platform default 50% / 20% stays
+    return () => { cancelled = true; };
+  }, [form.countryCode]);
+
   function update(field, value) {
+    setForm((prev) => {
+      const next = { ...prev, [field]: value };
+      // A new India employee: Basic / HRA follow the CTC (policy split) until the admin types them.
+      if (field === "ctc" && !splitTouched && hasBasicHraSplit(prev.countryCode)) {
+        const split = splitFromPolicy(value, splitPct.basic, splitPct.hra);
+        next.basic = value === "" ? "" : split.basic;
+        next.hra = value === "" ? "" : split.hra;
+      }
+      return next;
+    });
+  }
+
+  function updateSplit(field, value) {
+    setSplitTouched(true);
     setForm((prev) => ({ ...prev, [field]: value }));
+  }
+
+  function resplitFromPolicy() {
+    const split = splitFromPolicy(form.ctc, splitPct.basic, splitPct.hra);
+    setSplitTouched(true);
+    setForm((prev) => ({ ...prev, basic: split.basic, hra: split.hra }));
   }
 
   function updateCompliance(key, value) {
@@ -230,8 +269,12 @@ export default function EmployeeForm({ employee, onSaved, onCancel, currencyInfo
       const payload = {
         ...form,
         ctc: Number(form.ctc),
-        // Basic/HRA are no longer editable columns — the backend derives
-        // them from CTC (40% / 20%) whenever they're absent.
+        // India: annual Basic / HRA as set in Salary structure (blank: the server applies the Payroll Policy split).
+        // Other countries keep what was loaded (the backend derives them from CTC whenever they're absent).
+        ...(isIndia ? {
+          basic: form.basic === "" || form.basic == null ? null : Number(form.basic),
+          hra: form.hra === "" || form.hra == null ? null : Number(form.hra),
+        } : {}),
         email: isUnchangedContact(employee?.email, form.email) ? form.email : normalizeEmail(form.email),
         phone: (form.phone || "").trim() !== "" ? form.phone.trim() : null,
         dateOfBirth: form.dateOfBirth !== "" ? form.dateOfBirth : null,
@@ -377,6 +420,36 @@ export default function EmployeeForm({ employee, onSaved, onCancel, currencyInfo
           <Field label={`CTC (${currencyInfoForCountry(form.countryCode, currencyInfo, orgCountryCode)?.symbol || ""})`} error={errors.ctc}>
             <input type="number" min="0" className={`${inputClass} ${errors.ctc ? "border-error focus:border-error focus:ring-error/20" : ""}`} value={form.ctc} onChange={(e) => update("ctc", e.target.value)} />
           </Field>
+          {hasBasicHraSplit(form.countryCode) && (() => {
+            const symbol = currencyInfoForCountry(form.countryCode, currencyInfo, orgCountryCode)?.symbol || "";
+            const money = (v) => `${symbol}${(Number(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            const special = specialAllowance(form.ctc, form.basic, form.hra);
+            return (
+              <>
+                <Field label={`Annual Basic (${symbol})`} error={errors.basic}>
+                  <input type="number" min="0" step="0.01" className={`${inputClass} ${errors.basic ? "border-error focus:border-error focus:ring-error/20" : ""}`}
+                    value={form.basic ?? ""} onChange={(e) => updateSplit("basic", e.target.value)} />
+                </Field>
+                <Field label={`Annual HRA (${symbol})`} error={errors.hra}>
+                  <input type="number" min="0" step="0.01" className={`${inputClass} ${errors.hra ? "border-error focus:border-error focus:ring-error/20" : ""}`}
+                    value={form.hra ?? ""} onChange={(e) => updateSplit("hra", e.target.value)} />
+                </Field>
+                <Field label={`Special Allowance (${symbol})`}>
+                  <div className={`${inputClass} bg-surface-muted`} aria-readonly="true">{money(special)}</div>
+                </Field>
+                <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-foreground-muted">
+                  <span>
+                    Monthly: Basic {money((Number(form.basic) || 0) / 12)} · HRA {money((Number(form.hra) || 0) / 12)} · Special Allowance {money(special / 12)}.
+                    {" "}Special Allowance is the rest of the CTC.
+                  </span>
+                  <button type="button" onClick={resplitFromPolicy} disabled={!Number(form.ctc)}
+                    className="font-semibold text-primary hover:underline disabled:opacity-50 disabled:no-underline">
+                    Re-split from policy ({Number(splitPct.basic)}% / {Number(splitPct.hra)}%)
+                  </button>
+                </div>
+              </>
+            );
+          })()}
         </div>
       </div>
 

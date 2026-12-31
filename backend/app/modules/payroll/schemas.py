@@ -1533,6 +1533,9 @@ class PayslipItemResponse(BaseModel):
     workState:          Optional[str] = None
     workLocality:       Optional[str] = None
     period:             str
+    periodStart:        Optional[date] = None
+    periodEnd:          Optional[date] = None
+    issuedOn:           Optional[date] = None
     payDate:            date
     salary:             Decimal
     basicPay:           Decimal
@@ -1637,6 +1640,8 @@ class PayslipItemResponse(BaseModel):
     # Hong Kong (ZP-HK-ENG-001): the frozen calculation trace (MPF / SMW / IRD
     # reportable) and the payslip's IR56G legal-hold line, if any.
     hkgCalculationTrace: Optional[dict] = None
+    # The overtime calculation (hours, rate) behind the Overtime line; the India payslip shows the hours.
+    overtimeCalculation: Optional[dict] = None
     hkTaxClearanceHold: Optional[dict] = None
     # Switzerland: the payslip's ch_calculation_snapshot (lines / totals /
     # trace, read by the statutory trace drawer). _serialize_payslip emits it

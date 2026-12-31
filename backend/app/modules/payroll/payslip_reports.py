@@ -308,11 +308,56 @@ def report_catalog() -> List[dict]:
 
 # ── ZIP of selected payslips ─────────────────────────────────────────────────
 
+NOT_INCLUDED_NAME = "NOT_INCLUDED.txt"
+
+
+def zip_payslip_pdfs(zf, db: Session, organization_id: int, items, name_for) -> tuple:
+    """Write one PDF per payslip into `zf`. A payslip whose lines do not add up to its totals is left out (never the
+    whole ZIP) and listed, with what is wrong and how to fix it, in NOT_INCLUDED.txt. Returns (included_items,
+    left_out [(item, message)]); every payslip left out raises the clear error instead of an empty ZIP."""
+    from app.modules.payroll.service import PayslipTotalsMismatch, generate_payslip_pdf_bytes
+
+    included, left_out = [], []
+    for item in items:
+        try:
+            pdf = generate_payslip_pdf_bytes(db, item.id, organization_id)
+        except PayslipTotalsMismatch as exc:
+            left_out.append((item, exc))
+            continue
+        zf.writestr(name_for(item), pdf)
+        included.append(item)
+    if left_out and not included:
+        if len(left_out) == 1:
+            raise BadRequestException(str(left_out[0][1]))
+        raise BadRequestException(
+            f"None of these {len(left_out)} payslips can be downloaded: Basic, HRA and Special Allowance are not set, or "
+            "their lines do not add up to their totals. Download one of them to see what is wrong and how to fix it.")
+    if left_out:
+        lines = ["These payslips were not included because their lines do not add up to their totals.",
+                 "Fix each one as described, then download it again.", ""]
+        for item, exc in left_out:
+            lines.append(f"{item.payslip_number or f'Payslip {item.id}'}  {item.employee_name or ''}".rstrip())
+            lines.append(f"  Problem: {exc.short}")
+            lines.append(f"  How to fix: {_fix_text(str(exc))}")
+            lines.append("")
+        zf.writestr(NOT_INCLUDED_NAME, "\r\n".join(lines))
+    return included, left_out
+
+
+def _fix_text(message: str) -> str:
+    """The "how to fix" part of a refusal message (from "Open Employees" / "Recalculate" onwards)."""
+    for marker in ("Open Employees", "Recalculate the payroll run"):
+        at = message.find(marker)
+        if at >= 0:
+            return message[at:]
+    return message
+
+
 def payslips_zip(db: Session, organization_id: int, payslip_ids: List[int]) -> tuple:
     """(zip_bytes, included_ids) — one PDF per payslip of THIS organisation;
-    unknown ids are skipped; at most ZIP_MAX_PAYSLIPS."""
+    unknown ids are skipped; at most ZIP_MAX_PAYSLIPS. A payslip whose lines do
+    not add up to its totals is left out and listed in NOT_INCLUDED.txt."""
     from app.modules.payroll.models import PayslipItem
-    from app.modules.payroll.service import generate_payslip_pdf_bytes
 
     ids = list(dict.fromkeys(int(i) for i in payslip_ids))
     if not ids:
@@ -323,14 +368,17 @@ def payslips_zip(db: Session, organization_id: int, payslip_ids: List[int]) -> t
              .order_by(PayslipItem.employee_name, PayslipItem.id).all())
     if not items:
         raise BadRequestException("None of these payslips exist in your organisation.")
+    used = set()
+
+    def name_for(item) -> str:
+        base = (item.payslip_number or f"payslip_{item.id}").replace("/", "-")
+        name = f"{base}_{(item.employee_name or f'employee_{item.employee_id}').replace(' ', '_')}.pdf"
+        if name in used:
+            name = f"{item.id}_{name}"
+        used.add(name)
+        return name
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        used = set()
-        for item in items:
-            base = (item.payslip_number or f"payslip_{item.id}").replace("/", "-")
-            name = f"{base}_{(item.employee_name or f'employee_{item.employee_id}').replace(' ', '_')}.pdf"
-            if name in used:
-                name = f"{item.id}_{name}"
-            used.add(name)
-            zf.writestr(name, generate_payslip_pdf_bytes(db, item.id, organization_id))
-    return buf.getvalue(), [i.id for i in items]
+        included, _left_out = zip_payslip_pdfs(zf, db, organization_id, items, name_for)
+    return buf.getvalue(), [i.id for i in included]

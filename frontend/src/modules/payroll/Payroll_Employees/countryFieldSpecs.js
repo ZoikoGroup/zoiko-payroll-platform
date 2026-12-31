@@ -290,6 +290,11 @@ export const COUNTRY_FIELD_SPECS = {
   IN: [
     { key: "esi_number", label: "ESI number", type: "text", pattern: /^\d{10}(\d{7})?$/, error: "ESI number must be 10 or 17 digits." },
     { key: "tax_regime", label: "Tax regime", type: "select", choices: ["Old", "New"] },
+    // Form V "father's / mother's / spouse's name" — the payslip prints "<Relationship>'s Name". Both or neither
+    // (validateComplianceCombinations, as employee_validation.py INEmployeeValidation).
+    { key: "guardian_name", label: "Guardian name", type: "text", pattern: /^[^\d<>{}]{2,150}$/, error: "Guardian name must be 2-150 characters, without digits." },
+    { key: "guardian_relationship", label: "Relationship", type: "select", choices: ["Father", "Mother", "Spouse", "Guardian"],
+      aliases: { dad: "Father", mom: "Mother", mum: "Mother", husband: "Spouse", wife: "Spouse" } },
   ],
   US: [
     { key: "ssn", label: "SSN", type: "text", placeholder: "123-45-6789", required: true, strip: " ", pattern: /^\d{3}-\d{2}-\d{4}$/, error: "SSN must be in the format 123-45-6789." },
@@ -903,6 +908,11 @@ function validateSpainCombinations(complianceFields) {
 
 export function validateComplianceCombinations(countryCode, complianceFields) {
   if (countryCode === "ES") return validateSpainCombinations(complianceFields);
+  if (countryCode === "IN") {
+    const v = normalizeComplianceFields("IN", complianceFields);
+    return Boolean(v.guardian_name) !== Boolean(v.guardian_relationship)
+      ? ["Guardian name and relationship go together: fill in both, or leave both blank."] : [];
+  }
   if (countryCode !== "AE") return [];
   const v = normalizeComplianceFields("AE", complianceFields);
   const errors = [];

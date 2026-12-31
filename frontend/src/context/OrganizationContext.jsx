@@ -47,3 +47,8 @@ export function useOrganization() {
   if (!ctx) throw new Error("useOrganization must be used within an OrganizationProvider");
   return ctx;
 }
+
+/** The organisation when inside an OrganizationProvider, else null (for views also opened outside it, e.g. a payslip). */
+export function useOptionalOrganization() {
+  return useContext(OrganizationContext);
+}
