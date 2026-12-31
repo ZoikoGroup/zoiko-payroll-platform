@@ -90,7 +90,7 @@ def _be_calculate(ctx: PayrollContext) -> dict:
     organization_id = getattr(ctx, "be_organization_id", None) or getattr(ctx, "organization_id", None)
     pay_date = as_date(getattr(ctx, "be_pay_date", None) or getattr(ctx, "pay_date", None))
     if pay_date is None:
-        raise BECalculationBlockedError(E.PAY_DATE_MISSING, "the pay date selects every Belgian rule (BE-009)",
+        raise BECalculationBlockedError(E.PAY_DATE_MISSING, "the pay date selects every Belgium rule (BE-009)",
                                         organization_id)
     standard = getattr(ctx, "be_standard_values", True) is not False
     pack = BePack(ctx.rate_map, ctx.slabs, organization_id, pay_date, standard=standard)

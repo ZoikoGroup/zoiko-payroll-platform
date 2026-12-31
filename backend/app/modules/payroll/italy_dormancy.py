@@ -22,8 +22,8 @@ from __future__ import annotations
 from typing import Optional
 
 IT = "IT"
-PAUSED_MESSAGE = ("Italy is paused on this platform: Italian payroll, employees and sign-up are disabled until Zoiko "
-                  "re-opens the jurisdiction. Existing Italian data is kept.")
+PAUSED_MESSAGE = ("Italy is paused on this platform: Italy payroll, employees and sign-up are disabled until Zoiko "
+                  "re-opens the jurisdiction. Existing Italy data is kept.")
 
 
 def onboarding_enabled() -> bool:

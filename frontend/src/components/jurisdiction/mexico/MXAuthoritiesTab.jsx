@@ -15,7 +15,7 @@ export default function MXAuthoritiesTab() {
   return (
     <div className="space-y-4" data-testid="mx-authorities">
       <section className={card}>
-        <h4 className="mb-2 text-[13px] font-bold text-foreground">Authorities — all Mexican organisations</h4>
+        <h4 className="mb-2 text-[13px] font-bold text-foreground">Authorities — all Mexico organisations</h4>
         <dl className="grid grid-cols-2 gap-1 text-[12px]">
           <dt className="text-foreground-muted">IMSS movements</dt><dd>{line(data.movements)}</dd>
           <dt className="text-foreground-muted">Liabilities</dt><dd>{line(data.liabilities)}</dd>

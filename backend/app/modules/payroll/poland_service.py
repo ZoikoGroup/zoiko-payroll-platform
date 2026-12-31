@@ -163,7 +163,7 @@ def pl_pack_activation_refusal(db: Session, pack, actor_id: Optional[int] = None
              .filter(ContributionRate.jurisdiction_pack_id == pack.id,
                      ContributionRate.organization_id.is_(None)).count())
     if not rates:
-        return "This pack has no Polish statutory rows yet. Set up the catalogue and load values first."
+        return "This pack has no Poland statutory rows yet. Set up the catalogue and load values first."
     slabs = (db.query(TaxSlab).filter(TaxSlab.jurisdiction_pack_id == pack.id,
                                       TaxSlab.organization_id.is_(None)).all())
     if not any(s.rule_type == "PL_PIT_BAND" for s in slabs):
@@ -252,7 +252,7 @@ def _employee(db: Session, organization_id: int, employee_id: int):
     employee = (organization_scoped(db, PayrollEmployee, organization_id)
                 .filter(PayrollEmployee.id == employee_id).first())
     if employee is None:
-        raise NotFoundException("Polish employee")
+        raise NotFoundException("Poland employee")
     return employee
 
 
@@ -858,7 +858,7 @@ def _vault(db: Session, organization_id: int, vault_id: int):
     V = _models().PayrollPlIdentifierVault
     row = db.query(V).filter(V.id == vault_id, V.organization_id == organization_id).first()
     if row is None:
-        raise NotFoundException("Polish identifier")
+        raise NotFoundException("Poland identifier")
     return row
 
 
@@ -970,7 +970,7 @@ def approve_pl_identifier_reveal(db: Session, organization_id: int, vault_id: in
         raise BadRequestException("There is no reveal request to approve.")
     if _last_event(db, row, "REVEAL_APPROVED", request.id) is not None:
         raise BadRequestException("This reveal request has already been approved.")
-    require_four_eyes(request.actor_id, actor_id, "Approving a Polish identifier reveal", db=db,
+    require_four_eyes(request.actor_id, actor_id, "Approving a Poland identifier reveal", db=db,
                       entity_type="pl_identifier_access_event", entity_id=request.id,
                       current_status="REVEAL_REQUESTED")
     return _vault_event(db, row, "REVEAL_APPROVED", actor_id, reason=request.reason, purpose="REVEAL",
@@ -1183,7 +1183,7 @@ def calc_inputs(db: Session, run=None, employee=None, resolved_pack=None, as_of:
                 period=None) -> dict:
     pay_date = getattr(run, "pay_date", None) or as_of
     if pay_date is None:
-        raise BadRequestException("Polish payroll needs the run's pay date: every rule is selected by it (PL-003).")
+        raise BadRequestException("Poland payroll needs the run's pay date: every rule is selected by it (PL-003).")
     return resolve_pl_calc_inputs(db, employee.organization_id, employee, pay_date, run=run)
 
 
@@ -1451,7 +1451,7 @@ PL_DECISIONS = {
     "D-4": ("Append-only accumulator ledger", False),
     "D-5": ("Filing payloads only; no live authority transport", False),
     "D-6": ("No override table; explicit correction objects", False),
-    "D-7": ("Retention period for Polish payroll and filing records", True),
+    "D-7": ("Retention period for Poland payroll and filing records", True),
 }
 
 
@@ -1482,7 +1482,7 @@ def _decision_state(db: Session, key: str) -> str:
 def _retention_employee(db: Session, employee_id: int, organization_id: int) -> None:
     employee = _employee(db, organization_id, employee_id)
     if (getattr(employee, "country_code", None) or "").upper() != PL:
-        raise NotFoundException("Polish employee")
+        raise NotFoundException("Poland employee")
 
 
 def _retained_record_label(db: Session, organization_id: int, employee_id: int) -> Optional[str]:

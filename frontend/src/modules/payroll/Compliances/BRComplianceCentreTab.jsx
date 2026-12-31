@@ -25,7 +25,7 @@ export default function BRComplianceCentreTab() {
       <div>
         <h2 className="text-[16px] font-semibold text-foreground">Employer & Establishments</h2>
         <p className="text-[12px] text-foreground-muted">
-          Brazilian payroll stays blocked until the platform gates G1–G8 are signed; this is where your legal employers,
+          Brazil payroll stays blocked until the platform gates G1–G8 are signed; this is where your legal employers,
           establishments, RAT/FAP by year, CPRB option and credential references are set up.
         </p>
       </div>

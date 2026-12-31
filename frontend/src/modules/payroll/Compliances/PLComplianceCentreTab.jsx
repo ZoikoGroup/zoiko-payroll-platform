@@ -35,7 +35,7 @@ function SetupStatus() {
     <div className="rounded-xl border border-border bg-surface p-3 text-[12px] text-foreground-secondary" data-testid="pl-setup-status">
       <p className="mt-1">
         Rule pack {pack ? `${pack.packId} ${pack.version} (${pack.status})` : "not seeded"}. Records below are optional:
-        without them Polish payroll uses the standard values (employment contract, 1.67% accident rate, no PPK).
+        without them Poland payroll uses the standard values (employment contract, 1.67% accident rate, no PPK).
       </p>
       <p className="mt-1">
         Recorded here: {summary.activeEmployerRegistrations ?? 0} employer registration(s)
@@ -90,7 +90,7 @@ function EmployerRegistrations() {
         title="Employer registration (per legal employer, PL-001)" testId="pl-employer-registrations"
         description="NIP / REGON / KRS, tax office, ZUS deadline class with evidence, the accident rate with its source and contribution year, PPK institution and fund applicability. Live when saved; verification is optional."
         load={listPlRegistrations} create={createPlRegistration} createLabel="Save" createdNotice="Saved — live from its effective date."
-        empty="No employer registration — Polish payroll uses the standard values (1.67% accident rate, Labour Fund and FGŚP apply)."
+        empty="No employer registration — Poland payroll uses the standard values (1.67% accident rate, Labour Fund and FGŚP apply)."
         columns={[{ label: "In force", render: period }, { label: "Legal name", key: "legal_name" }, { label: "NIP", key: "nip" },
           { label: "ZUS class / accident", render: (r) => `${r.zus_deadline_class} · ${r.accident_rate_pct ?? "—"}%` },
           { label: "NRS", render: (r) => (r.nrs_vault_id ? "On file (masked)" : "Missing") },
@@ -180,7 +180,7 @@ function EmployeeRecords() {
       <label className="mt-2 flex flex-col gap-1 text-[11px] font-semibold text-foreground-muted">
         Employee
         <select className={input} value={selected} onChange={(e) => setSelected(e.target.value)}>
-          <option value="">— Select a Polish employee —</option>
+          <option value="">— Select a Poland employee —</option>
           {employees.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.employeeCode}</option>)}
         </select>
       </label>

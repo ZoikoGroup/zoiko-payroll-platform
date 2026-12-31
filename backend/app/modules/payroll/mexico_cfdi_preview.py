@@ -63,7 +63,7 @@ def validate_run(db: Session, run, actor_id: Optional[int]) -> dict:
     mexico_cfdi_service.run_guard(db, run)
     fp = run.mx_approval_fingerprint or {}
     if run.status != "Approved" or not fp.get("committedAt"):
-        raise MXBlock("MX_CFDI_RUN_NOT_COMMITTED", "only a committed (Approved) Mexican run can be validated (MX-016)",
+        raise MXBlock("MX_CFDI_RUN_NOT_COMMITTED", "only a committed (Approved) Mexico run can be validated (MX-016)",
                       run.organization_id)
     release = validation_release(db)
     if release is None:

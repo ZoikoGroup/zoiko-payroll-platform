@@ -28773,7 +28773,7 @@
    "scope_level": "tenant",
    "field_classes": [],
    "retired_reason": "worker-level data requires a live JIT support grant (ZP-PRIV A/B)",
-   "note": "lists Brazilian employees (names, codes) of one organization",
+   "note": "lists Brazil employees (names, codes) of one organization",
    "scan_worker_tables": [
     "payroll_employees"
    ],
@@ -28789,7 +28789,7 @@
    "scope_level": "tenant",
    "field_classes": [],
    "retired_reason": "worker-level data requires a live JIT support grant (ZP-PRIV A/B)",
-   "note": "one Brazilian employee's statutory profile, dependants, alimony and VT (Phase 4)",
+   "note": "one Brazil employee's statutory profile, dependants, alimony and VT (Phase 4)",
    "scan_worker_tables": [
     "payroll_employees"
    ],
@@ -32501,7 +32501,7 @@
    "scope_level": "tenant",
    "field_classes": [],
    "retired_reason": "worker-level data requires a live JIT support grant (ZP-PRIV A/B)",
-   "note": "lists Mexican employees (names, codes) of one organization",
+   "note": "lists Mexico employees (names, codes) of one organization",
    "scan_worker_tables": [
     "payroll_employees"
    ],
@@ -32517,7 +32517,7 @@
    "scope_level": "tenant",
    "field_classes": [],
    "retired_reason": "worker-level data requires a live JIT support grant (ZP-PRIV A/B)",
-   "note": "one Mexican employee's record and readiness",
+   "note": "one Mexico employee's record and readiness",
    "scan_worker_tables": [
     "payroll_employees"
    ],

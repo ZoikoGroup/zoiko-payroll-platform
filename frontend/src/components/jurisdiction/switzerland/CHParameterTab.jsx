@@ -21,7 +21,7 @@ export default function CHParameterTab({ description, keys, pack, rates, onAddRa
       <p className="text-xs text-foreground-muted">{description}</p>
       {missingKeys.length > 0 && (
         <p role="status" className="rounded-lg border border-warning/40 bg-warning-light px-3 py-2 text-xs text-foreground-secondary">
-          Not configured in this pack (Swiss calculations that need them are blocked, never defaulted):{" "}
+          Not configured in this pack (Switzerland calculations that need them are blocked, never defaulted):{" "}
           <span className="font-mono">{missingKeys.join(", ")}</span>
         </p>
       )}

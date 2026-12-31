@@ -120,7 +120,7 @@ function EmployerRegistrations() {
       <ApproveDialog key={confirming?.row.id ?? "none"} confirming={confirming} onCancel={() => setConfirming(null)}
         onConfirm={(confirmed) => { const row = confirming.row; setConfirming(null); run(() => approveZaEmployerRegistration(row.id, confirmed), "Registration approved."); }} />
       {loading ? <p className="text-[12px] text-foreground-muted">Loading…</p> : (
-        <Table rows={rows} empty="No employer registration yet — South African payroll is calculated with SDL charged and ETI not claimed until one is approved."
+        <Table rows={rows} empty="No employer registration yet — South Africa payroll is calculated with SDL charged and ETI not claimed until one is approved."
           columns={[
             { label: "From", key: "effective_from" },
             { label: "To", key: "effective_to" },
@@ -205,7 +205,7 @@ function Directives({ employees }) {
       </p>
       <Field label="Employee">
         <select className={input} value={employeeId} onChange={choose} aria-label="Employee">
-          <option value="">Choose a South African employee…</option>
+          <option value="">Choose a South Africa employee…</option>
           {employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.name} ({emp.employeeCode})</option>)}
         </select>
       </Field>
@@ -308,7 +308,7 @@ export default function ZAComplianceCentreTab() {
       <div>
         <h2 className="text-[16px] font-semibold text-foreground">South Africa Compliance Centre</h2>
         <p className="text-[12px] text-foreground-muted">
-          South African payroll stays blocked until the platform release gates G1–G7 are signed; this is where your
+          South Africa payroll stays blocked until the platform release gates G1–G7 are signed; this is where your
           employer registrations, employees&apos; tax directives and the ETI ledger are managed.
         </p>
       </div>

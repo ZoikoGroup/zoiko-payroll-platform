@@ -103,3 +103,33 @@ def test_reading_the_report_does_not_log_a_carry_forward_use(db, caplog):
     with caplog.at_level("WARNING"):
         _resolves(db, "SE", AFTER)                                                    # the engine's own use IS still logged
     assert any("pack-carry-forward" in r.getMessage() for r in caplog.records)
+
+
+def test_user_messages_name_the_country_not_the_nationality():
+    """2026-12-30: messages say "Belgium payslip" / "Switzerland Employer Profile", never "Belgian payslip" / "Swiss Employer Profile".
+    Nationality words stay where they describe a person, a currency or an official name (Swiss resident, Swedish Kronor), which never sit
+    before these nouns. Docstrings, logs, route summaries and *_content.py seed data are not messages and are not checked."""
+    import io
+    import pathlib
+    import re
+    import tokenize
+
+    nationality_before_noun = re.compile(
+        r"\b(Belgian|Swiss|Polish|Malaysian|Mexican|Saudi|South African|Dutch|German|Irish|Brazilian|Italian|Swedish|Spanish|French|Canadian|"
+        r"Australian|Japanese|Singaporean) (payroll|payslip|Payslip|Employer Profile|employer profile|IBAN|tenant|organisation|organization|"
+        r"statutory|Statutory|compliance|Compliance|employer|Employer|tax pack|pack|setup|Setup|classification|GOSI)\b")
+    starts = (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.NL)
+    found = []
+    for path in sorted((pathlib.Path(__file__).resolve().parents[1] / "app").rglob("*.py")):
+        if "__pycache__" in path.parts or path.name.endswith("_content.py"):
+            continue
+        src = path.read_text(encoding="utf-8")
+        lines, prev = src.splitlines(), None
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.STRING and tok.start[0] == tok.end[0] and prev is not None and prev.type not in starts:
+                line = lines[tok.start[0] - 1]
+                if not re.search(r"logger\.|log\.|summary=|description=", line) and nationality_before_noun.search(tok.string):
+                    found.append(f"{path.name}:{tok.start[0]}: {tok.string[:100]}")
+            if tok.type not in (tokenize.COMMENT, tokenize.NL):
+                prev = tok
+    assert not found, "use the country name: " + "; ".join(found)

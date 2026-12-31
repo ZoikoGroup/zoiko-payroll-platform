@@ -158,7 +158,7 @@ export default function CHElmSubmissionsPanel() {
       <div>
         <h3 className="text-[15px] font-bold text-foreground">ELM submissions</h3>
         <p className="mt-1 text-[12px] text-foreground-secondary">
-          Electronic salary statements for the cantonal authorities, built from committed Swiss payslips for a period.
+          Electronic salary statements for the cantonal authorities, built from committed Switzerland payslips for a period.
           Building can be repeated safely and sends nothing; sending to the authority is a separate step.
         </p>
       </div>
@@ -193,7 +193,7 @@ export default function CHElmSubmissionsPanel() {
         <LoadGate state={listState} loadingText="Loading ELM submissions…">
           {list.length === 0 ? (
             <p className="px-4 py-8 text-center text-[12px] text-foreground-muted">
-              No ELM submissions yet — commit Swiss payslips for a period, then build them here.
+              No ELM submissions yet — commit Switzerland payslips for a period, then build them here.
             </p>
           ) : (
             <div className="divide-y divide-border-light">

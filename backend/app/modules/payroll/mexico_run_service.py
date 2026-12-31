@@ -485,11 +485,11 @@ def calc_inputs(db: Session, run, employee, resolved_pack=None, as_of: Optional[
     guard(db, employee, run)
     on = run.pay_date if run is not None else as_of
     if on is None:
-        raise MXBlock("MX_PAY_DATE_MISSING", "a Mexican calculation needs the pay date (MX-004); none was given",
+        raise MXBlock("MX_PAY_DATE_MISSING", "a Mexico calculation needs the pay date (MX-004); none was given",
                       employee.organization_id)
     start, end = (run.period_start, run.period_end) if run is not None else (period or (None, None))
     if start is None or end is None:
-        raise MXBlock("MX_PAY_DATE_MISSING", "a Mexican calculation needs the period start and end",
+        raise MXBlock("MX_PAY_DATE_MISSING", "a Mexico calculation needs the period start and end",
                       employee.organization_id)
 
     pack = resolved_pack[2] if resolved_pack else None
@@ -871,7 +871,7 @@ def check_manual_amounts(data, split: dict) -> None:
     if split["allowances"] or split["extras"]:
         wrong.append("attendance extras / allowances exist for the period — use run generation")
     if wrong:
-        raise BadRequestException("Mexican payslip amounts are computed from the profile, labour policy and "
+        raise BadRequestException("Mexico payslip amounts are computed from the profile, labour policy and "
                                   "approved hours: " + "; ".join(wrong))
 
 
@@ -1000,7 +1000,7 @@ def compute_fingerprint(db: Session, run) -> dict:
     for item in _mx_items(db, run):
         snap = item.mx_calculation_snapshot or {}
         if snap.get("blocked") or not snap.get("inputHash"):
-            raise BadRequestException(f"payslip {item.id} has no Mexican calculation — fix its exceptions and "
+            raise BadRequestException(f"payslip {item.id} has no Mexico calculation — fix its exceptions and "
                                       "regenerate before approval")
         items.append({"payslipItemId": item.id, "employeeId": item.employee_id, "inputHash": snap["inputHash"],
                       "components": snap.get("components") or {},
@@ -1150,7 +1150,7 @@ def before_run_transition(db: Session, run, next_status, approver_id) -> None:
     value = getattr(next_status, "value", next_status)
     if value in (PayrollStatus.AUTHORIZED.value, PayrollStatus.PAID.value, PayrollStatus.CLOSED.value):
         raise MXBlock("MX_RUN_NOT_SUPPORTED",
-                      f"a run with Mexican payslips cannot be {value} until CFDI stamping (Phase 7) and bank "
+                      f"a run with Mexico payslips cannot be {value} until CFDI stamping (Phase 7) and bank "
                       "settlement (Phase 10) exist", run.organization_id)
     if value != PayrollStatus.APPROVED.value:
         return

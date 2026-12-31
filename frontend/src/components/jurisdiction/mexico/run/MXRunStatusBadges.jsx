@@ -71,7 +71,7 @@ export default function MXRunStatusBadges({ runId, refreshKey }) {
         CFDI stamping is built but cannot run in production until a PAC is chosen and the SAT sources and Secret
         Manager are in place. Authority liabilities, IMSS movements, SUA and ISN are prepared and recorded in
         Compliance → Mexico Social Security (file-export: nothing is transmitted). Bank settlement is Phase 10 —
-        until then a Mexican run stops at Approved and every payment is held.
+        until then a Mexico run stops at Approved and every payment is held.
       </p>
     </div>
   );

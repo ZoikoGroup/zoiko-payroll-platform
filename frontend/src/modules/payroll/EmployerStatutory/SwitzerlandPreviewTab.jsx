@@ -54,16 +54,16 @@ export default function SwitzerlandPreviewTab() {
     <div className={cardCls}>
       <SectionHeader
         title="Switzerland — calculation preview"
-        description="Runs the Swiss engine for one of your employees on a payment date. Read-only: nothing is saved and no payslip is created."
+        description="Runs the Switzerland engine for one of your employees on a payment date. Read-only: nothing is saved and no payslip is created."
       />
       {employees.initialLoading ? (
         <LoadingState text="Loading employees…" />
       ) : employees.error ? (
         <ErrorState message={employees.error} onRetry={employees.reload} />
       ) : options.length === 0 ? (
-        <EmptyState title="No employees yet" text="Add a Swiss employee first, then come back to preview their payslip." />
+        <EmptyState title="No employees yet" text="Add a Switzerland employee first, then come back to preview their payslip." />
       ) : (
-        <form onSubmit={submit} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Swiss calculation preview">
+        <form onSubmit={submit} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Switzerland calculation preview">
           <Field id="ch-emp" label="Employee" required className="lg:col-span-2">
             <select id="ch-emp" className={inputCls} value={form.employeeId} onChange={set("employeeId")}>
               <option value="">Select an employee…</option>

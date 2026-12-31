@@ -115,7 +115,7 @@ def test_profile_validation(world):
     be, w = _svc(), world
     for bad, message in (({"worker_category": "PILOT"}, "worker_category"), ({"residency": "MARS"}, "residency"),
                          ({"onss_worker_code": "TOO-LONG"}, "onss_worker_code"),
-                         ({"niss_vault_id": 999999}, "Belgian identifier")):
+                         ({"niss_vault_id": 999999}, "Belgium identifier")):
         payload = {"effective_from": "2026-01-01", "worker_category": "EMPLOYEE", **bad}
         with pytest.raises((BadRequestException, NotFoundException), match=message):
             be.record_be_worker_profile(w.db, w.org, w.employee.id, payload, w.a, "x")
@@ -194,7 +194,7 @@ def test_records_are_for_belgian_employees_of_the_organisation_only(world):
     foreign = PayrollEmployee(organization_id=w.org, employee_code="NL1", name="Other", country_code="NL")
     w.db.add(foreign)
     w.db.commit()
-    with pytest.raises(NotFoundException, match="Belgian employee"):
+    with pytest.raises(NotFoundException, match="Belgium employee"):
         be.record_be_worker_profile(w.db, w.org, foreign.id, {"effective_from": "2026-01-01",
                                                               "worker_category": "EMPLOYEE"}, w.a, "x")
     with pytest.raises(NotFoundException):

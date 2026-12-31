@@ -296,7 +296,7 @@ def recibo_view(db: Session, item, run, *, duplicate: bool = False) -> dict:
     snap = item.mx_calculation_snapshot or {}
     result = snap.get("result") or {}
     if snap.get("blocked") or not result:
-        raise BadRequestException(f"payslip {item.id} has no Mexican calculation — no recibo is rendered")
+        raise BadRequestException(f"payslip {item.id} has no Mexico calculation — no recibo is rendered")
 
     fiscal = fiscal_state(db, item.id)
     payment = payment_state(db, item.id)

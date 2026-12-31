@@ -159,7 +159,7 @@ def _refuse_protected_changes(org, fields: dict, *, by_super_admin: bool) -> Non
             fields.pop("state")
         elif not by_super_admin:
             raise BadRequestException(
-                "The organization's state is used by payroll (for example the German church-tax default). Ask "
+                "The organization's state is used by payroll (for example the Germany church-tax default). Ask "
                 "support to change it.")
         else:
             fields["state"] = new or None
@@ -204,7 +204,7 @@ def _prepare_tax_identifier_edit(org, fields: dict):
     Returns (changed, removed) for the Company Compliance copy, or None."""
     if "tax_identifiers" not in fields:
         return None
-    from app.core.jurisdiction import primary_tax_value
+    from app.core.jurisdiction import tax_no_after_edit
     from app.modules.payroll.service import validate_organization_tax_identifier_edit
 
     country = fields.get("country") or org.country
@@ -214,7 +214,7 @@ def _prepare_tax_identifier_edit(org, fields: dict):
         return None
     fields["tax_identifiers"] = new_ids
     if "tax_no" not in fields:
-        fields["tax_no"] = primary_tax_value(country, new_ids) or org.tax_no
+        fields["tax_no"] = tax_no_after_edit(country, org.tax_no, org.tax_identifiers, new_ids)
     return changed, removed
 
 

@@ -4,7 +4,7 @@ import { listPapReleases } from "../../../../service/superAdminService";
 
 // The wage-tax warning (same text as payroll/germany_overview.UNCERTIFIED_TARIFF_WARNING).
 // The second sentence follows the PAP release registry: today it is empty.
-export const DE_TARIFF_WARNING = "German wage tax is currently calculated by an internal reference tariff that is not BMF-certified.";
+export const DE_TARIFF_WARNING = "Germany wage tax is currently calculated by an internal reference tariff that is not BMF-certified.";
 export const DE_NO_PAP_RELEASE = "No PAP release is configured.";
 export const DE_PAP_NOT_EXECUTABLE = "A PAP release record exists, but no PAP execution engine is implemented, so it is not used.";
 

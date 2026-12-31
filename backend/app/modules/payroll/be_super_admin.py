@@ -276,7 +276,7 @@ def update_row(db: Session, kind: str, row_id: int, data: dict, actor_id) -> dic
         # F-G12-1 (Block F1): four-eyes per row. A row is never edited and signed
         # in one action, and nobody who edited it in this pack version signs it.
         if changed:
-            raise BadRequestException("Four-eyes: a Belgian row is never edited and signed in one action. Save the "
+            raise BadRequestException("Four-eyes: a Belgium row is never edited and signed in one action. Save the "
                                       "change; another Super Admin who did not edit the row signs it.")
         if actor_id is not None and actor_id in be_row_editors(db, kind, row.id):
             raise BadRequestException("Four-eyes: you edited this row in this pack version; another Super Admin "
@@ -468,7 +468,7 @@ def add_slab_row(db: Session, pack_row_id: int, key: str, data: dict, actor_id) 
     content = _content()
     spec = content.SLAB_SPECS.get(str(key or "").strip().lower())
     if spec is None:
-        raise BadRequestException("Slab rows can be added only to Belgian band / formula / table keys.")
+        raise BadRequestException("Slab rows can be added only to Belgium band / formula / table keys.")
     key = str(key).strip().lower()
     pack = _pack(db, pack_row_id)
     _require_editable_pack(pack)
@@ -477,7 +477,7 @@ def add_slab_row(db: Session, pack_row_id: int, key: str, data: dict, actor_id) 
     verify = False                       # no signing step (gate removal, owner decision 2026-11-25)
     if verify:
         # F-G12-1 (Block F1): the creator of a row is its editor and never signs it.
-        raise BadRequestException("Four-eyes: a new Belgian row is always added PENDING; another Super Admin who did "
+        raise BadRequestException("Four-eyes: a new Belgium row is always added PENDING; another Super Admin who did "
                                   "not add it signs it.")
     source = _source(db, data, verify)
     unknown = set(data) - set(SLAB_ROW_FIELDS) - {"reason", "sourceDocumentId", "specialistVerified"}

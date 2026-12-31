@@ -132,7 +132,7 @@ def record_vacation(db: Session, org_id: int, employee_id: int, data: dict, acto
     on = start if isinstance(start, date) else date.today()
     current = service_year(db, emp.id, on)
     if current is None:
-        raise MXBlock("MX_SENIORITY_DATE_MISSING", "the employee has no Mexican profile with a seniority date", org_id)
+        raise MXBlock("MX_SENIORITY_DATE_MISSING", "the employee has no Mexico profile with a seniority date", org_id)
     year = int(data.get("service_year") or current)
     if kind == "TAKEN":
         if not isinstance(start, date) or not isinstance(end, date) or end < start:
@@ -362,7 +362,7 @@ def create_aguinaldo_run(db: Session, org_id: int, year: int, pay_date: date, em
                  and (e.date_of_joining is None or e.date_of_joining <= date(year, 12, 31))
                  and (e.date_of_leaving is None or e.date_of_leaving >= date(year, 1, 1))]
     if not employees:
-        raise BadRequestException(f"no Mexican employee was employed in {year}")
+        raise BadRequestException(f"no Mexico employee was employed in {year}")
     from app.modules.payroll.service import enforce_run_period_has_started as _started
     _started(db, org_id, date(year, 1, 1))
     run = m.PayrollRun(organization_id=org_id, period_label=f"Aguinaldo {year}", period_start=date(year, 1, 1),

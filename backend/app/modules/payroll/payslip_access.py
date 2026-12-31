@@ -242,13 +242,19 @@ def public_payslip_pdf(db: Session, raw_token: str, payslip_id: int, action: str
                        client: Optional[dict] = None) -> tuple:
     """(pdf_bytes, filename) of one of the employee's published payslips;
     records a viewed / downloaded event."""
-    from app.modules.payroll.service import generate_payslip_pdf_bytes
+    from app.modules.payroll.service import PayslipTotalsMismatch, generate_payslip_pdf_bytes
 
     if action not in ("viewed", "downloaded"):
         raise BadRequestException("action must be viewed or downloaded.")
     with _LinkScope(db, raw_token) as scope:
-        item, _run = scope.payslip(payslip_id)
-        pdf = generate_payslip_pdf_bytes(db, item.id, scope.link.organization_id)
+        item, run = scope.payslip(payslip_id)
+        try:
+            pdf = generate_payslip_pdf_bytes(db, item.id, scope.link.organization_id)
+        except PayslipTotalsMismatch:
+            # the employee gets a plain message (no figures, no admin steps); the payroll team sees the details
+            period = getattr(run, "period_label", None) or getattr(item, "period", None)
+            raise BadRequestException(f"Your payslip{f' for {period}' if period else ''} isn't available to download "
+                                      "yet. Please contact your payroll team.")
         scope.record(action, item.id, client)
         db.commit()
         return pdf, f"{item.payslip_number or f'payslip-{item.id}'}.pdf"

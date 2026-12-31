@@ -279,7 +279,7 @@ def za_run_exceptions(db: Session, run) -> list:
                    .first())
         leaving = getattr(db.get(PayrollEmployee, item.employee_id), "date_of_leaving", None)
         if earlier is None:
-            add("FIRST_OR_LAST_PAYROLL", item.employee_id, "first committed South African payroll for the employee")
+            add("FIRST_OR_LAST_PAYROLL", item.employee_id, "first committed South Africa payroll for the employee")
         elif leaving is not None and run.period_start and run.period_end and \
                 run.period_start <= leaving <= run.period_end:
             add("FIRST_OR_LAST_PAYROLL", item.employee_id, f"last payroll (leaving {leaving.isoformat()})")
@@ -421,7 +421,7 @@ def propose_za_override(db: Session, organization_id: int, run_id: int, data: di
     item = (db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id, PayslipItem.country_code == ZA,
                                          PayslipItem.employee_id == employee_id).first())
     if item is None or not item.za_calculation_snapshot:
-        raise BadRequestException("The employee has no calculated South African payslip in this run.")
+        raise BadRequestException("The employee has no calculated South Africa payslip in this run.")
     before = svc._money(item.za_calculation_snapshot.get(field) or "0", "before")
     after = svc._money(svc._field(data, "after"), "after")
     if after is None or after < 0:

@@ -309,7 +309,7 @@ SA_RETENTION_CATEGORIES = (
     ("EMPLOYMENT_CONTRACTS", "Effective-dated employment contract versions"),
     ("EMPLOYEE_IDENTITY", "National ID / Iqama / passport and statutory profile data"),
     ("WORK_HOURS", "Hours-worked records (Labour Law)"),
-    ("ACCESS_LOGS", "Saudi access events and download logs"),
+    ("ACCESS_LOGS", "Saudi Arabia access events and download logs"),
     ("CORRECTIONS", "Payslip corrections and their evidence"),
 )
 
@@ -320,7 +320,7 @@ DECISIONS = {
     "D-1": ("Retention period per data category", True),
     "D-2": ("Deletion vs anonymisation at end of retention", True),
     "D-3": ("Encryption at rest", True),
-    "D-4": ("Saudi payroll-run approval four-eyes", True),
+    "D-4": ("Saudi Arabia payroll-run approval four-eyes", True),
     "D-5": ("Legal-hold policy", True),
     "D-6": ("Privileged (assisted) access policy", True),
     "D-7": ("WPS / Mudad file interface at launch", True),
@@ -423,7 +423,7 @@ def sa_activation_evidence_refusal(db: Session, pack) -> Optional[str]:
                              TaxSlab.rate_label.like(marker))
                      .count())
     if pending_rates or pending_slabs:
-        return (f"{pending_rates + pending_slabs} Saudi pack row(s) are still PENDING G1 — "
+        return (f"{pending_rates + pending_slabs} Saudi Arabia pack row(s) are still PENDING G1 — "
                 "they must be signed at gate G1 before the pack can be activated")
     return None
 
@@ -536,10 +536,10 @@ def get_sa_readiness(db: Session, pack_id: Optional[int] = None) -> dict:
         items.append({"key": key, "label": label, "required": required, "complete": bool(complete), "detail": detail})
 
     if pack is None:
-        add("statutory_pack", "Saudi statutory tax pack exists", False,
+        add("statutory_pack", "Saudi Arabia statutory tax pack exists", False,
             "No SA tax pack — run scripts/seed_saudi_arabia_canonical_packs.py.")
         return {"packId": None, "packVersion": None, "ready": False, "items": items,
-                "blockers": ["No Saudi tax pack exists."]}
+                "blockers": ["No Saudi Arabia tax pack exists."]}
 
     source = (db.query(SourceArtifact).filter(SourceArtifact.id == pack.source_document_id).first()
               if pack.source_document_id else None)
@@ -547,7 +547,7 @@ def get_sa_readiness(db: Session, pack_id: Optional[int] = None) -> dict:
         source.title if source else "Link a Source Evidence artifact.")
     reviewed = bool(source and source.reviewer_approved_at)
     add("statutory_review", "G1 — GOSI rates, branches, caps and earning classes independently validated",
-        reviewed, "Reviewed." if reviewed else "Awaiting independent Saudi payroll review.")
+        reviewed, "Reviewed." if reviewed else "Awaiting independent Saudi Arabia payroll review.")
 
     rates, slabs = _sa_pack_rows(db, pack)
     rate_keys = {r.component_key for r in rates}
@@ -715,7 +715,7 @@ def preview_saudi_arabia_calculation(db: Session, data) -> dict:
 
     pack = latest_sa_tax_pack(db, data.jurisdictionPackId, as_of=data.payDate)
     if pack is None:
-        raise BadRequestException("No Saudi tax pack exists — run the Saudi seed first.")
+        raise BadRequestException("No Saudi Arabia tax pack exists — run the Saudi Arabia seed first.")
     rate_map, slabs = pack_rows_for_golden(db, pack, data.payDate)
     profile = SimpleNamespace(
         sa_worker_class=data.workerClass,
@@ -785,7 +785,7 @@ def sa_employer_readiness(db: Session, organization_id: int, today: Optional[dat
 
     if not cr_number:
         checks.append({"severity": "BLOCK", "message": "Commercial Registration (CR) number is not recorded",
-                       "source": "Company Details → Saudi employer registration",
+                       "source": "Company Details → Saudi Arabia employer registration",
                        "action": "Record the CR number under Compliance → Company Details"})
     if not gosi_employer_number:
         checks.append({"severity": "BLOCK", "message": "GOSI employer number is not recorded",
@@ -805,7 +805,7 @@ def sa_employer_readiness(db: Session, organization_id: int, today: Optional[dat
     rates, slabs, pack = resolve_tax_configuration(db, SA, payroll_date=today)
     pack_info = None
     if pack is None:
-        checks.append({"severity": "BLOCK", "message": f"no Active Saudi statutory pack is in force on {today}",
+        checks.append({"severity": "BLOCK", "message": f"no Active Saudi Arabia statutory pack is in force on {today}",
                        "source": "tax_resolver", "action": "Activate the Saudi Arabia rule pack (Super Admin)"})
     else:
         pack_info = {"packId": pack.pack_id, "version": pack.version, "taxYear": pack.tax_year,
@@ -842,8 +842,8 @@ def sa_employer_readiness(db: Session, organization_id: int, today: Optional[dat
         else:
             without_profile += 1
             wc = None
-            checks.append({"severity": "BLOCK", "message": f"Employee {emp.name} ({emp.employee_code}) has no Saudi statutory profile in force",
-                           "source": "EmployeeStatutoryProfile", "action": "Record a Saudi statutory profile version",
+            checks.append({"severity": "BLOCK", "message": f"Employee {emp.name} ({emp.employee_code}) has no Saudi Arabia statutory profile in force",
+                           "source": "EmployeeStatutoryProfile", "action": "Record a Saudi Arabia statutory profile version",
                            "employeeId": emp.id})
 
         if wc == "SAUDI": saudi_emp += 1
@@ -912,7 +912,7 @@ def sa_run_preflight(db: Session, run) -> list:
     rates, slabs, pack = resolve_tax_configuration(db, SA, payroll_date=run.pay_date)
     if pack is None:
         blocks.append({"employeeId": None, "key": "SA_PACK_NOT_ACTIVE",
-                       "reason": f"No Active Saudi statutory pack is in force on {run.pay_date}",
+                       "reason": f"No Active Saudi Arabia statutory pack is in force on {run.pay_date}",
                        "severity": "BLOCK", "source": "tax_resolver",
                        "action": "Activate the Saudi Arabia rule pack (Super Admin)"})
     else:
@@ -1057,7 +1057,7 @@ def create_sa_correction(db: Session, organization_id: int, original_payslip_id:
         if item is None:
             raise NotFoundException("Payslip", original_payslip_id)
         if (item.country_code or "").upper() != SA:
-            raise BadRequestException("SA corrections apply to Saudi payslips only.")
+            raise BadRequestException("SA corrections apply to Saudi Arabia payslips only.")
         snapshot = item.sa_calculation_snapshot or {}
         if snapshot.get("correction"):
             raise BadRequestException("Correct the original payslip, not a correction delta.")
@@ -1631,10 +1631,10 @@ def accrue_sa_eos_for_run(db: Session, organization_id: int, run_id: int,
         _assert_committed(run)
         pack = latest_sa_tax_pack(db, as_of=run.pay_date)
         if pack is None:
-            raise BadRequestException("No Saudi tax pack in force — EOS rates are not configured.")
+            raise BadRequestException("No Saudi Arabia tax pack in force — EOS rates are not configured.")
         rate_rows = _sa_eos_rate_rows(db, pack)
         if _sa_amount(rate_rows.get("sa_eos_first_5_years_months")) is None:
-            raise BadRequestException("The Saudi pack carries no EOS accrual rows — nothing to accrue.")
+            raise BadRequestException("The Saudi Arabia pack carries no EOS accrual rows — nothing to accrue.")
 
         period_from, period_to = run.period_start, run.period_end
         days = (period_to - period_from).days + 1
@@ -1730,7 +1730,7 @@ def _settlement_deadline_days(db: Session, termination_type: str, as_of: date) -
 def _eos_rates_or_block(db: Session, as_of: date) -> dict:
     pack = latest_sa_tax_pack(db, as_of=as_of)
     if pack is None:
-        raise BadRequestException("No Saudi tax pack in force — EOS rates are not configured.")
+        raise BadRequestException("No Saudi Arabia tax pack in force — EOS rates are not configured.")
     return _sa_eos_rate_rows(db, pack)
 
 
@@ -1897,7 +1897,7 @@ def build_sa_wps_file(db: Session, organization_id: int, run_id: int,
             })
             if not bank["iban"]:
                 observations.append({"employeeId": item.employee_id, "code": SA_WPS_OBSERVATION_MISSING_BANK,
-                                     "description": "No Saudi IBAN recorded for this employee.",
+                                     "description": "No Saudi Arabia IBAN recorded for this employee.",
                                      "expected": None, "reported": str(net)})
             if net <= Decimal("0"):
                 observations.append({"employeeId": item.employee_id, "code": SA_WPS_OBSERVATION_NON_POSITIVE_NET,

@@ -34,7 +34,7 @@ BE = "BE"
 SPEC = "ZP-BE-ENG-001 v1.0"
 
 RELEASE_GATES_UNMET = "Belgium release gates G1–G7 not met"
-DELETION_REFUSED_MESSAGE = ("Belgium: employee records cannot be deleted until Belgian statutory retention rules "
+DELETION_REFUSED_MESSAGE = ("Belgium: employee records cannot be deleted until Belgium statutory retention rules "
                             "are approved (spec §15).")
 RETENTION_PERIOD_DECISION = "BE-G21-RETENTION"
 
@@ -61,7 +61,7 @@ def calc_inputs(db: Session, run=None, employee=None, resolved_pack=None, as_of=
 
     be_bind_run(getattr(run, "id", None))                    # I3: engine-level events carry the run id
     if pay_date is None:
-        raise BadRequestException("Belgian payroll needs the run's pay date: every rule is selected by it.")
+        raise BadRequestException("Belgium payroll needs the run's pay date: every rule is selected by it.")
     pack = resolved_pack[2] if resolved_pack else None
     if pack is None:
         pack = _be_cached_active_pack(db, _as_date(pay_date, "payDate"))
@@ -88,13 +88,13 @@ def _be_statutory_profile_errors(data) -> list:
     # Belgian statutory facts (worker category, Joint Committee, tax status,
     # NISS/INSZ in the vault) live in the effective-dated payroll_be_* records
     # (Phase 4), never on the shared statutory profile.
-    return ["Belgian statutory facts are not held on the shared statutory profile; the Belgian worker profile "
+    return ["Belgium statutory facts are not held on the shared statutory profile; the Belgium worker profile "
             "arrives with ZP-BE-ENG-001 Phase 4."]
 
 
 def _be_profile_values(db: Session, employee, data, previous) -> dict:
     # Unreachable after _be_statutory_profile_errors refuses; a backstop.
-    raise BadRequestException("Belgium: the shared statutory profile is refused for Belgian employees.")
+    raise BadRequestException("Belgium: the shared statutory profile is refused for Belgium employees.")
 
 
 # ── 5. pack_activation_refusal (type a) ─────────────────────────────────────
@@ -152,7 +152,7 @@ def _be_pack_activation_refusal(db: Session, pack, actor_id=None) -> Optional[st
 # 2026-11-25) rows need not be valued, sourced or signed to be approved: a row
 # without a value blocks only the calculation that needs it.
 BE_REVIEW_STATUSES = ("QA", "In Review", "Approved")
-BE_NO_CATALOGUE = "This pack has no Belgian statutory rows yet. Set up the catalogue and load values first."
+BE_NO_CATALOGUE = "This pack has no Belgium statutory rows yet. Set up the catalogue and load values first."
 
 
 def be_catalogue_refusal(db: Session, pack) -> Optional[str]:
@@ -169,7 +169,7 @@ def be_catalogue_refusal(db: Session, pack) -> Optional[str]:
         return None
     if len(missing) == len(content.KEYS):
         return BE_NO_CATALOGUE
-    return (f"This pack is missing {len(missing)} of {len(content.KEYS)} Belgian statutory rows. "
+    return (f"This pack is missing {len(missing)} of {len(content.KEYS)} Belgium statutory rows. "
             "Set up the catalogue and load values first.")
 
 
@@ -246,7 +246,7 @@ def _retention_employee(db: Session, employee_id: int, organization_id: int) -> 
     employee = (organization_scoped(db, PayrollEmployee, organization_id)
                 .filter(PayrollEmployee.id == employee_id).first())
     if employee is None or (getattr(employee, "country_code", None) or "").upper() != BE:
-        raise NotFoundException("Belgian employee")
+        raise NotFoundException("Belgium employee")
 
 
 def _retained_record_label(db: Session, organization_id: int, employee_id: int) -> Optional[str]:
@@ -526,7 +526,7 @@ def be_set_up_catalogue(db: Session, pack_row_id: int, actor_id, reason) -> dict
 
     pack = db.get(JurisdictionPack, pack_row_id)
     if pack is None or not _be_tax_pack(pack):
-        raise NotFoundException("Belgian pack", pack_row_id)
+        raise NotFoundException("Belgium pack", pack_row_id)
     if pack.status != "Draft":
         raise BadRequestException(f"{pack.pack_id} v{pack.version} is {pack.status}: the catalogue is set up in a "
                                   "Draft pack only.")
@@ -534,7 +534,7 @@ def be_set_up_catalogue(db: Session, pack_row_id: int, actor_id, reason) -> dict
     if not reason:
         raise BadRequestException("A reason is required to set up the catalogue.")
     if be_catalogue_refusal(db, pack) is None:
-        raise BadRequestException(f"{pack.pack_id} v{pack.version} already holds the full Belgian catalogue.")
+        raise BadRequestException(f"{pack.pack_id} v{pack.version} already holds the full Belgium catalogue.")
     before = db.query(ContributionRate).filter(ContributionRate.jurisdiction_pack_id == pack.id,
                                                ContributionRate.organization_id.is_(None)).count()
     added = be_write_catalogue_rows(db, pack, be_register_evidence_sources(db))
@@ -573,7 +573,7 @@ def be_pack_assignment_refusal(pack, organization_ids=None) -> Optional[str]:
             return (f"{pack.pack_id} is a {belgium_demo.DEMO_LABEL} pack: it can be assigned only to demo "
                     f"organisations (BE_DEMO_ORG_IDS) where demo packs are enabled; refused for {bad or 'all'}.")
     if (getattr(pack, "jurisdiction_country", None) or "").upper() == BE and pack.status != "Active":
-        return (f"Belgium pack {pack.pack_id} v{pack.version} is {pack.status}; only an Active Belgian pack can be "
+        return (f"Belgium pack {pack.pack_id} v{pack.version} is {pack.status}; only an Active Belgium pack can be "
                 "assigned to organisations.")
     return None
 
@@ -705,7 +705,7 @@ def _employee(db: Session, organization_id: int, employee_id):
     employee = (organization_scoped(db, PayrollEmployee, organization_id)
                 .filter(PayrollEmployee.id == employee_id).first())
     if employee is None or (getattr(employee, "country_code", None) or "").upper() != BE:
-        raise NotFoundException("Belgian employee")
+        raise NotFoundException("Belgium employee")
     return employee
 
 
@@ -1191,7 +1191,7 @@ def _vault(db: Session, organization_id: int, vault_id: int):
     V = _models().PayrollBeIdentifierVault
     row = db.query(V).filter(V.id == vault_id, V.organization_id == organization_id).first()
     if row is None:
-        raise NotFoundException("Belgian identifier")
+        raise NotFoundException("Belgium identifier")
     return row
 
 
@@ -1309,7 +1309,7 @@ def approve_be_identifier_reveal(db: Session, organization_id: int, vault_id: in
         raise BadRequestException("There is no reveal request to approve.")
     if _last_event(db, row, "REVEAL_APPROVED", request.id) is not None:
         raise BadRequestException("This reveal request has already been approved.")
-    require_four_eyes(request.actor_id, actor_id, "Approving a Belgian identifier reveal", db=db,
+    require_four_eyes(request.actor_id, actor_id, "Approving a Belgium identifier reveal", db=db,
                       entity_type="be_identifier_access_event", entity_id=request.id,
                       current_status="REVEAL_REQUESTED")
     return _vault_event(db, row, "REVEAL_APPROVED", actor_id, reason=request.reason, purpose="REVEAL",
@@ -1819,13 +1819,13 @@ def _be_resolve_pack_ref(db: Session, ref: dict) -> tuple:
                                                         TaxSlab.jurisdiction_pack_id == pack_row).all()
                                if slab_ids else [])}
     if len(rates) != len(set(rate_ids)) or len(slabs) != len(set(slab_ids)):
-        raise BadRequestException("This Belgian payslip references pack rows that no longer exist; it cannot be "
+        raise BadRequestException("This Belgium payslip references pack rows that no longer exist; it cannot be "
                                   "replayed.")
     rate_frozen = {k: [_be_pick(rates[int(i)], _BE_RATE_FIELDS) for i in ids]
                    for k, ids in (ref.get("rateIds") or {}).items()}
     slab_frozen = [_be_pick(slabs[i], _BE_SLAB_FIELDS) for i in slab_ids]
     if _be_rows_hash(rate_frozen, slab_frozen) != ref.get("rowsHash"):
-        raise BadRequestException("The Belgian pack content this payslip was calculated with has changed since; the "
+        raise BadRequestException("The Belgium pack content this payslip was calculated with has changed since; the "
                                   "payslip is not replayed with different rules.")
     rate_map = {k: [{**_json_safe(row), "id": int(i), "jurisdiction_pack_id": pack_row}
                     for row, i in zip(rate_frozen[k], ids)] for k, ids in (ref.get("rateIds") or {}).items()}
@@ -1844,7 +1844,7 @@ def be_thaw_context(frozen: dict, db: Optional[Session] = None):
         raise BadRequestException("This payslip has no replayable Belgium calculation context.")
     if frozen.get("version") == 2:
         if db is None:
-            raise BadRequestException("Replaying a version-2 Belgian payslip needs the database (pack reference).")
+            raise BadRequestException("Replaying a version-2 Belgium payslip needs the database (pack reference).")
         rate_map, slabs = _be_resolve_pack_ref(db, frozen.get("packRef") or {})
     else:
         rate_map, slabs = dict(frozen.get("rateMap") or {}), list(frozen.get("slabs") or [])
@@ -2096,7 +2096,7 @@ def be_run_preflight(db: Session, run) -> list:
     for item in items:
         if item.hashes is None and item.be_net is None:              # no Belgian calculation stored
             problems.append({"code": "BE_PAYSLIP_BLOCKED", "employeeId": item.employee_id, "severity": "BLOCK",
-                             "message": item.notes or "The Belgian calculation is blocked for this employee."})
+                             "message": item.notes or "The Belgium calculation is blocked for this employee."})
             continue
         for exception in item.exceptions or []:
             # A negative net pay blocks until acknowledged (with its recovery plan); every other exception is a NOTE.
@@ -2230,7 +2230,7 @@ def create_be_correction(db: Session, organization_id: int, payslip_item_id: int
                                             PayslipItem.organization_id == organization_id,
                                             PayslipItem.country_code == BE).first())
     if original is None or not original.be_calculation_snapshot:
-        raise NotFoundException("Belgian payslip with a calculation")
+        raise NotFoundException("Belgium payslip with a calculation")
     if original.be_calculation_snapshot.get("correctionOf"):
         raise BadRequestException("Correct the original payslip, not a correction.")
     source_run = db.get(PayrollRun, original.payroll_run_id)

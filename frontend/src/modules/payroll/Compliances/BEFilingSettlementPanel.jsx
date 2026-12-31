@@ -94,7 +94,7 @@ function Calendar() {
       <button type="button" className={btn} onClick={reload}>Show year</button>
       {error && <p role="alert" className="text-[12px] text-error">{error}</p>}
       {loading ? <p className="text-[12px] text-foreground-muted">Loading…</p> : (
-        <Table rows={rows} empty="No Belgian calendar rows for this year."
+        <Table rows={rows} empty="No Belgium calendar rows for this year."
           columns={[
             { label: "Report", key: "reportType" }, { label: "Period", key: "periodKey" },
             { label: "Due", key: "dueDate" }, { label: "Status", key: "status" },
@@ -227,7 +227,7 @@ function Filings() {
       </p>
       <Messages state={state} error={error} />
       {loading ? <p className="text-[12px] text-foreground-muted">Loading…</p> : (
-        <Table rows={rows} empty="No Belgian filings yet."
+        <Table rows={rows} empty="No Belgium filings yet."
           columns={[
             { label: "Form", render: (r) => (r.demo ? <span>{r.formCode} <strong className="text-error">DEMO</strong></span> : r.formCode) },
             { label: "Event", render: (r) => r.event || "—" },
@@ -293,7 +293,7 @@ function Obligations() {
       <Messages state={state} error={error || varianceError} />
       <button type="button" className={btn} disabled={state.busy} onClick={advance}>Record ONSS advance</button>
       {loading ? <p className="text-[12px] text-foreground-muted">Loading…</p> : (
-        <Table rows={rows} empty="No Belgian obligations yet."
+        <Table rows={rows} empty="No Belgium obligations yet."
           columns={[
             { label: "Obligation", key: "type" }, { label: "Period", key: "periodKey" },
             { label: "Acceptance", key: "acceptanceStatus" }, { label: "Due", key: "amountDue" },

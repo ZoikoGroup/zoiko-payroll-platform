@@ -186,7 +186,7 @@ def compute(db: Session, org_id: int, data: dict, actor_id: Optional[int]) -> di
         raise BadRequestException(f"the {year} adjustment of this employer is already approved — it is not re-computed")
     facts = worker_facts(db, org_id, employer_id, year)
     if not facts:
-        raise BadRequestException(f"the employer has no committed Mexican payslip paid in {year}")
+        raise BadRequestException(f"the employer has no committed Mexico payslip paid in {year}")
     keep = {r.employee_id: r for r in existing if r.exclusion_recorded_by_id}     # operator exclusions survive
     computed = []
     for f in facts:

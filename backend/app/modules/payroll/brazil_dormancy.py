@@ -29,12 +29,12 @@ from __future__ import annotations
 from typing import Optional
 
 BR = "BR"
-DORMANT_MESSAGE = ("Brazil is not open for onboarding on this platform yet — Brazilian payroll stays disabled "
+DORMANT_MESSAGE = ("Brazil is not open for onboarding on this platform yet — Brazil payroll stays disabled "
                    "until its release gates (G1–G8) are signed.")
 
 
-JURISDICTION_PAUSED_MESSAGE = ("Brazil is paused on this platform: Brazilian payroll, employees and sign-up are "
-                               "disabled until Zoiko re-opens the jurisdiction. Existing Brazilian data is kept.")
+JURISDICTION_PAUSED_MESSAGE = ("Brazil is paused on this platform: Brazil payroll, employees and sign-up are "
+                               "disabled until Zoiko re-opens the jurisdiction. Existing Brazil data is kept.")
 
 
 def jurisdiction_enabled() -> bool:

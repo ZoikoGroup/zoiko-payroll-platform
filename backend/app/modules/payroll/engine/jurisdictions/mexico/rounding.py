@@ -46,6 +46,6 @@ def parse(text: str) -> Rounder:
 
 def rounder(content) -> Rounder:
     if not content.has("mx_rounding_rule"):
-        raise MXBlock("MX_ROUNDING_RULE_MISSING", "no mx_rounding_rule row is in force — no Mexican amount is emitted "
+        raise MXBlock("MX_ROUNDING_RULE_MISSING", "no mx_rounding_rule row is in force — no Mexico amount is emitted "
                                                   "until the rounding rule is transcribed from its source (Q2)")
     return parse(content.text("mx_rounding_rule"))

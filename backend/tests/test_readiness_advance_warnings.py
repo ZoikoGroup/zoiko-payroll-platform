@@ -94,7 +94,7 @@ def test_au_payg_bands_row_present_when_no_band_is_in_force_and_absent_when_ther
     _pack(db, "AU", "AU-PAYROLL-2026", date(2026, 7, 1), date(2027, 6, 30))
     out = _readiness(db, organization, "AU", pay_date=pay)
     rows = [f for f in out["pack"] if f["key"] == "au.pack.payg_bands"]
-    assert rows and rows[0]["reason"].startswith("No Australian PAYG bands in force for 2027-02-28")     # the run's rate date: period end
+    assert rows and rows[0]["reason"].startswith("No Australia PAYG bands in force for 2027-02-28")     # the run's rate date: period end
 
 
 def test_au_payg_bands_row_absent_with_bands(db, organization, au_zero_payg_bands):
@@ -117,4 +117,4 @@ def test_au_row_matches_the_engines_own_refusal_text(db, organization):
     from app.modules.payroll.engine.countries import australia
 
     src = inspect.getsource(australia._calculate_au_payg_schedule1)
-    assert "No Australian PAYG bands in force for" in src
+    assert "No Australia PAYG bands in force for" in src

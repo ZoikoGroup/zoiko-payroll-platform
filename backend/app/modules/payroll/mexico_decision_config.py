@@ -166,12 +166,12 @@ def _cfg() -> dict:
                           "change, not a switch)"},
         "C4": {"kind": "ENUM", "target": "switch", "options": ["LFT_84_INTEGRATED", "IMSS_SBC", "OPERATOR_ENTERED"],
                "changes": "the CFDI SalarioDiarioIntegrado source (the same three readings as D-12)",
-               "needs": "OPERATOR_ENTERED: each worker's SDI with its evidence on the Mexican profile (VALUE)"},
+               "needs": "OPERATOR_ENTERED: each worker's SDI with its evidence on the Mexico profile (VALUE)"},
         "C5": {"kind": "RECORD", "target": "record", "options": None,
                "changes": "nothing here: the SAT codes are proposed and approved per concept in CFDI system concepts",
                "needs": "the SAT code of INFONAVIT_CREDIT, VACATION_PAYOUT, ANNUAL_ADJUSTMENT_REFUND (VALUE, S28)"},
         "C12": {"kind": "ENUM", "target": "switch", "options": ["OMIT", "FROM_PROFILE"],
-                "changes": "whether the CFDI carries Sindicalizado (from the worker's Mexican profile)",
+                "changes": "whether the CFDI carries Sindicalizado (from the worker's Mexico profile)",
                 "needs": "FROM_PROFILE: union membership recorded on each worker's profile (data)"},
     }
 

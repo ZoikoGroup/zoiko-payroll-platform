@@ -18,7 +18,7 @@ const OBLIGATION_LABELS = {
 // Block L2: the payslip header, section titles and net-pay label with their content keys (nl / fr / de, D10) —
 // the same [English, key] shape as every line below; the backend PDF uses the same keys (belgium_payslip_pdf).
 export const BE_PAYSLIP_LABELS = {
-  header: ["Belgian payslip", "be.payslip.header"],
+  header: ["Belgium payslip", "be.payslip.header"],
   bases: ["Bases", "be.payslip.section.bases"],
   employee: ["Employee", "be.payslip.section.employee"],
   employer: ["Employer (not deducted)", "be.payslip.section.employer"],

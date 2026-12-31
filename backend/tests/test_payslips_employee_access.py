@@ -60,7 +60,7 @@ def _run(db, org, code, status, pay_date):
 def _slip(db, org, run, emp, status="Pending"):
     item = PayslipItem(organization_id=org.id, payroll_run_id=run.id, employee_id=emp.id, employee_name=emp.name,
                        payslip_number=f"PS-{run.run_code}-{emp.employee_code}", country_code="IN",
-                       gross_pay=D("80000"), total_deductions=D("7000"), net_pay=D("73000"), status=status)
+                       gross_pay=D("80000"), basic_salary=D("80000"), total_deductions=D("7000"), net_pay=D("73000"), status=status)
     db.add(item)
     db.flush()
     return item
@@ -549,3 +549,40 @@ def test_real_pdf_is_generated_inside_the_employee_scope(db):
     db.commit()
     pdf, name = access.public_payslip_pdf(db, raw, item.id, "viewed")
     assert pdf[:5] == b"%PDF-" and len(pdf) > 1000 and name == "PS-PDF-P1.pdf"
+
+
+# ── Option A (2026-12-31): a refused payslip ─────────────────────────────────────────────────────────────────────────
+def test_employee_link_to_a_refused_payslip_gets_a_plain_message(db):
+    """The employee never sees the admin's steps or any figure: just that the payslip isn't available yet."""
+    org = _org(db, "PEAREF")
+    emp = _emp(db, org, "R1")
+    run = _run(db, org, "REF", "Paid", date(2026, 11, 30))
+    item = _slip(db, org, run, emp)
+    item.basic_salary = D("0")                   # gross 80,000 but no Basic / HRA / Special Allowance stored
+    db.commit()
+    _link_row, raw = access.issue_link(db, org.id, emp.id, "email")
+    db.commit()
+    with pytest.raises(BadRequestException) as exc:
+        access.public_payslip_pdf(db, raw, item.id, "viewed")
+    assert exc.value.message == ("Your payslip for November 2026 isn't available to download yet. "
+                                 "Please contact your payroll team.")
+    assert db.query(PayslipAccessEvent).filter(PayslipAccessEvent.action == "viewed").count() == 0
+
+
+def test_email_of_a_refused_payslip_goes_without_the_attachment_and_logs_why(db, world, monkeypatch, caplog):
+    import logging
+
+    from app.services import email_service
+
+    def refuse(db_, pid, org_id=None):
+        raise service.PayslipTotalsMismatch("Basic, HRA and Special Allowance are not set for Emp E1.", "not set")
+
+    monkeypatch.setattr(service, "generate_payslip_pdf_bytes", refuse)
+    captured = []
+    monkeypatch.setattr(email_service, "send_payslip_ready_email",
+                        lambda email, name, period, **k: captured.append(k) or True)
+    with caplog.at_level(logging.WARNING):
+        service.send_payslip_email(db, world["org"].id, world["slips"]["june"].id, None)
+    assert captured and captured[0]["pdf_bytes"] is None and captured[0]["pdf_filename"] is None
+    assert any("PS-JUN-E1 not attached: its lines do not add up to its totals" in r.getMessage() for r in caplog.records)
+    assert not any("80,000" in r.getMessage() or "80000" in r.getMessage() for r in caplog.records)   # no amounts in logs

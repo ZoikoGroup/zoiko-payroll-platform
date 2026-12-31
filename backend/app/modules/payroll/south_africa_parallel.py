@@ -170,7 +170,7 @@ def import_za_parallel(db: Session, org_id: int, data: dict, actor_id: Optional[
     items = (db.query(m.PayslipItem)
              .filter(m.PayslipItem.payroll_run_id == run.id, m.PayslipItem.country_code == ZA).all())
     if not items:
-        raise BadRequestException("The run has no South African payslips.")
+        raise BadRequestException("The run has no South Africa payslips.")
     codes = {e.id: (e.employee_code or "").strip() for e in
              db.query(m.PayrollEmployee).filter(m.PayrollEmployee.id.in_([i.employee_id for i in items])).all()}
     by_code = {codes.get(i.employee_id): i for i in items if codes.get(i.employee_id)}

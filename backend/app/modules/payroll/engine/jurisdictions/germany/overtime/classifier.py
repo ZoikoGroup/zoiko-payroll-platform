@@ -148,7 +148,7 @@ class _AtomicSegment:
 def _require_aware(dt: datetime, label: str) -> None:
     if dt.tzinfo is None:
         raise GermanyOvertimeTimezoneFoundationRequiredError(
-            f"{label} has no timezone information — cannot safely determine the German local "
+            f"{label} has no timezone information — cannot safely determine the Germany local "
             "date/time boundary (night/Sunday/holiday windows are defined in local time, §3b EStG "
             "Abs. 2). A naive datetime is never silently treated as UTC or as local time."
         )

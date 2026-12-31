@@ -43,14 +43,14 @@ from __future__ import annotations
 from typing import Optional
 
 MX = "MX"
-DORMANT_MESSAGE = ("Mexico is not open for onboarding on this platform yet — Mexican payroll stays disabled "
+DORMANT_MESSAGE = ("Mexico is not open for onboarding on this platform yet — Mexico payroll stays disabled "
                    "until its release gates (G1–G8) are signed.")
-PAUSED_MESSAGE = ("New Mexican organisations are paused on this platform (runbook §6) — organisations that are "
-                  "already Mexican keep running; a new one can be onboarded once the pause is lifted.")
+PAUSED_MESSAGE = ("New Mexico organisations are paused on this platform (runbook §6) — organisations that "
+                  "already run Mexico payroll keep running; a new one can be onboarded once the pause is lifted.")
 
 
-JURISDICTION_PAUSED_MESSAGE = ("Mexico is paused on this platform: Mexican payroll, employees and sign-up are "
-                               "disabled until Zoiko re-opens the jurisdiction. Existing Mexican data is kept.")
+JURISDICTION_PAUSED_MESSAGE = ("Mexico is paused on this platform: Mexico payroll, employees and sign-up are "
+                               "disabled until Zoiko re-opens the jurisdiction. Existing Mexico data is kept.")
 
 
 def jurisdiction_enabled() -> bool:

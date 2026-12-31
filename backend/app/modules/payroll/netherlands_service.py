@@ -999,7 +999,7 @@ def calc_inputs(db: Session, run: Optional[PayrollRun], employee: PayrollEmploye
     recalculating them would count this run twice in the VCR series (NL-045)."""
     if run_committed(db, run):
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-            "Netherlands: this run's VCR / WKR / vacation-allowance ledgers are committed — its Dutch payslips "
+            "Netherlands: this run's VCR / WKR / vacation-allowance ledgers are committed — its Netherlands payslips "
             "cannot be recalculated or added. Use a correction instead (NL-045)."))
     pay_date = as_of or getattr(run, "pay_date", None)
     return resolve_nl_calc_inputs(db, employee.organization_id, employee, pay_date,
@@ -2150,7 +2150,7 @@ def transition_nl_service_registry(db: Session, target: str, reason: str, actor_
 def statutory_summary(db: Session) -> dict:
     return {"jurisdiction": NL, "spec": SPEC, "available": False, "engineVersion": ENGINE_VERSION,
             "gates": gate_states(db), "decisions": owner_decisions(db),
-            "note": "Live Dutch payroll stays gated until G1–G8 are signed (ZP-NL-ENG-001 §19)."}
+            "note": "Live Netherlands payroll stays gated until G1–G8 are signed (ZP-NL-ENG-001 §19)."}
 
 
 def nl_activation_evidence_refusal(db: Session, pack) -> Optional[str]:

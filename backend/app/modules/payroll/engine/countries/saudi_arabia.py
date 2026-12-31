@@ -652,7 +652,7 @@ def calculate(ctx: PayrollContext) -> dict:
     if profile is None:
         # Owner decision 2026-12-10 (as NL): no profile in force -> the facts on the employee record, then the
         # documented fallbacks. Never a block by itself.
-        _note(fallbacks, "No Saudi statutory profile in force: calculated from the employee record.")
+        _note(fallbacks, "No Saudi Arabia statutory profile in force: calculated from the employee record.")
     ledger = ComponentLedger(COMPONENT_POLICY)
 
     gosi = resolve_gosi(ctx, pack, profile, fallbacks, ledger)

@@ -180,7 +180,7 @@ export default function GermanyPayrollSummaryTab() {
           </p>
           <p className="mt-0.5 text-foreground-muted">
             These wage-tax/Soli figures are computed by Zoiko Payroll&apos;s internal statutory-reference calculator
-            (real German tax law formulas, not fabricated) because no certified BMF Programmablaufplan (PAP) asset
+            (real Germany tax law formulas, not fabricated) because no certified BMF Programmablaufplan (PAP) asset
             is published. They are <span className="font-semibold">not BMF-certified</span> — do not represent them
             as official government-certified output.
           </p>

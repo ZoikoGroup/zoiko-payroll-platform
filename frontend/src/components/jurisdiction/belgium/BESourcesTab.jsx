@@ -21,7 +21,7 @@ export default function BESourcesTab({ pack }) {
       <div className={card} data-testid="be-sources">
         <h3 className="mb-2 text-[14px] font-semibold text-foreground">Belgium evidence register</h3>
         <ErrorNote message={error} />
-        <Table rows={rows} empty={pack ? "No Belgian evidence registered yet (seed the Draft pack)." : "Select a Belgium pack."}
+        <Table rows={rows} empty={pack ? "No Belgium evidence registered yet (seed the Draft pack)." : "Select a Belgium pack."}
           columns={[
             { label: "Ref", render: (row) => <span className="font-mono">{String(row.formNumber).slice(prefix.length)}</span> },
             { label: "Authority", render: (row) => row.agency },

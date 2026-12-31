@@ -933,7 +933,7 @@ CH_STANDARD_EARNING_TYPES = ("base_salary", "hra", "special_allowance", "overtim
 CH_STANDARD_APERIODIC = frozenset({"additional_compensation"})
 CH_STANDARD_EFFECTIVE_FROM = date(2026, 1, 1)
 CH_NAMED_ALLOWANCES = "named_allowances"
-CH_STANDARD_REASON = "standard Swiss classification"
+CH_STANDARD_REASON = "standard Switzerland classification"
 
 
 def apply_standard_ch_classification(db: Session, actor_id: Optional[int], reason: Optional[str] = None,
@@ -1468,7 +1468,7 @@ def ch_effective_facts(profile, employee, entity, notes: list, default_canton=No
         value = getattr(profile, key, None) if profile is not None else _recorded_value(key, recorded.get(key))
         facts[key] = value
     if profile is None:
-        notes.append("No Swiss statutory profile in force: calculated from the employee record.")
+        notes.append("No Switzerland statutory profile in force: calculated from the employee record.")
 
     if not _valid_canton(facts["ch_work_canton"]):
         seat = (getattr(entity, "seat_canton", None) or "").strip().upper() if entity is not None else ""
@@ -1542,7 +1542,7 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
     #    contribution (both employer-only) are not calculated and listed.
     entity = _profile_in_force(db, organization_id, on)
     if entity is None:
-        notes.append("No Swiss employer profile in force: compensation-office admin cost and family-allowance fund "
+        notes.append("No Switzerland employer profile in force: compensation-office admin cost and family-allowance fund "
                      "contribution not calculated.")
     inputs["entityProfileId"] = entity.id if entity else None
 
@@ -1563,7 +1563,7 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
     work, residence, residence_country = get("ch_work_canton"), get("ch_residence_canton"), get("ch_residence_country")
     qst_subject, qst_canton = get("ch_qst_subject"), get("ch_qst_canton")
     if not _valid_canton(work):
-        _block(blocked, "ch_work_canton", "no Swiss canton pack is Active, so no work canton can be used (CH-XX)")
+        _block(blocked, "ch_work_canton", "no Switzerland canton pack is Active, so no work canton can be used (CH-XX)")
     if not residence_country:
         _block(blocked, "ch_residence_country", "residence country is missing")
     elif residence_country == "CH" and not _valid_canton(residence):
@@ -1814,7 +1814,7 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
     # 13. pay frequency
     frequency = getattr(employee, "pay_frequency", None)
     if frequency != "Monthly":
-        _block(blocked, "ch_pay_frequency", f"Swiss payroll runs Monthly only (this employee is {frequency!r})")
+        _block(blocked, "ch_pay_frequency", f"Switzerland payroll runs Monthly only (this employee is {frequency!r})")
     return {"ready": not blocked, "blocked": blocked, "inputs": inputs}
 
 
@@ -2518,7 +2518,7 @@ def _canton_status(db: Session, canton: str, name: str, on: date, federal_params
 
 
 CH_GATES = {
-    "G1": "Statutory content — a Swiss payroll specialist signs off every federal value (needs_g1), the QST "
+    "G1": "Statutory content — a Switzerland payroll specialist signs off every federal value (needs_g1), the QST "
           "annual-model arithmetic and the earning classification",
     "G2": "Authority data — the published ESTV QST tariff files (on a verified ESTV record layout) and the "
           "canton data (FAK amounts, QST model) for every canton in scope",
@@ -2864,7 +2864,7 @@ def create_ch_correction(db: Session, organization_id: int, original_payslip_id:
     if item is None:
         raise NotFoundException("Payslip", original_payslip_id)
     if (item.country_code or "").upper() != "CH":
-        raise BadRequestException("CH corrections apply to Swiss payslips only.")
+        raise BadRequestException("CH corrections apply to Switzerland payslips only.")
     snapshot = item.ch_calculation_snapshot or {}
     if snapshot.get("correction"):
         raise BadRequestException("Correct the original payslip, not a correction delta.")
@@ -3281,7 +3281,7 @@ def generate_ch_lohnausweis(db: Session, organization_id: int, template_id: Opti
 
     effective = _ch_year_effective(db, organization_id, employee_id, year)
     if not effective:
-        raise BadRequestException("No committed Swiss payslips for this employee in the given year — "
+        raise BadRequestException("No committed Switzerland payslips for this employee in the given year — "
                                   "approve the payroll runs before generating the certificate.")
 
     box_map = ch_lohnausweis_box_map(db, date(year, 12, 31))
@@ -3821,7 +3821,7 @@ def build_ch_elm_submissions(db: Session, organization_id: int, year: int, month
             if on_from <= (run.pay_date or on_from) <= on_to]
     effective = _ch_effective_periods(rows)
     if not effective:
-        raise BadRequestException("No committed Swiss payslips in this period — nothing to file yet. "
+        raise BadRequestException("No committed Switzerland payslips in this period — nothing to file yet. "
                                   "Draft/Review runs are deliberately excluded.")
     profile = _ch_entity_profile_row(db, organization_id)
     emissions = []
@@ -4067,7 +4067,7 @@ def transmit_ch_elm_submission(db: Session, organization_id: int, submission_id:
         raise NotFoundException("ChElmSubmission", submission_id)
     if not CH_ELM_TRANSMIT_ENABLED:
         raise BadRequestException("ELM transmission is disabled (CH_ELM_TRANSMIT_ENABLED is False). The "
-                                  "platform opens no network connection to any Swiss authority; file through "
+                                  "platform opens no network connection to any Switzerland authority; file through "
                                   "the authority's own channel and record RECEIVE/REJECT manually.")
     raise BadRequestException("No ELM transmitter implementation is wired yet — leave CH_ELM_TRANSMIT_ENABLED "
                               "False.")

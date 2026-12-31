@@ -30,6 +30,9 @@ export const COLUMN_MAP = {
   "IFSC Code": "ifscCode",
   "PAN Number": "panNumber",
   "UAN": "uan",
+  // India (2026-12-31): optional annual Basic / HRA; blank uses the Payroll Policy split. Special Allowance is the rest.
+  "Annual Basic": "basic",
+  "Annual HRA": "hra",
 };
 
 // Accepted alternative headings ("Emp Name", "Mobile No.", "D.O.J.", "PAN No",
@@ -43,7 +46,7 @@ export const COLUMN_MAP = {
 // row for another country is flagged instead of imported.
 //
 // IFSC/PAN/UAN are India's dedicated columns, so only India's template has them.
-export const IN_DEDICATED_HEADERS = ["IFSC Code", "PAN Number", "UAN"];
+export const IN_DEDICATED_HEADERS = ["IFSC Code", "PAN Number", "UAN", "Annual Basic", "Annual HRA"];
 export const BASE_TEMPLATE_HEADERS = Object.keys(COLUMN_MAP)
   .filter((h) => h !== "Country")
   .filter((h) => !IN_DEDICATED_HEADERS.includes(h));
@@ -118,6 +121,8 @@ export function sampleRowFor(countryCode) {
     row["IFSC Code"] = "HDFC0001234";
     row["PAN Number"] = "ABCDE1234F";
     row["UAN"] = "101234567890";
+    row["Annual Basic"] = 600000;              // 50% of the sample CTC
+    row["Annual HRA"] = 240000;                // 20% of the sample CTC
   }
   for (const spec of countrySpecs(countryCode)) {
     const sample = complianceSampleFor(countryCode, spec);
@@ -146,6 +151,8 @@ export function instructionRowsFor(countryCode) {
     else if (base === "Employee ID") accepts = `Your own employee ID - up to ${EMPLOYEE_CODE_MAX_LENGTH} letters, digits and - _ / . Leave blank and the system creates one. An ID that matches an existing employee skips that row`;
     else if (base === "Account Holder Name") accepts = `Name on the salary account, up to ${BANK_TEXT_MAX_LENGTH} characters`;
     else if (base === "Bank Branch") accepts = `The bank's branch, up to ${BANK_TEXT_MAX_LENGTH} characters`;
+    else if (base === "Annual Basic") accepts = "Optional. ANNUAL Basic, e.g. 600000 or 6,00,000. Leave blank to use your Payroll Policy split (Basic % of Gross)";
+    else if (base === "Annual HRA") accepts = "Optional. ANNUAL HRA, e.g. 240000. Basic + HRA can't be more than the CTC; Special Allowance is the rest. Leave blank to use your Payroll Policy split";
     else if (base === "Phone") accepts = "Digits with the country code, e.g. +44 7700 900123 (a number without + is read as a number of this country)";
     else if (spec?.choices && spec.choices.every((c) => ["true", "false"].includes(c.toLowerCase()))) accepts = "Yes or No";
     else if (spec?.choices) accepts = `${[...new Set(spec.choices)].join(", ")} (any capitalisation)`;

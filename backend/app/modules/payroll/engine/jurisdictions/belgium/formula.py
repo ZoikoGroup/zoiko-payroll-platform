@@ -105,7 +105,7 @@ def _eval(node, variables: Mapping[str, Decimal], source: str, depth: int):
         args = [_eval(a, variables, source, nxt) for a in node.args]
         _numeric(*args)
         return _FUNCTIONS[node.func.id](args)
-    raise FormulaError(f"{type(node).__name__} is not allowed in a Belgian formula")
+    raise FormulaError(f"{type(node).__name__} is not allowed in a Belgium formula")
 
 
 def _numeric(*values) -> None:
@@ -150,7 +150,7 @@ def validate(text: str, names) -> None:
                ast.IfExp, ast.Call, ast.And, ast.Or, ast.Not, ast.USub, ast.UAdd, *_BINARY, *_COMPARE)
     for node in ast.walk(tree):
         if not isinstance(node, allowed):
-            raise FormulaError(f"{type(node).__name__} is not allowed in a Belgian formula")
+            raise FormulaError(f"{type(node).__name__} is not allowed in a Belgium formula")
         if isinstance(node, ast.Call) and (not isinstance(node.func, ast.Name) or node.func.id not in _FUNCTIONS
                                            or node.keywords):
             raise FormulaError("only min() and max() may be called")

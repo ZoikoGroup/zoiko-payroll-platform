@@ -127,7 +127,7 @@ export default function MexicoStatutoryProfilePanel({ employee, onClose }) {
             <ShieldAlert size={16} className="mt-0.5 shrink-0 text-warning" />
             <p className="text-[12px] text-foreground">
               Facts only. ISR, subsidy, SBC, IMSS and INFONAVIT amounts are computed by the server from the versions in
-              force on each pay date (Phase 5). Mexican payroll stays blocked until its release gates are signed.
+              force on each pay date (Phase 5). Mexico payroll stays blocked until its release gates are signed.
             </p>
           </div>
           <Messages error={recordError || error} notice={notice} />

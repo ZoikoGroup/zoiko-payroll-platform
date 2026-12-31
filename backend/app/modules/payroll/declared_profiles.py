@@ -221,7 +221,7 @@ def _nl() -> List[Declared]:
                  note="NO also needs the insurance exception code."),
         Declared("nl_insurance_exception_code", "Insurance exception code (when not insured)", "text"),
         Declared("nl_cross_border_status", "Cross-border / A1 status", "select", NL_CROSS_BORDER_STATUSES,
-                 note="NONE for an ordinary Dutch employee; BLOCKED stops payroll."),
+                 note="NONE for an ordinary Netherlands employee; BLOCKED stops payroll."),
         Declared("nl_contract_hours_per_week", "Contract hours per week", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
                  error="Contract hours per week must be a number such as 40."),
         Declared("nl_vacation_allowance_pct", "Vacation allowance (%)", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",

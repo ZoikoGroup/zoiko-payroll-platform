@@ -31,7 +31,7 @@ function SetUpCatalogue({ pack, onDone }) {
       <ErrorNote message={state.error} />
       <button type="button" onClick={submit} disabled={state.busy || !reason.trim()} data-testid="be-catalogue-setup-button"
         className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50">
-        {state.busy ? "Setting up…" : "Set up Belgian catalogue"}
+        {state.busy ? "Setting up…" : "Set up Belgium catalogue"}
       </button>
     </div>
   );
@@ -40,9 +40,9 @@ function SetUpCatalogue({ pack, onDone }) {
 export default function BECatalogueNotice({ pack, onDone }) {
   const draft = pack?.status === "Draft";
   return (
-    <Notice tone="info" title="This pack has no Belgian statutory rows yet." testId="be-no-catalogue">
+    <Notice tone="info" title="This pack has no Belgium statutory rows yet." testId="be-no-catalogue">
       <p>
-        {pack?.packId} v{pack?.version} holds none of the Belgian catalogue rows. Once the standard catalogue is set
+        {pack?.packId} v{pack?.version} holds none of the Belgium catalogue rows. Once the standard catalogue is set
         up (approved spec values filled, every other row empty), the remaining values can be added row by row or
         imported from a file. A saved value is in force; there is no signing step.
       </p>

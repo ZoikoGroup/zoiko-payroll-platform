@@ -12,7 +12,7 @@ export default function MXCfdiLifecycleTab() {
   return (
     <div className="space-y-4" data-testid="mx-cfdi-lifecycle">
       <section className={card}>
-        <h4 className="mb-2 text-[13px] font-bold text-foreground">CFDI lifecycle — all Mexican organisations</h4>
+        <h4 className="mb-2 text-[13px] font-bold text-foreground">CFDI lifecycle — all Mexico organisations</h4>
         <p className="text-[12px] text-foreground-muted">
           {data.total} document(s){counts.length ? ": " + counts.map(([k, v]) => `${k} ${v}`).join(" · ") : ""}.
           {" "}{data.unknownCount ?? data.unknown?.length ?? 0} UNKNOWN (awaiting a status query; the organization resolves them in its own workspace).

@@ -111,7 +111,7 @@ def test_add_band_row_needs_source_reason_and_fields(db, seeded, source):
         _add(db, seeded, "be_red_social_work_bonus", sourceDocumentId=source.id, minAmount="0", ratePct="1")
     with pytest.raises(BadRequestException, match="needs: ratePct or flatAmount"):
         _add(db, seeded, "be_red_social_work_bonus", reason="r", sourceDocumentId=source.id, minAmount="0")
-    with pytest.raises(BadRequestException, match="only to Belgian band"):
+    with pytest.raises(BadRequestException, match="only to Belgium band"):
         _add(db, seeded, "be_wage_rmmmg", reason="r", sourceDocumentId=source.id, minAmount="0", ratePct="1")
     with pytest.raises(BadRequestException, match="negative"):
         _add(db, seeded, "be_red_social_work_bonus", reason="r", sourceDocumentId=source.id, minAmount="-1",

@@ -536,7 +536,7 @@ def _profile_for(ctx: Ctx, country: str):
 
 
 @requirement(key="se.employee.tax_profile", country="SE", level="employee", category="EMP",
-             label="Swedish tax profile (tax status, income role, tax table and column)",
+             label="Sweden tax profile (tax status, income role, tax table and column)",
              fix=_employee_profile_fix("se_tax_status", "Employee form / import / fill-in sheet: Tax status, Income role, Tax table, Tax column"),
              description="The withholding resolver needs the Skatteverket tax decision facts; never assumed.")
 def _se_tax_profile(ctx: Ctx):
@@ -545,15 +545,15 @@ def _se_tax_profile(ctx: Ctx):
 
 
 @requirement(key="it.employee.statutory_profile", country="IT", level="employee", category="EMP",
-             label="Italian statutory profile (worker class, contract, TFR, tax domicile)",
+             label="Italy statutory profile (worker class, contract, TFR, tax domicile)",
              fix=_employee_profile_fix("it_worker_class", "Employee form / import / fill-in sheet, or the Italy panel on the employee page"),
              description="INPS class, TFR destination and the regional / municipal surcharge come from this profile.")
 def _it_statutory_profile(ctx: Ctx):
-    return None if _profile_for(ctx, "IT") is not None else "no Italian statutory profile in force for the pay date"
+    return None if _profile_for(ctx, "IT") is not None else "no Italy statutory profile in force for the pay date"
 
 
 @requirement(key="it.employee.tax_domicile", country="IT", level="employee", category="EMP",
-             label="Italian tax domicile with surtax content (region and comune)",
+             label="Italy tax domicile with surtax content (region and comune)",
              fix=_employee_profile_fix("it_tax_domicile_region",
                                        "Employees → Update Employees (Region / Comune), the fill-in sheet, or the Italy panel"),
              description="The regional and municipal surtax are read for the TAX DOMICILE; only domiciles with surtax content in "
@@ -689,9 +689,9 @@ def _it_inps_worker_class(ctx: Ctx):
 
 
 @requirement(key="ch.employee.payroll_inputs", country="CH", level="employee", category="EMP",
-             label="Swiss payroll inputs (work canton, tax at source, packs, earning classification)",
+             label="Switzerland payroll inputs (work canton, tax at source, packs, earning classification)",
              fix=Fix(ORG_SCREEN, "The Switzerland panel on the employee page (or the employee form / import), and "
-                                 "Payroll > Compliance Centre > Swiss Employer Profile", path="/payroll/compliances?tab=ch",
+                                 "Payroll > Compliance Centre > Switzerland Employer Profile", path="/payroll/compliances?tab=ch",
                      who="org admin"),
              description="Exactly what the Swiss payroll run checks before calculating (switzerland_service."
                          "resolve_ch_calc_inputs): only what still blocks this employee, in its own words. Missing facts "
@@ -729,7 +729,7 @@ def _nl_effective(ctx: Ctx):
 
 
 @requirement(key="nl.employee.profile_facts", country="NL", level="employee", category="EMP",
-             label="Dutch profile facts that stop payroll (cross-border / A1 case, GREEN table)",
+             label="Netherlands profile facts that stop payroll (cross-border / A1 case, GREEN table)",
              fix=_employee_profile_fix("nl_cross_border_status", _NL_FIX),
              description="An unsupported cross-border case or a GREEN-table payment is never calculated in this release.")
 def _nl_profile_facts(ctx: Ctx):
@@ -1164,7 +1164,7 @@ def _za_profile(ctx: Ctx):
              description="za_statutory_profile: no South African statutory profile version is in force for the pay date (resolved by the engine's own resolver). "
                          "Calculated on a default profile until it is entered (skip-and-continue, 2026-12-14).")
 def _za_statutory_profile(ctx: Ctx):
-    return None if _za_profile(ctx) is not None else ("no South African statutory profile in force for the pay date: calculated on the defaults until "
+    return None if _za_profile(ctx) is not None else ("no South Africa statutory profile in force for the pay date: calculated on the defaults until "
                                                       "they are entered (resident, standard employment, no medical scheme, UIF contributing)")
 
 
@@ -1469,12 +1469,12 @@ def _au_payg_bands(ctx: Ctx):
         return None
     if any(getattr(sl, "rule_type", None) == "AU_PAYG_COEFFICIENT" for sl in slabs):
         return None
-    return (f"No Australian PAYG bands in force for {rate_date} - the Active Australian pack does not cover it. Enter and sign off a "
+    return (f"No Australia PAYG bands in force for {rate_date} - the Active Australia pack does not cover it. Enter and sign off a "
             "pack whose effective dates include this date before running payroll.")
 
 
 REQUIREMENTS.append(Requirement(
-    key="au.pack.payg_bands", country="AU", level="pack", category="PACK", label="Australian PAYG Schedule 1 bands for the pay date",
+    key="au.pack.payg_bands", country="AU", level="pack", category="PACK", label="Australia PAYG Schedule 1 bands for the pay date",
     fix=_super_admin("australia", "Compliance > Australia > PAYG: enter and sign off the Schedule 1 coefficient bands whose dates include the pay date"),
     check=_au_payg_bands,
     description="The engine refuses a resident employee on Scale 1/2 when no PAYG band is in force for the pay date (it never returns $0)."))
@@ -1500,7 +1500,7 @@ def _my_pcb_gap(ctx: Ctx):
         pcb.compute(_ProbePack())
     except _SpecBlocked as exc:
         code, reason = exc.args
-        return f"{code}: {reason}. Waiting on the HASiL PCB specification: every Malaysian payslip on which PCB applies is refused until it is implemented."
+        return f"{code}: {reason}. Waiting on the HASiL PCB specification: every Malaysia payslip on which PCB applies is refused until it is implemented."
     except Exception:                                   # a real implementation needs real inputs: it is no longer the stub
         return None
     return None
@@ -1643,7 +1643,7 @@ def _sa_statutory_profile(ctx: Ctx):
 
 REQUIREMENTS.append(Requirement(
     key="sa.employee.statutory_profile", country="SA", level="employee", category="EMP",
-    label="Saudi GOSI facts (worker class or National ID / Iqama; supported worker category)",
+    label="Saudi Arabia GOSI facts (worker class or National ID / Iqama; supported worker category)",
     fix=_employee_profile_fix("sa_worker_class", "Employee form / import / bulk edit: National ID / Iqama and its type "
                                                  "(or the worker class SAUDI / NON_SAUDI) - or the Saudi Arabia panel on "
                                                  "the employee page"),

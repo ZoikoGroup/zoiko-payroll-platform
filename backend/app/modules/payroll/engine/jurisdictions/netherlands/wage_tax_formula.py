@@ -131,7 +131,7 @@ def parameters_for(tax_year: int, age_group: str) -> Dict[str, Decimal]:
     year = WAGE_TAX_PARAMETERS.get(tax_year)
     if year is None:
         raise WageTaxFormulaError(f"no official Rekenvoorschriften parameters for tax year {tax_year} - add that "
-                                  f"year's Belastingdienst annex before running Dutch payroll for it")
+                                  f"year's Belastingdienst annex before running Netherlands payroll for it")
     if age_group not in year:
         raise WageTaxFormulaError(f"unknown age group {age_group!r} (expected one of {AGE_GROUPS})")
     return year[age_group]

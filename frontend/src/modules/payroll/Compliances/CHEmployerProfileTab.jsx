@@ -60,7 +60,7 @@ export default function CHEmployerProfileTab() {
         setSchemes(Array.isArray(schemes) ? schemes : []);
         setForm(fromCurrent(prof?.current));
       })
-      .catch((e) => { if (live) setError(e?.message || "Failed to load the Swiss employer profile."); })
+      .catch((e) => { if (live) setError(e?.message || "Failed to load the Switzerland employer profile."); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, []);
@@ -115,7 +115,7 @@ export default function CHEmployerProfileTab() {
       setForm(fromCurrent(p?.current));
       setSaved(true);
     } catch (e) {
-      setError(e?.message || "Failed to save the Swiss employer profile.");
+      setError(e?.message || "Failed to save the Switzerland employer profile.");
     } finally {
       setSaving(false);
     }
@@ -134,10 +134,10 @@ export default function CHEmployerProfileTab() {
     <div className="space-y-5">
       <div className="bg-surface border border-border rounded-[18px] p-5 space-y-4">
         <div>
-          <h3 className="text-[15px] font-bold text-foreground">Swiss employer profile</h3>
+          <h3 className="text-[15px] font-bold text-foreground">Switzerland employer profile</h3>
           <p className="mt-1 text-[12px] text-foreground-muted">
             UID, seat canton, canton QST registrations and the assigned compensation-office (AHV) and FAK fund
-            schemes. Swiss statutory rates are looked up from LIVE platform schemes/tariffs — there is no national
+            schemes. Switzerland statutory rates are looked up from LIVE platform schemes/tariffs — there is no national
             rate to enter here. Saving opens a new profile version; readiness is recomputed server-side.
           </p>
         </div>
@@ -250,7 +250,7 @@ export default function CHEmployerProfileTab() {
             ))}
           </ul>
           <p className="text-[11px] text-foreground-muted">
-            Complete employer facts do not switch on Swiss payroll by themselves: the platform&apos;s statutory content
+            Complete employer facts do not switch on Switzerland payroll by themselves: the platform&apos;s statutory content
             for the employee&apos;s canton must also pass its release gates.
           </p>
         </div>

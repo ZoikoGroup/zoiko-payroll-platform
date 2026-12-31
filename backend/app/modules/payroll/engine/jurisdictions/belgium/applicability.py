@@ -105,7 +105,7 @@ def _check_list(c: _Collector, pack: BePack, key: str, value: str, code: str, wh
 
 def _employer(c: _Collector, pack: BePack, registration, on: date) -> Optional[dict]:
     if registration is None:
-        c.block(E.REGISTRATION_MISSING, "no Belgian employer registration is on record for this employer")
+        c.block(E.REGISTRATION_MISSING, "no Belgium employer registration is on record for this employer")
         return None
     if not _active_in_force(registration, on):
         c.block(E.REGISTRATION_NOT_ACTIVE, "the employer registration is not ACTIVE on the pay date "
@@ -126,7 +126,7 @@ def _employer(c: _Collector, pack: BePack, registration, on: date) -> Optional[d
 
 def _worker(c: _Collector, pack: BePack, profile, on: date, pay_frequency) -> Optional[dict]:
     if profile is None:
-        c.block(E.PROFILE_MISSING, "no Belgian worker statutory profile is on record")
+        c.block(E.PROFILE_MISSING, "no Belgium worker statutory profile is on record")
         return None
     if not _active_in_force(profile, on):
         c.block(E.PROFILE_NOT_ACTIVE, "the worker profile is not ACTIVE on the pay date (four-eyes approval required)")
@@ -173,7 +173,7 @@ def _agreement(c: _Collector, agreement, classification, on: date, line: str) ->
         c.block(E.keyed(E.AGREEMENT_INVALID, line), "the linked agreement is not a Belgian Joint Committee pack")
         return None
     if upper(field(agreement, "jurisdiction_country")) != "BE":
-        c.block(E.keyed(E.AGREEMENT_INVALID, line), "the linked agreement is not a Belgian agreement")
+        c.block(E.keyed(E.AGREEMENT_INVALID, line), "the linked agreement is not a Belgium agreement")
     if upper(field(agreement, "status")) != "ACTIVE" or not in_window(field(agreement, "effective_from"),
                                                                         field(agreement, "effective_to"), on):
         c.block(E.keyed(E.AGREEMENT_INVALID, line), "the linked Joint Committee agreement is not Active on the pay date")

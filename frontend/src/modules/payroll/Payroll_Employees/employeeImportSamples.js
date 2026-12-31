@@ -8,6 +8,8 @@
 export const COMPLIANCE_SAMPLE_VALUES = {
   esi_number: "1234567890",
   tax_regime: "New",
+  guardian_name: "Rajesh Mehta",
+  guardian_relationship: "Father",
   ssn: "123-45-6789",
   flsa_status: "Exempt",
   w4_filing_status: "Single",

@@ -77,7 +77,7 @@ export default function ITBandFormModal({ pack, slab, initial = {}, defaultTable
   }
 
   return (
-    <Modal title={`${slab ? "Edit" : "Add"} Italian tax band`} onClose={onClose} maxWidth="max-w-2xl">
+    <Modal title={`${slab ? "Edit" : "Add"} Italy tax band`} onClose={onClose} maxWidth="max-w-2xl">
       <div className="space-y-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div><label className={labelClass} htmlFor="it-band-rule">Band type</label>

@@ -15,7 +15,7 @@ export default function BREmployerReadiness({ readiness, gates }) {
         <span className="font-semibold text-foreground">LIVE:</span>
         <Badge value={readiness.liveEligible ? "PASS" : "BLOCKED"} />
         <span className="text-foreground-muted">
-          {readiness.liveEligible ? "every item passes and every gate is signed" : "not eligible — Brazilian payroll stays blocked until G1–G8 are signed"}
+          {readiness.liveEligible ? "every item passes and every gate is signed" : "not eligible — Brazil payroll stays blocked until G1–G8 are signed"}
         </span>
       </div>
       <Table rows={readiness.items} rowKey={(r) => `${r.key}-${JSON.stringify(r.scope)}`} columns={[

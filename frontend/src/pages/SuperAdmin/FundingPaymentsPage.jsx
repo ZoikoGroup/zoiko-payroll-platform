@@ -43,7 +43,7 @@ function SuppressedChip() {
 function EmployerCost({ amount, countryCode, explicitCurrency }) {
   if ((countryCode || "").toUpperCase() === "MX") {
     return (
-      <span title="Mexican employer cost (IMSS, INFONAVIT, state ISN) is not part of this shared total">—</span>
+      <span title="Mexico employer cost (IMSS, INFONAVIT, state ISN) is not part of this shared total">—</span>
     );
   }
   return <Money amount={amount} countryCode={countryCode} explicitCurrency={explicitCurrency} />;

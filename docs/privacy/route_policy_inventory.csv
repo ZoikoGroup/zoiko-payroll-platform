@@ -1489,8 +1489,8 @@ GET,/api/super-admin/compliance/belgium/packs/{pack_row_id}/signing-status,platf
 POST,/api/super-admin/compliance/belgium/packs/{pack_row_id}/slab-rows/{key},platform,create,slab-rows,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/belgium/report-templates/seed,platform,create,seed,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/belgium/seed-draft,platform,create,seed-draft,super_admin,platform,,,,no,
-GET,/api/super-admin/compliance/brazil/employees,worker,read,employees,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_employees,yes,"lists Brazilian employees (names, codes) of one organization"
-GET,/api/super-admin/compliance/brazil/employees/{employee_id},worker,read,employees,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_employees,yes,"one Brazilian employee's statutory profile, dependants, alimony and VT (Phase 4)"
+GET,/api/super-admin/compliance/brazil/employees,worker,read,employees,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_employees,yes,"lists Brazil employees (names, codes) of one organization"
+GET,/api/super-admin/compliance/brazil/employees/{employee_id},worker,read,employees,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_employees,yes,"one Brazil employee's statutory profile, dependants, alimony and VT (Phase 4)"
 GET,/api/super-admin/compliance/brazil/employer-readiness,platform,read,employer-readiness,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/brazil/employer-readiness/summary,platform,read,summary,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/brazil/employers,platform,read,employers,super_admin,platform,,,,no,
@@ -1722,8 +1722,8 @@ GET,/api/super-admin/compliance/mexico/earning-classifications,platform,read,ear
 POST,/api/super-admin/compliance/mexico/earning-classifications,platform,create,earning-classifications,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/mexico/earning-classifications/{classification_id}/approve,platform,approve,approve,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/mexico/earning-classifications/{classification_id}/archive,platform,create,archive,super_admin,platform,,,,no,
-GET,/api/super-admin/compliance/mexico/employees,worker,read,employees,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_employees,yes,"lists Mexican employees (names, codes) of one organization"
-GET,/api/super-admin/compliance/mexico/employees/{employee_id},worker,read,employees,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_employees,yes,one Mexican employee's record and readiness
+GET,/api/super-admin/compliance/mexico/employees,worker,read,employees,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_employees,yes,"lists Mexico employees (names, codes) of one organization"
+GET,/api/super-admin/compliance/mexico/employees/{employee_id},worker,read,employees,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_employees,yes,one Mexico employee's record and readiness
 GET,/api/super-admin/compliance/mexico/employer-readiness,platform,read,employer-readiness,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/mexico/employer-readiness/summary,aggregate,read,summary,super_admin,platform,,,,yes,reviewed: per-gate employer readiness counts only; no worker row or identity is returned
 GET,/api/super-admin/compliance/mexico/employers,platform,read,employers,super_admin,platform,,,,no,

@@ -180,7 +180,7 @@ def be_payslip_snapshot(item) -> dict:
                      employee_id=getattr(item, "employee_id", None))
         raise HTTPException(status.HTTP_409_CONFLICT, detail={
             "code": BE_PAYSLIP_PDF_NO_SNAPSHOT,
-            "message": "This Belgian payslip has no frozen Belgian calculation, so no PDF is produced "
+            "message": "This Belgium payslip has no frozen Belgium calculation, so no PDF is produced "
                        "(a generic layout would omit the §11 content). Recalculate the run."})
     return snapshot
 
@@ -271,7 +271,7 @@ def draw_be_details_page(c, snapshot: dict, data: dict, total_deductions, width:
         story += [P(section, heading), grid(["Description", "Amount"], body, None, [144 * mm, 38 * mm])]
 
     story += [Spacer(1, 6),
-              P(f"Belgian payslip (spec §11) - document version {(snapshot or {}).get('documentVersion') or '-'}. "
+              P(f"Belgium payslip (spec §11) - document version {(snapshot or {}).get('documentVersion') or '-'}. "
                 "Employer contributions and obligations are paid by the employer and are not deducted from your pay. "
                 "Computer-generated payslip.", small)]
 

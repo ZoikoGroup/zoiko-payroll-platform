@@ -351,7 +351,7 @@ def standard_records(registration, profile, classifications, schedules, note, de
                         "employer_category_code": STANDARD_EMPLOYER_CATEGORY,
                         "onss_special_160_status": STANDARD_FACTS["special_160"],
                         "effective_from": None, "effective_to": None}
-        note("RECORD:employer_registration", "no Belgian employer registration: ordinary employer (category 000, "
+        note("RECORD:employer_registration", "no Belgium employer registration: ordinary employer (category 000, "
                                              "1.60 % special contribution not applied)")
     else:
         registration = dict(registration)
@@ -373,7 +373,7 @@ def standard_records(registration, profile, classifications, schedules, note, de
                                             f"{STANDARD_WORKER_CODES.get(category, '495')}"),
                    "residency": STANDARD_FACTS["residency"], "special_status": None,
                    "pay_basis": STANDARD_FACTS["pay_basis"], "effective_from": None, "effective_to": None}
-        note("RECORD:worker_profile", "no Belgian worker profile: resident, salaried (facts from the employee record "
+        note("RECORD:worker_profile", "no Belgium worker profile: resident, salaried (facts from the employee record "
                                       "or the standard)")
     else:
         profile = dict(profile)

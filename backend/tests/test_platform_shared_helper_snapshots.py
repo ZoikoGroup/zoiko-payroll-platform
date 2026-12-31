@@ -91,11 +91,15 @@ def _check(name, observed):
     now = date.today().isoformat()
     expected = json.dumps(recorded[name], sort_keys=True, ensure_ascii=False)
     actual = json.dumps(observed, sort_keys=True, ensure_ascii=False)
-    if then:
-        expected = expected.replace(then, "<run-date>")
+    # Both dates are masked on BOTH sides: on a day that equals a recorded date (2026-12-31 is also the pack's
+    # effectiveTo) a one-sided mask turned that date into "<run-date>" on one side only.
+    for day in (then, now):
+        if day:
+            expected = expected.replace(day, "<run-date>")
+            actual = actual.replace(day, "<run-date>")
     # Summaries report the code's Alembic head; a later, unrelated migration is
     # not a behaviour change of these helpers, so revision ids are masked.
-    actual = _REVISION.sub("<alembic-revision>", actual.replace(now, "<run-date>"))
+    actual = _REVISION.sub("<alembic-revision>", actual)
     expected = _REVISION.sub("<alembic-revision>", expected)
     assert actual == expected, name
 

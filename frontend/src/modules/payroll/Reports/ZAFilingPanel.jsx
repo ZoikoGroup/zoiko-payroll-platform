@@ -79,7 +79,7 @@ function Emp201Section({ onRecorded }) {
   const load = () => run(async () => setPreview(await previewZaEmp201(month)), null);
   return (
     <Section testId="za-emp201" title="EMP201 — monthly declaration"
-      hint="Built from approved (committed) payroll only. Due on the 7th of the following month, moved to the preceding business day; without a South African public-holiday calendar the due date is blocked, never assumed.">
+      hint="Built from approved (committed) payroll only. Due on the 7th of the following month, moved to the preceding business day; without a South Africa public-holiday calendar the due date is blocked, never assumed.">
       <div className="flex flex-wrap items-end gap-3">
         <label className={labelCls}>Month<input type="month" className={input} value={month} onChange={(e) => setMonth(e.target.value)} /></label>
         <button type="button" className={btn} disabled={state.busy} onClick={load}>Preview</button>

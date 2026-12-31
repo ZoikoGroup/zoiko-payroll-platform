@@ -80,7 +80,7 @@ def _belgian_pack(db: Session, pack_row_id: int):
 
     pack = db.get(JurisdictionPack, int(pack_row_id))
     if pack is None or str(pack.jurisdiction_country or "").upper() not in ("BE", "BELGIUM"):
-        raise NotFoundException("Belgian pack")
+        raise NotFoundException("Belgium pack")
     return pack
 
 
@@ -221,7 +221,7 @@ def be_onss_register_rate_file(db: Session, pack_row_id: int, data: dict, actor_
 def _file(db: Session, file_id: int):
     row = db.get(_models().PayrollBeOnssRateFile, int(file_id))
     if row is None:
-        raise NotFoundException("Belgian ONSS rate file")
+        raise NotFoundException("Belgium ONSS rate file")
     return row
 
 
@@ -380,7 +380,7 @@ def be_onss_add_type_rule(db: Session, pack_row_id: int, data: dict, actor_id) -
 def be_onss_sign_type_rule(db: Session, rule_id: int, reason, actor_id) -> object:
     rule = db.get(_models().PayrollBeOnssTypeRule, int(rule_id))
     if rule is None:
-        raise NotFoundException("Belgian ONSS type rule")
+        raise NotFoundException("Belgium ONSS type rule")
     reason = _reason(reason)
     if rule.status != "PENDING":
         raise BadRequestException("The type rule is already signed.")

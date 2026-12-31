@@ -1424,7 +1424,7 @@ def _employee_exceptions_item(db: Session, org_id: int, on: date, estabs, regs, 
     exceptions = [p for p in profiles if p.mx_identifier_validation_status != "VALID"]
     items.append(_item("employee_exceptions", "H", "Employees with blocking exceptions",
                        NOT_STARTED if not profiles else (BLOCKED if exceptions else PASS),
-                       "no Mexican employee assigned to this employer" if not profiles
+                       "no Mexico employee assigned to this employer" if not profiles
                        else f"{len(exceptions)} of {len(profiles)} employee(s) with identifier exceptions", []))
 
 

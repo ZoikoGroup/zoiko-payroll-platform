@@ -40,7 +40,8 @@ PINNED = {
     # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".
     "HK": "fe67a47762f305a9c10cc7743ad277faa4840c1d686e774d40ff69695e49c544",
     "SG": "96ed1c64e6395a8874d5e3ad9de1392aaa9aebbcf0477c3eb768ec75f07722a6",
-    "IN": "ff7312a103c5af52e07dd95b21f69425247f6f4ca2d539f64b2563b1f26a261d",
+    # IN re-recorded 2026-12-31: India has its own payslip layout (ZP-IN-PSL-001, india_payslip_pdf.py), in the Vera font like the others.
+    "IN": "a7aae30982d73c02d8a93a8222e5bb0f33e41cb4e73d26d17d76c9a31e397b97",
     # NL re-recorded 2026-12-13 (QA bug 11): Dutch money style (€ 3.500,00, 3.000,00), same as the screen and run preview.
     "NL": "c6e95e833e24c240b0eefb2a1f8e7fceeaf037177c5853bd19260f099565b23d",
 }
@@ -72,7 +73,14 @@ def _render(db, organization, country, monkeypatch):
     # font under these names. Unbind them for this test; monkeypatch restores them.
     from reportlab.pdfbase import pdfmetrics
 
-    names = ("RupeeFont", "RupeeFont-Bold")
+    # The India layout takes its font from pdf_fonts (own names, found once per process): the same Vera font there.
+    from app.modules.payroll import pdf_fonts
+
+    monkeypatch.setattr(pdf_fonts, "_candidates",
+                        lambda: [(os.path.join(fonts, "Vera.ttf"), os.path.join(fonts, "VeraBd.ttf"))])
+    monkeypatch.setattr(pdf_fonts, "_searched", False)
+    monkeypatch.setattr(pdf_fonts, "_registered", None)
+    names = ("RupeeFont", "RupeeFont-Bold", pdf_fonts.REGULAR, pdf_fonts.BOLD)
     had = {name for name in names if name in pdfmetrics._fonts}
     for name in names:
         monkeypatch.delitem(pdfmetrics._fonts, name, raising=False)

@@ -402,7 +402,7 @@ def correct_filing(db: Session, original, payload: dict, run_ids, actor_id, kind
 def _employer(db: Session, organization_id: int, legal_entity_id, on: date) -> dict:
     reg = be._be_registration_for(db, organization_id, legal_entity_id, on)
     if reg is None or reg.status not in (be.STATUS_ACTIVE, be.STATUS_SUPERSEDED):
-        _conflict("BE_EMPLOYER_NOT_REGISTERED", "no ACTIVE Belgian employer registration is in force for the period.")
+        _conflict("BE_EMPLOYER_NOT_REGISTERED", "no ACTIVE Belgium employer registration is in force for the period.")
     onss = None
     if reg.onss_number_vault_id:
         vault = db.get(be._models().PayrollBeIdentifierVault, reg.onss_number_vault_id)
@@ -459,7 +459,7 @@ def build_be_dimona_events(db: Session, organization_id: int, employee_id: int, 
     employee = be._employee(db, organization_id, employee_id)
     lines = [ln for ln in _dimona_lines(db, organization_id, employee.id) if line is None or ln.employment_line == line]
     if not lines:
-        _conflict("BE_DIMONA_NO_LINE", "the employee has no ACTIVE Belgian employment line.")
+        _conflict("BE_DIMONA_NO_LINE", "the employee has no ACTIVE Belgium employment line.")
     entity = getattr(employee, "legal_entity_id", None)
     out = []
     for ln in lines:
@@ -620,7 +620,7 @@ def build_be_dmfa(db: Session, organization_id: int, quarter: str, legal_entity_
     key = quarter_key(start)
     entries = _entries(db, organization_id, legal_entity_id, start, end, ONSS_LEDGER, by_source_period=True)
     if not entries:
-        _conflict("BE_NO_COMMITTED_PAYROLL", f"no committed Belgian payroll in {key} for this employer.")
+        _conflict("BE_NO_COMMITTED_PAYROLL", f"no committed Belgium payroll in {key} for this employer.")
     employer = _employer(db, organization_id, legal_entity_id, end)
     demo_items: list = []
     employer_by_item = _employer_contributions(db, {e.payslip_item_id for e in entries if e.payslip_item_id},
@@ -705,7 +705,7 @@ def build_be_withholding(db: Session, organization_id: int, period: str, legal_e
                   f"{'YYYYQn' if frequency == 'QUARTERLY' else 'YYYY-MM'} period.")
     entries = _entries(db, organization_id, legal_entity_id, start, end, TAX_LEDGER)
     if not entries:
-        _conflict("BE_NO_COMMITTED_PAYROLL", f"no committed Belgian payroll in {period} for this employer.")
+        _conflict("BE_NO_COMMITTED_PAYROLL", f"no committed Belgium payroll in {period} for this employer.")
     sums = {a: ZERO for a in TAX_LEDGER}
     employees = set()
     for e in entries:
@@ -744,7 +744,7 @@ def build_be_belcotax(db: Session, organization_id: int, income_year: int, legal
     be._legal_entity(db, organization_id, legal_entity_id)
     entries = _entries(db, organization_id, legal_entity_id, date(year, 1, 1), date(year, 12, 31), FICHE_LEDGER)
     if not entries:
-        _conflict("BE_NO_COMMITTED_PAYROLL", f"no committed Belgian payroll in {year} for this employer.")
+        _conflict("BE_NO_COMMITTED_PAYROLL", f"no committed Belgium payroll in {year} for this employer.")
     employer = _employer(db, organization_id, legal_entity_id, date(year, 12, 31))
     per, mine = {}, {}
     for e in entries:
@@ -898,7 +898,7 @@ def _obligation(db: Session, organization_id: int, obligation_id: int):
     O = _obligation_model()
     row = db.query(O).filter(O.id == obligation_id, O.organization_id == organization_id).first()
     if row is None:
-        raise NotFoundException("Belgian obligation")
+        raise NotFoundException("Belgium obligation")
     return row
 
 
@@ -956,7 +956,7 @@ def reconcile_be_obligation(db: Session, organization_id: int, obligation_id: in
         _conflict("BE_OBLIGATION_NOT_PAID", f"the obligation is {row.status}; only a PAID obligation is reconciled.")
     if db.query(V.id).filter(V.obligation_id == row.id, V.status == "OPEN").first():
         _conflict("BE_VARIANCE_OPEN", "resolve the open variances first.")
-    require_four_eyes(row.created_by_id, actor_id, "Reconciling a Belgian obligation", db=db,
+    require_four_eyes(row.created_by_id, actor_id, "Reconciling a Belgium obligation", db=db,
                       entity_type="be_obligation", entity_id=row.id, current_status=row.status)
     row.status, row.reconciled_by_id, row.reconciled_at = "RECONCILED", actor_id, datetime.utcnow()
     db.flush()
@@ -982,7 +982,7 @@ def resolve_be_variance(db: Session, organization_id: int, variance_id: int, res
     V = be._models().PayrollBeReconciliationVariance
     row = db.query(V).filter(V.id == variance_id, V.organization_id == organization_id).first()
     if row is None:
-        raise NotFoundException("Belgian reconciliation variance")
+        raise NotFoundException("Belgium reconciliation variance")
     text = be._reason(resolution)
     if row.status == "RESOLVED":
         return row
@@ -1015,7 +1015,7 @@ def _filing(db: Session, organization_id: int, filing_id: int):
     F = _model()
     row = db.query(F).filter(F.id == filing_id, F.organization_id == organization_id).first()
     if row is None:
-        raise NotFoundException("Belgian filing")
+        raise NotFoundException("Belgium filing")
     return row
 
 
@@ -1031,7 +1031,7 @@ def validate_be_filing(db: Session, organization_id: int, filing_id: int, actor_
     mapping / XSD errors)."""
     row = _filing(db, organization_id, filing_id)
     if row.status not in EDITABLE:
-        raise BadRequestException("Only a DRAFT or VALIDATED Belgian filing is validated.")
+        raise BadRequestException("Only a DRAFT or VALIDATED Belgium filing is validated.")
     on = _today(submission_date)
     _verify_hash(row)
     version, schema_row, why = schema_for(db, organization_id, row.form_code, on)
@@ -1078,9 +1078,9 @@ def approve_be_filing(db: Session, organization_id: int, filing_id: int, actor_i
     if row.status == "APPROVED" and row.approved_by_id == actor_id:
         return row
     if row.status != "VALIDATED":
-        raise BadRequestException("Only a VALIDATED Belgian filing can be approved.")
+        raise BadRequestException("Only a VALIDATED Belgium filing can be approved.")
     _verify_hash(row)
-    require_four_eyes(row.created_by_id, actor_id, "Approving a Belgian filing", db=db, entity_type="be_filing",
+    require_four_eyes(row.created_by_id, actor_id, "Approving a Belgium filing", db=db, entity_type="be_filing",
                       entity_id=row.id, current_status=row.status)
     _schema_still_in_force(db, row, _today(on))
     row.status, row.approved_by_id, row.approved_at = "APPROVED", actor_id, datetime.utcnow()
@@ -1094,7 +1094,7 @@ def transmit_be_filing(db: Session, organization_id: int, filing_id: int, actor_
     row = _filing(db, organization_id, filing_id)
     _be_refuse_demo_filing(row, "transmitted")
     if row.status != "APPROVED":
-        raise BadRequestException("Only an APPROVED Belgian filing can be transmitted.")
+        raise BadRequestException("Only an APPROVED Belgium filing can be transmitted.")
     renderer = RENDERERS.get((row.form_code, row.schema_version))
     document = renderer(row.payload) if renderer else b""
     return adapter_for(row.authority).transmit(row, document)
@@ -1117,7 +1117,7 @@ def record_be_filing_submission(db: Session, organization_id: int, filing_id: in
         _conflict("BE_FILING_ALREADY_SUBMITTED", "this filing was already submitted under another reference; "
                   "a retransmission is a new version or a correction.")
     if row.status != "APPROVED":
-        raise BadRequestException("Only an APPROVED Belgian filing can be submitted.")
+        raise BadRequestException("Only an APPROVED Belgium filing can be submitted.")
     _verify_hash(row)
     _schema_still_in_force(db, row, _today(on))
     row.status, row.submission_ref, row.mandate_ref = "TRANSMITTED", ref, mandate
@@ -1148,7 +1148,7 @@ def record_be_filing_response(db: Session, organization_id: int, filing_id: int,
             return row                                                     # idempotent retry
         _conflict("BE_FILING_ALREADY_ANSWERED", "the authority's response is already recorded and is immutable.")
     if row.status != "TRANSMITTED":
-        raise BadRequestException("Only a TRANSMITTED Belgian filing can receive the authority's response.")
+        raise BadRequestException("Only a TRANSMITTED Belgium filing can receive the authority's response.")
     row.status, row.receipt_ref, row.responded_at = outcome, receipt, datetime.utcnow()
     row.response = {"outcome": outcome, "receiptRef": receipt,
                     "message": str(payload.get("message") or "")[:300] or None}

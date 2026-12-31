@@ -39,7 +39,7 @@ export default function BRGoldenVectorsTab() {
           {result.status === "NO_REAL_CASES" && (
             <p className="mb-2 text-[12px] text-foreground-muted">
               No golden vectors are committed yet (they arrive with the Phase 5 engine). This is not a pass — a
-              Brazilian pack cannot go Active until a run reports PASS.
+              Brazil pack cannot go Active until a run reports PASS.
             </p>
           )}
           <Table rows={failureRows} empty={result.status === "NO_REAL_CASES"

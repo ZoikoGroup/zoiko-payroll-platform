@@ -39,7 +39,7 @@ function NetherlandsTab(props) {
 const TABS = [
   { key: "fr", label: "France", countryLabel: "FR", countries: ["FR"], render: (p) => <FranceTab {...p} /> },
   { key: "de", label: "Germany accident insurance", countryLabel: "DE", countries: ["DE"], render: (p) => <GermanyAccidentTab {...p} /> },
-  { key: "sa", label: "Saudi GOSI", countryLabel: "SA", countries: ["SA"], render: (p) => <SaudiGosiTab {...p} /> },
+  { key: "sa", label: "Saudi Arabia GOSI", countryLabel: "SA", countries: ["SA"], render: (p) => <SaudiGosiTab {...p} /> },
   { key: "nl", label: "Netherlands", countryLabel: "NL", countries: ["NL"], render: (p) => <NetherlandsTab {...p} /> },
   { key: "ch", label: "Switzerland preview", countryLabel: "CH", countries: ["CH"], render: (p) => <SwitzerlandPreviewTab {...p} /> },
   { key: "us", label: "Employer tax profiles", countryLabel: "US", countries: ["US", "CA", "AU"],

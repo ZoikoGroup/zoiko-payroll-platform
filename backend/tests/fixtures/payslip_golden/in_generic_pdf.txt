@@ -1,60 +1,77 @@
-GOLDEN CO
+Issued by Golden Co · Powered by Zoiko Payroll
+Generated <time> · Payslip GPSL00001 · Page 1
+Golden Co
+ MONTHLY PAYSLIP
+ INDIA · NOVEMBER 2026
 1 Test Street
-PAYSLIP
-Salary Month : November 2026
-Employee Details
-Employee Name
+PAY PERIOD
+01–30 Nov 2026
+ISSUED
+<issue date>
+PAID
+Pending
+EMPLOYEE DETAILS
+Name
 Golden Employee
 Employee ID
 E1
-Department
-Ops
 Designation
 Analyst
-Date of Joining
-01-Apr-2024
-PAN / Tax ID
-ABCDE1234F
+Department
+Ops
+Date of joining
+01 Apr 2024
+Work location
+-
 UAN
 100200300400
+PAN
+ABCDE1234F
 Bank
 Test Bank
-Account No.
-XXXXXXXX9012
-IFSC
-HDFC0001234
-Earnings
-Deductions
-Component
-Amount (₹)
-Basic Salary
-10,000.00
-House Rent Allowance (HRA)
-4,000.00
-Special Allowance
-6,000.00
-Total Earnings
-20,000.00
-Component
-Amount (₹)
-Provident Fund (PF)
-1,200.00
-Employee State Insurance (ESI)
-150.00
-Professional Tax
-200.00
-Total Deductions
-1,550.00
-Gross Salary
-₹20,000.00
-Total Deductions
-₹1,550.00
-NET PAY
-₹18,450.00
-Net Salary in Words
-Eighteen Thousand Four Hundred Fifty Rupees Only.
-Payment Mode
-Salary Credit Date
+Bank account
+Ending 9012
+Payment method
 Bank Transfer (NEFT)
-30-Nov-2026
-This is a computer-generated payslip and does not require a signature.
+ATTENDANCE
+SUMMARY
+ CALENDAR DAYS
+ 30
+ PAID DAYS
+ 30
+ LOP DAYS
+ 0
+ OVERTIME
+ 0 h
+EARNINGS
+EMPLOYEE DEDUCTIONS
+Basic Salary
+ ₹10,000.00
+Provident Fund (PF)
+ ₹1,200.00
+House Rent Allowance (HRA)
+ ₹4,000.00
+Professional Tax
+ ₹200.00
+Special Allowance
+ ₹6,000.00
+Income Tax (TDS)
+ ₹0.00
+Overtime
+ ₹0.00
+Employee State Insurance (ESI)
+ ₹150.00
+GROSS EARNINGS
+ ₹20,000.00
+TOTAL DEDUCTIONS
+ ₹1,550.00
+NET PAY
+Gross earnings − employee deductions
+ ₹18,450.00
+In words: Rupees Eighteen Thousand Four Hundred Fifty Only
+EMPLOYER CONTRIBUTIONS — NOT DEDUCTED FROM NET PAY
+Employer EPF
+ ₹1,200.00
+Employer ESI
+ ₹650.00
+Employer costs are not employee earnings.

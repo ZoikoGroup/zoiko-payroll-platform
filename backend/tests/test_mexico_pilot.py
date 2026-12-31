@@ -301,7 +301,7 @@ def test_the_master_copy_is_four_eyes_unchanged_source_and_reported(db, monkeypa
     assert db.query(PayrollMxEmployerProfile).filter(PayrollMxEmployerProfile.organization_id == target.org.id).one() \
         .stamp_test_status == "NOT_TESTED"                                           # environment-bound: reset
     assert db.query(PayrollRun).filter(PayrollRun.organization_id == target.org.id).count() == 0   # never results
-    with pytest.raises(MXBlock, match="already has Mexican employer data"):
+    with pytest.raises(MXBlock, match="already has Mexico employer data"):
         _P().propose_copy(db, w.org.id, target.org.id, "again", SA_A.id)
 
 

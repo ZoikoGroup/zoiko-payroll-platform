@@ -31,7 +31,7 @@ function SetupStatus() {
   const pack = (summary.packs || [])[0];
   return (
     <div className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-[12px] text-foreground-secondary" data-testid="my-setup-status">
-      <p className="font-semibold text-foreground">Malaysian payroll is not yet certified.</p>
+      <p className="font-semibold text-foreground">Malaysia payroll is not yet certified.</p>
       <p className="mt-1">
         Rule pack {pack ? `${pack.packId} ${pack.version} (${pack.status})` : "not seeded"}: {summary.pendingRows ?? 0} row(s)
         awaiting signature. No employee is blocked: until the official EPF / PERKESO / EIS schedules are uploaded, each
@@ -106,7 +106,7 @@ function EmployeeRecords() {
       <label className="mt-2 flex flex-col gap-1 text-[11px] font-semibold text-foreground-muted">
         Employee
         <select className={input} value={selected} onChange={(e) => setSelected(e.target.value)}>
-          <option value="">— Select a Malaysian employee —</option>
+          <option value="">— Select a Malaysia employee —</option>
           {employees.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.employeeCode}</option>)}
         </select>
       </label>

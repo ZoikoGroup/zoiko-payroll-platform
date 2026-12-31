@@ -84,7 +84,7 @@ export default function CHSchemeCatalogTab({ addToast }) {
             <Landmark size={13} /> Platform scheme catalog
           </h3>
           <p className="text-xs text-foreground-muted">
-            Compensation-office, FAK, BVG, UVG and KTG scheme definitions an organisation can reference in its Swiss
+            Compensation-office, FAK, BVG, UVG and KTG scheme definitions an organisation can reference in its Switzerland
             entity profile and QST resolution. Rules are validated against the scheme type server-side.
           </p>
         </div>

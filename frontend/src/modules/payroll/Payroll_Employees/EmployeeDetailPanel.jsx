@@ -30,6 +30,7 @@ import HKStatutoryFormsModal from "./HKStatutoryFormsModal";
 import GermanyOvertimePanel from "./GermanyOvertimePanel";
 import { deleteEmployee, getCustomFields } from "../../../service/payrollService";
 import { COUNTRY_FIELD_SPECS } from "./countryFieldSpecs";
+import { hasBasicHraSplit, specialAllowance } from "./salarySplit";
 
 const DEPARTMENT_STYLES = {
   Engineering: "bg-info/10 text-info",
@@ -233,6 +234,15 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                 <h4 className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-3">Salary structure</h4>
                 <dl className="divide-y divide-border">
                   <DetailRow label="Annual CTC" value={formatCurrency(employee.ctc, currencyInfoForCountry(employee.countryCode, currencyInfo, orgCountryCode))} />
+                  {hasBasicHraSplit(employee.countryCode) && (
+                    <>
+                      <DetailRow label="Annual Basic" value={employee.basic == null ? "Not set — Payroll Policy split is used" : formatCurrency(employee.basic, currencyInfoForCountry(employee.countryCode, currencyInfo, orgCountryCode))} />
+                      <DetailRow label="Annual HRA" value={employee.hra == null ? "Not set — Payroll Policy split is used" : formatCurrency(employee.hra, currencyInfoForCountry(employee.countryCode, currencyInfo, orgCountryCode))} />
+                      {employee.basic != null && employee.hra != null && (
+                        <DetailRow label="Special Allowance" value={formatCurrency(specialAllowance(employee.ctc, employee.basic, employee.hra), currencyInfoForCountry(employee.countryCode, currencyInfo, orgCountryCode))} />
+                      )}
+                    </>
+                  )}
                 </dl>
               </div>
 
@@ -246,6 +256,10 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   {/* PAN is India's tax ID — a Hong Kong employee shows their HK
                       identifiers and HKICL routing in the block below instead. */}
                   {(employee.countryCode === "IN" || employee.panNumber) && <DetailRow label="PAN" value={employee.panNumber} />}
+                  {/* Form V: "Father's / Mother's / Spouse's / Guardian's name", labelled by the relationship as on the payslip. */}
+                  {employee.countryCode === "IN" && employee.complianceFields?.guardian_name && employee.complianceFields?.guardian_relationship && (
+                    <DetailRow label={`${employee.complianceFields.guardian_relationship}'s name`} value={employee.complianceFields.guardian_name} />
+                  )}
                 </dl>
                 {employee.countryCode === "UK" && (
                   <div className="mt-3 space-y-2">
@@ -408,7 +422,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Establishment, IMSS registration, work state, contract and pay facts, INFONAVIT notices and
-                    readiness — Mexican payroll stays blocked until its release gates are signed.
+                    readiness — Mexico payroll stays blocked until its release gates are signed.
                   </p>
                 </div>
               )}
@@ -429,7 +443,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     eSocial category, CBO, contract and dependants, concurrent-employment INSS, court-ordered alimony
-                    and vale-transporte elections, plus readiness — Brazilian payroll stays blocked until its release
+                    and vale-transporte elections, plus readiness — Brazil payroll stays blocked until its release
                     gates are signed.
                   </p>
                 </div>
@@ -451,7 +465,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Work / residence / QST cantons, source-tax tariff, BVG / UVG / KTG schemes and hours — required
-                    before Swiss payroll can be calculated for this employee.
+                    before Switzerland payroll can be calculated for this employee.
                   </p>
                 </div>
               )}
@@ -472,7 +486,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Worker class, cohort and its evidence, GOSI-registered wage, identity and contract facts —
-                    required before Saudi payroll can be calculated for this employee.
+                    required before Saudi Arabia payroll can be calculated for this employee.
                   </p>
                 </div>
               )}
@@ -572,7 +586,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Worker profile and coverage, PIT / PPK statements, PPK participation, incapacity episodes, PESEL /
-                    NIP (masked, vault) and the annual cap — each approved by a second user before Polish payroll uses it.
+                    NIP (masked, vault) and the annual cap — each approved by a second user before Poland payroll uses it.
                   </p>
                 </div>
               )}
@@ -594,7 +608,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Worker profile and coverage, work assignment (labour territory), TP1 / TP3 / CP38 / zakat declarations,
                     employer events and clearance holds, NRIC / TIN (masked, vault) — each approved by a second user before
-                    Malaysian payroll uses it.
+                    Malaysia payroll uses it.
                   </p>
                 </div>
               )}
@@ -615,7 +629,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
                     Worker profile, work schedules, Joint Committee classification, declarations, national number
-                    (masked, vault) and the applicability resolver — each approved by a second user before Belgian
+                    (masked, vault) and the applicability resolver — each approved by a second user before Belgium
                     payroll uses it.
                   </p>
                 </div>

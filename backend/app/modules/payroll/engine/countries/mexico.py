@@ -140,7 +140,7 @@ def _calculate(ctx) -> dict:
     gross = sum((l["amount"] for l in lines), _ZERO)
     if ctx.gross is not None and Decimal(str(ctx.gross)) != gross:
         raise MXBlock("MX_GROSS_MISMATCH",
-                      f"the payslip gross {ctx.gross} is not the sum of its classified Mexican lines {gross}")
+                      f"the payslip gross {ctx.gross} is not the sum of its classified Mexico lines {gross}")
 
     # SBC and social security (per contribution segment, MX-021).
     year = sbc.service_year(preflight.fact(profile, "mx_seniority_date"), on)

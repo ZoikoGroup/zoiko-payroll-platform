@@ -209,7 +209,7 @@ def test_mexico_readiness_skips_only_the_payslip_proof(db, admins, monkeypatch):
     assert proofs == []                                               # the dry run never reads tenant payslips
     assert ready["countryGate"]["allowed"] is True
     assert ready["deferredChecks"] == [
-        "Each field must resolve on a committed Mexican payslip — checked when the template is activated."]
+        "Each field must resolve on a committed Mexico payslip — checked when the template is activated."]
     message = _real_refusal(db, t, c)                                 # ... the real activation does
     assert proofs == [t.id] and "field x does not resolve" in message
 

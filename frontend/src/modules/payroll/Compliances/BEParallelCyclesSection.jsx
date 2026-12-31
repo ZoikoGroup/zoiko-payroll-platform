@@ -124,7 +124,7 @@ export default function BEParallelCyclesSection() {
     <section className={card} data-testid="be-parallel-cycles">
       <h3 className="text-[14px] font-semibold text-foreground">Parallel cycles (release gate G4)</h3>
       <p className="mb-3 text-[12px] text-foreground-muted">
-        Compare a committed run with an independent Belgian payroll&apos;s figures. Export that file WITHOUT NISS / BIS
+        Compare a committed run with an independent Belgium payroll&apos;s figures. Export that file WITHOUT NISS / BIS
         numbers, enterprise numbers or IBANs — a file carrying any of them is refused before anything is saved. Only the
         employee code links a row to a payslip. Every unexplained difference blocks the release.
       </p>

@@ -66,7 +66,7 @@ export default function SaudiArabiaStatutoryProfilePanel({ employee, onClose }) 
     setBusy(true); setMessage(null);
     try {
       await createEmployeeStatutoryProfile(employee.id, { countryCode: "SA", effectiveFrom, ...changes });
-      setMessage({ ok: true, text: `New Saudi profile version recorded, effective ${effectiveFrom}. Earlier versions are unchanged.` });
+      setMessage({ ok: true, text: `New Saudi Arabia profile version recorded, effective ${effectiveFrom}. Earlier versions are unchanged.` });
       setChanges({});
       setCurrent(await getEmployeeStatutoryProfile(employee.id, effectiveFrom));
     } catch (err) {

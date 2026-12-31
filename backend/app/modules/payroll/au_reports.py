@@ -45,7 +45,7 @@ def require_abn(form_name: str, employer_ids: dict) -> str:
     abn = employer_reference_value("au_abn", employer_ids)
     if not abn:
         raise BadRequestException(
-            f"{form_name} can't be produced: your ABN (Australian Business Number) isn't set. The ATO requires it "
+            f"{form_name} can't be produced: your ABN (Australia Business Number) isn't set. The ATO requires it "
             f"on every STP report. Add it under {_FIX.format(label='ABN')}, then generate again. Payroll is not affected."
         )
     return abn
@@ -270,7 +270,7 @@ def bas_sections(rows: list, stp_by_run: dict, payments: list, period: dict, emp
     paid = _money(sum(float((p.data or {}).get("amount") or 0) for p in payments)) if payments else None
     if not items:
         warnings.append({"level": "INFO", "code": "NO_AU_PAY",
-                         "message": f"No finalized Australian pay has a pay date in {period['label']}: W1 and W2 are "
+                         "message": f"No finalized Australia pay has a pay date in {period['label']}: W1 and W2 are "
                                     "nil (a nil BAS may still be required)."})
     elif paid is None and w2:
         warnings.append({"level": "WARNING", "code": "BAS_PAYMENT_NOT_RECORDED",
@@ -304,7 +304,7 @@ def bas_sections(rows: list, stp_by_run: dict, payments: list, period: dict, emp
     ]
     sections = [
         {"key": "summary", "title": "PAYG withholding", "kind": "list", "rows": summary,
-         "note": "From finalized Australian payroll with a pay date in the period. W2 includes STSL."},
+         "note": "From finalized Australia payroll with a pay date in the period. W2 includes STSL."},
         {"key": "stp", "title": "Reconciliation to STP Pay Events", "kind": "table",
          "columns": [["run", "Pay run", "text"], ["payDate", "Pay date", "date"], ["gross", "Payroll gross", "currency"],
                      ["payg", "Payroll PAYG", "currency"], ["stpGross", "STP gross", "currency"],

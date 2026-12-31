@@ -230,8 +230,8 @@ def test_each_gap_blocks_with_exactly_its_own_key(db, world, expected, mutate):
 
 # ── skip-and-continue (owner decisions 2026-12-10) ─────────────────────────
 @pytest.mark.parametrize("note, mutate", [
-    ("No Swiss employer profile in force", _no_entity),
-    ("No Swiss statutory profile in force", _no_profile),
+    ("No Switzerland employer profile in force", _no_entity),
+    ("No Switzerland statutory profile in force", _no_profile),
     ("the employer's seat canton CH-ZH used", _set("ch_work_canton", None)),
     ("Residence country not recorded", _set("ch_residence_country", None)),
     ("Residence canton not recorded", _set("ch_residence_canton", "BE")),

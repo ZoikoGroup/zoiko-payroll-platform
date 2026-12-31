@@ -247,7 +247,7 @@ function EarningsDeductionsBlock({ item, fmtCurrency }) {
         <p className="text-[11px] font-bold uppercase tracking-widest text-category-teal mb-2">Employer Contributions</p>
         {isMx ? (
           <p className="text-[12px] text-foreground-muted" data-testid="mx-employer-dash">
-            — <span className="text-[11px]">(Mexican employer cost: see the Mexico trace below)</span>
+            — <span className="text-[11px]">(Mexico employer cost: see the Mexico trace below)</span>
           </p>
         ) : employerContributions.length === 0 ? (
           <p className="text-[12px] text-foreground-muted">No employer contributions.</p>

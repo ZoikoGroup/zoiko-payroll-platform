@@ -204,7 +204,7 @@ def _employer_block(db: Session, organization_id: int, legal_entity_id, on: date
 
     reg = be._be_registration_for(db, organization_id, legal_entity_id, on)
     if reg is None:
-        raise BadRequestException("No Belgian employer registration is in force for the document date.")
+        raise BadRequestException("No Belgium employer registration is in force for the document date.")
     return {"legal_name": reg.legal_name, "enterprise_number": reg.enterprise_number,
             "employer_onss_masked": bid.masked(bid.ONSS) if getattr(reg, "onss_number_vault_id", None) else None}
 
@@ -315,7 +315,7 @@ def be_holiday_certificate_data(db: Session, organization_id: int, certificate_i
     C = be._models().PayrollBeHolidayCertificate
     row = db.query(C).filter(C.id == certificate_id, C.organization_id == organization_id).first()
     if row is None:
-        raise NotFoundException("Belgian holiday certificate")
+        raise NotFoundException("Belgium holiday certificate")
     employee = be._employee(db, organization_id, row.employee_id)
     on = row.issued_on or date(int(row.service_year), 12, 31)
     return _document(HOLIDAY_CERTIFICATE, {
@@ -348,7 +348,7 @@ def _build(db: Session, organization_id: int, report_type: str, params: dict) ->
             return be_holiday_certificate_data(db, organization_id, int(p.get("certificateId")))
     except (TypeError, ValueError):
         raise BadRequestException("Missing or invalid document parameters.")
-    raise BadRequestException(f"Unknown Belgian document {report_type!r}; one of {', '.join(TEMPLATES)}.")
+    raise BadRequestException(f"Unknown Belgium document {report_type!r}; one of {', '.join(TEMPLATES)}.")
 
 
 # ── preview (now, for testing) and generation (only with an Active template) ──
@@ -378,10 +378,10 @@ def be_report_generate(db: Session, organization_id: int, report_type: str, para
         raise BadRequestException("Only an APPROVED holiday certificate is issued (an approved one is immutable).")
     template = _template(db, report_type, meta.get("year") or "")
     if template is None:
-        raise BadRequestException("The Belgian document template is not seeded for this year.")
+        raise BadRequestException("The Belgium document template is not seeded for this year.")
     template = service.require_active_report_template(
         db, template.id, country=be.BE, report_types=(report_type,),
-        wrong_country_message=lambda t: f"Template {t.template_key} is not a Belgian template.",
+        wrong_country_message=lambda t: f"Template {t.template_key} is not a Belgium template.",
         wrong_type_message=lambda t: f"Template {t.template_key} is not a {report_type} template.")
     GeneratedReport = _models().GeneratedReport
     previous = service.supersede_live_reports(db, organization_id, report_type, scope_key=meta["scope"],

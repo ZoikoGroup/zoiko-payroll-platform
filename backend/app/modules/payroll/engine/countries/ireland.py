@@ -204,7 +204,7 @@ def _resolve_pay_date(ctx: PayrollContext) -> date:
     if not pay_date:
         raise IrelandCalculationBlockedError(
             "IE_PAY_DATE_MISSING",
-            "Ireland payroll requires a pay date: IE-006 selects the Irish tax year and the "
+            "Ireland payroll requires a pay date: IE-006 selects the Ireland tax year and the "
             "PRSI rate set by pay date, never by earning period.",
         )
     return pay_date

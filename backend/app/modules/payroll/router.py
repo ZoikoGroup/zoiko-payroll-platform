@@ -2268,12 +2268,16 @@ def download_run_payslips(
     run = service.get_payroll_run_by_id(db, run_id, current_user.organization_id)
     items = service.get_payslips_for_run(db, run_id, current_user.organization_id)
 
+    from app.modules.payroll import payslip_reports
+
+    def name_for(item) -> str:
+        safe_name = (item.employee_name or f"employee_{item.employee_id}").replace(" ", "_")
+        return f"payslip_{safe_name}_{item.id}.pdf"
+
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for item in items:
-            pdf_bytes = service.generate_payslip_pdf_bytes(db, item.id, current_user.organization_id)
-            safe_name = (item.employee_name or f"employee_{item.employee_id}").replace(" ", "_")
-            zf.writestr(f"payslip_{safe_name}_{item.id}.pdf", pdf_bytes)
+        # a payslip whose lines do not add up is left out and listed in NOT_INCLUDED.txt, never the whole ZIP
+        items, _left_out = payslip_reports.zip_payslip_pdfs(zf, db, current_user.organization_id, items, name_for)
     zip_buf.seek(0)
     from app.modules.payroll import retention_service
 
@@ -5963,7 +5967,7 @@ def preview_sa_correction(
                                         PayslipItem.organization_id == current_user.organization_id).first()
     if item is None or (item.country_code or "").upper() != saudi_arabia_service.SA:
         from fastapi import HTTPException, status as http_status
-        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Saudi payslip not found")
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Saudi Arabia payslip not found")
     snapshot = item.sa_calculation_snapshot or {}
     frozen = snapshot.get("frozenContext")
     if not frozen:

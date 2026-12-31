@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 // No label leakage (2026-12-04): a France / UAE / New Zealand / Japan payroll screen must not show another country's statutory
 // names (India's TDS / PAN / PF / ESI / Professional Tax, HK "Salaries Tax" on the UAE, UK Workplace Pension / National Insurance),
 // and right-to-left or shared-symbol currencies are shown with their ISO code.
@@ -40,6 +40,29 @@ check("SAR shows the ISO code", formatCurrency(10, "SAR").startsWith("SAR "));
 check("JPY shows JPY, not the shared yen sign", formatCurrency(1000, "JPY").startsWith("JPY "));
 check("AED formatter shows the ISO code", createCurrencyFormatterForCode("AED")(5).startsWith("AED"));
 check("EUR keeps its symbol", formatCurrency(5, "EUR").includes("€"));
+
+// Country names, not nationality words (2026-12-30): a screen says "Belgium payslip" / "Switzerland Employer Profile",
+// never "Belgian payslip" / "Swiss Employer Profile". Nationality words stay only where they describe a person, a
+// currency or an official name (Swiss resident, Swedish Kronor, South African ID), which never sit before these nouns.
+const NATIONALITY_BEFORE_NOUN = /\b(Belgian|Swiss|Polish|Malaysian|Mexican|Saudi|South African|Dutch|German|Irish|Brazilian|Italian|Swedish|Spanish|French|Canadian|Australian|Japanese|Singaporean) (payroll|payslip|Payslip|Employer Profile|employer profile|IBAN|tenant|organisation|organization|statutory|Statutory|compliance|Compliance|employer|Employer|tax pack|pack|setup|Setup|classification|GOSI)\b/;
+const srcRoot = new URL("../src/", import.meta.url);
+const walk = (dir) => readdirSync(dir).flatMap((name) => {
+  const url = new URL(name, dir);
+  if (statSync(url).isDirectory()) return walk(new URL(`${name}/`, dir));
+  return /\.(jsx?|tsx?)$/.test(name) && !name.endsWith(".generated.js") ? [url] : [];
+});
+for (const file of walk(srcRoot)) {
+  let inBlock = false;
+  readFileSync(file, "utf8").split(/\r?\n/).forEach((line, i) => {
+    const t = line.trim();
+    if (inBlock) { if (t.includes("*/")) inBlock = false; return; }
+    if (t.startsWith("/*")) { inBlock = !t.includes("*/"); return; }
+    if (t.startsWith("//") || t.startsWith("*") || t.startsWith("{/*")) return;
+    const code = line.replace(/\s\/\/\s.*$/, "");
+    const m = code.match(NATIONALITY_BEFORE_NOUN);
+    check(`${file.pathname.split("/src/")[1]}:${i + 1} says "${m && m[0]}" — use the country name`, !m);
+  });
+}
 
 if (failed) process.exit(1);
 console.log("country-labels validation passed");

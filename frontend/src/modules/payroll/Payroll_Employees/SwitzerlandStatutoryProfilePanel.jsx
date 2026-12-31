@@ -58,7 +58,7 @@ function WorkerFacts({ employee, onDate }) {
     setBusy(true); setMessage(null);
     try {
       await createEmployeeStatutoryProfile(employee.id, { countryCode: "CH", effectiveFrom, ...changes });
-      setMessage({ ok: true, text: `New Swiss profile version recorded, effective ${effectiveFrom}.` });
+      setMessage({ ok: true, text: `New Switzerland profile version recorded, effective ${effectiveFrom}.` });
       setChanges({});
       setCurrent(await getEmployeeStatutoryProfile(employee.id, effectiveFrom));
     } catch (err) {
@@ -153,7 +153,7 @@ export default function SwitzerlandStatutoryProfilePanel({ employee, onClose }) 
     setError(null);
     getSwissEntityProfile(onDate)
       .then((p) => { if (live) setOrgProfile(p || null); })
-      .catch((e) => { if (live) setError(e?.message || "Failed to load Swiss employer profile."); })
+      .catch((e) => { if (live) setError(e?.message || "Failed to load Switzerland employer profile."); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [onDate]);
@@ -178,7 +178,7 @@ export default function SwitzerlandStatutoryProfilePanel({ employee, onClose }) 
       const res = await getSwissRulesEffective(onDate, canton);
       setRules(res || null);
     } catch (e) {
-      setError(e?.message || "Failed to load Swiss rules effective.");
+      setError(e?.message || "Failed to load Switzerland rules effective.");
     } finally {
       setRulesLoading(false);
     }

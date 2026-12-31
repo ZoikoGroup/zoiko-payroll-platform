@@ -30,7 +30,7 @@ function Readiness() {
           Release gates <span className="font-normal text-foreground-muted">(as of {onDate})</span>
         </h3>
         <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${ready ? "bg-success-light text-success" : "bg-warning-light text-warning"}`}>
-          {ready ? "Ready to activate" : "Not ready — live Swiss payroll stays disabled"}
+          {ready ? "Ready to activate" : "Not ready — live Switzerland payroll stays disabled"}
         </span>
         <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] text-foreground-muted">
           {readyCantons}/26 cantons staged
@@ -61,7 +61,7 @@ function Preview() {
   return (
     <section aria-labelledby="ch-preview-heading" className="space-y-3">
       <h3 id="ch-preview-heading" className="text-sm font-semibold text-foreground">Calculation preview</h3>
-      <WorkerDataLocked variant="support" title="The Swiss preview runs on a real employee">
+      <WorkerDataLocked variant="support" title="The Switzerland preview runs on a real employee">
         <p className="text-xs text-slate-500 dark:text-slate-400">
           Unlike the synthetic previews of other jurisdictions, this preview needs an actual employee record.
         </p>

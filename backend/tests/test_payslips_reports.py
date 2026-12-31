@@ -169,3 +169,60 @@ def test_zip_of_selected_payslips(db, world):
         reports.payslips_zip(db, org, list(range(1, reports.ZIP_MAX_PAYSLIPS + 2)))
     with pytest.raises(BadRequestException):                                   # another organisation's payslips
         reports.payslips_zip(db, world["other"].id, [s["e1_june"].id])
+
+
+# ── Option A (2026-12-31): a payslip whose lines do not add up is left out of the ZIP, never the whole ZIP ──────────────
+def _broken_and_good_india_slips(db):
+    org = _org(db, "PRPZ")
+    e1, e2 = _emp(db, org, "Z1"), _emp(db, org, "Z2")
+    nov = _run(db, org, "NOV", "Paid", date(2026, 11, 30))
+    good = _slip(db, org, nov, e1)
+    broken = _slip(db, org, nov, e2, gross="80000")
+    broken.basic_salary = D("0")                 # gross 80,000 but no Basic / HRA / Special Allowance stored
+    db.commit()
+    return org, nov, good, broken
+
+
+def test_zip_leaves_out_a_payslip_whose_lines_do_not_add_up_and_says_why(db):
+    org, _nov, good, broken = _broken_and_good_india_slips(db)
+    data, included = reports.payslips_zip(db, org.id, [good.id, broken.id])
+    assert included == [good.id]                 # access is logged only for what was included
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = zf.namelist()
+        assert sorted(names) == sorted(["PS-NOV-Z1_Emp_Z1.pdf", "NOT_INCLUDED.txt"])
+        assert zf.read("PS-NOV-Z1_Emp_Z1.pdf")[:5] == b"%PDF-"
+        note = zf.read("NOT_INCLUDED.txt").decode("utf-8")
+    assert "PS-NOV-Z2  Emp Z2" in note
+    assert "Problem: Basic, HRA and Special Allowance not set (all ₹0.00); gross is ₹80,000.00" in note
+    assert "How to fix: Open Employees → Emp Z2 → Edit → Salary structure. Enter the annual Basic and HRA" in note
+    assert "Payroll Policy" not in note
+    assert "PS-NOV-Z1" not in note
+
+
+def test_zip_of_only_refused_payslips_is_the_clear_error_not_an_empty_zip(db):
+    org, _nov, _good, broken = _broken_and_good_india_slips(db)
+    with pytest.raises(BadRequestException, match="Basic, HRA and Special Allowance are not set for Emp Z2"):
+        reports.payslips_zip(db, org.id, [broken.id])
+    other = _slip(db, org, db.get(PayrollRun, broken.payroll_run_id), _emp(db, org, "Z3"), gross="60000")
+    other.basic_salary = D("0")
+    db.commit()
+    with pytest.raises(BadRequestException, match="None of these 2 payslips can be downloaded"):
+        reports.payslips_zip(db, org.id, [broken.id, other.id])
+
+
+def test_run_download_all_leaves_out_a_refused_payslip(db):
+    from types import SimpleNamespace
+
+    from app.modules.payroll import router
+    org, nov, good, broken = _broken_and_good_india_slips(db)
+    user = SimpleNamespace(id=None, organization_id=org.id)
+    import asyncio
+    response = router.download_run_payslips(nov.id, None, db, user)
+
+    async def read():
+        return b"".join([chunk async for chunk in response.body_iterator])
+    data = asyncio.run(read())
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = zf.namelist()
+    assert f"payslip_Emp_Z1_{good.id}.pdf" in names and "NOT_INCLUDED.txt" in names
+    assert not any(str(broken.id) in n for n in names if n.endswith(".pdf"))

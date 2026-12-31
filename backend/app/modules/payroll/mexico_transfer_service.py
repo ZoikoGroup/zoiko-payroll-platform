@@ -116,7 +116,7 @@ def _xfer_target_refusal(db: Session, source_id: int, target_id: int) -> Optiona
                 return "MX_TRANSFER_TARGET_NOT_EMPTY", f"the live organisation already has {label} — the copy only fills an empty employer"
         if db.query(m.PayrollEmployee.id).filter(m.PayrollEmployee.organization_id == target_id,
                                                  m.PayrollEmployee.country_code == "MX").first():
-            return "MX_TRANSFER_TARGET_NOT_EMPTY", "the live organisation already has Mexican employees"
+            return "MX_TRANSFER_TARGET_NOT_EMPTY", "the live organisation already has Mexico employees"
     return None
 
 
@@ -153,7 +153,7 @@ def import_guard(db: Session, org_id: int) -> None:
     from app.modules.payroll import service
 
     if mexico_dormancy.is_pilot_organization(db, org_id) or not mexico_dormancy.onboarding_enabled(db, org_id):
-        raise MXRefuse("MX_TRANSFER_NOT_LIVE", "only an open, live (non-pilot) Mexican organisation imports", org_id)
+        raise MXRefuse("MX_TRANSFER_NOT_LIVE", "only an open, live (non-pilot) Mexico organisation imports", org_id)
     if not mexico_dormancy.is_mexico(service._resolve_org_country(db, org_id)):
         raise MXRefuse("MX_TRANSFER_NOT_LIVE", "the organisation's payroll jurisdiction is not Mexico", org_id)
 

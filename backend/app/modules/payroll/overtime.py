@@ -28,7 +28,7 @@ ZERO = Decimal("0")
 
 # Each already has its own overtime handling (own work-record / event path) or is out of scope for this feature.
 COUNTRY_MANAGED = {
-    "SA": "Saudi engine: approved overtime hours input (sa_overtime_hours) priced by spec section 11 and checked against ctx.overtime (saudi labour.overtime_pay)",
+    "SA": "Saudi Arabia engine: approved overtime hours input (sa_overtime_hours) priced by spec section 11 and checked against ctx.overtime (saudi labour.overtime_pay)",
     "SG": "attendance-based statutory minimum (singapore labour module)",
     "HK": "contractual rate on verified work-hours records (hong_kong_service.overtime_pay)",
     "MX": "weekly work records, overtime/Sunday premium (mexico_run_service)",

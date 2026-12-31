@@ -76,7 +76,7 @@ def sindicalizado(prof) -> Optional[str]:
         return None
     member = getattr(prof, "mx_union_member", None)
     if member is None:
-        _missing(["Sindicalizado (union membership on the Mexican profile)"], "employee")
+        _missing(["Sindicalizado (union membership on the Mexico profile)"], "employee")
     return "Sí" if member else "No"
 
 

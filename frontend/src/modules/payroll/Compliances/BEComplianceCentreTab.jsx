@@ -34,10 +34,10 @@ function SetupStatus() {
   return (
     <div className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-[12px] text-foreground-secondary"
       data-testid="be-setup-status">
-      <p className="font-semibold text-foreground">Belgian payroll is not yet certified.</p>
+      <p className="font-semibold text-foreground">Belgium payroll is not yet certified.</p>
       <p className="mt-1">
-        Every Belgian rule comes from a rule pack signed by a Belgian specialist. Until the rows a calculation needs
-        are signed, every Belgian payslip is blocked with its reason — never estimated. Records approved here are
+        Every Belgium rule comes from a rule pack signed by a Belgium specialist. Until the rows a calculation needs
+        are signed, every Belgium payslip is blocked with its reason — never estimated. Records approved here are
         used only from their effective date, and only after a second user approves them.
       </p>
     </div>
@@ -90,7 +90,7 @@ function EmployerRegistrations({ options }) {
         title="Employer registration (per legal employer, BE-001)" testId="be-employer-registrations"
         description="Enterprise (KBO/BCE) number, ONSS employer category, legal language, withholding declaration frequency, holiday fund reference and mandates as references only. Approve (second user), then verify (second user)."
         load={listBeRegistrations} create={createBeRegistration} transform={registrationPayload}
-        empty="No employer registration — Belgian payroll is blocked until one is approved and verified."
+        empty="No employer registration — Belgium payroll is blocked until one is approved and verified."
         columns={[{ label: "In force", render: period }, { label: "Legal name", key: "legal_name" },
           { label: "Enterprise no.", key: "enterprise_number" }, { label: "ONSS category", key: "employer_category_code" },
           { label: "ONSS number", render: (r) => (r.onss_number_vault_id ? "On file (masked)" : "Missing") },
@@ -165,18 +165,18 @@ function ComponentMappings({ options }) {
   return (
     <JPRecordSection
       title="Pay component mappings" testId="be-component-mappings"
-      description={`Map each platform pay field (${keyHint}) or policy allowance key to a Belgian pay component. A component paid without an ACTIVE mapping blocks Belgian payroll (BE-008). Approved by a second user.`}
+      description={`Map each platform pay field (${keyHint}) or policy allowance key to a Belgium pay component. A component paid without an ACTIVE mapping blocks Belgium payroll (BE-008). Approved by a second user.`}
       load={listBeComponentMappings} create={createBeComponentMapping}
-      empty="No mapping yet: Belgian payslips are blocked until the platform pay is mapped."
+      empty="No mapping yet: Belgium payslips are blocked until the platform pay is mapped."
       columns={[{ label: "In force", render: period }, { label: "Source", key: "platform_component_source" },
-        { label: "Platform key", key: "platform_component_key" }, { label: "Belgian component", key: "be_component" },
+        { label: "Platform key", key: "platform_component_key" }, { label: "Belgium component", key: "be_component" },
         statusCol]}
       actions={[{ label: "Approve", show: isDraft, run: (r) => approveBeComponentMapping(r.id), ok: "Mapping approved." }]}
       fields={[
         { key: "platform_component_source", label: "Source", type: "select", options: options.componentSources,
           required: true },
         { key: "platform_component_key", label: "Platform key", required: true },
-        { key: "be_component", label: "Belgian component", type: "select", options: options.components, required: true },
+        { key: "be_component", label: "Belgium component", type: "select", options: options.components, required: true },
         { key: "effective_from", label: "Effective from", type: "date", required: true },
         { key: "evidence_ref", label: "Evidence reference" },
         REASON_FIELD,
@@ -231,7 +231,7 @@ function JointCommitteeCoverage() {
       <h3 className="text-[14px] font-semibold text-foreground">Joint Committee coverage</h3>
       <p className="mb-2 text-[12px] text-foreground-muted">
         The platform&apos;s Joint Committee agreements. Only an Active agreement can be linked to a classification;
-        a classification that points to a non-Active or different committee blocks Belgian payroll.
+        a classification that points to a non-Active or different committee blocks Belgium payroll.
       </p>
       {error && <p role="alert" className="text-[12px] text-error">{error}</p>}
       {rows && rows.length === 0 && (
@@ -291,7 +291,7 @@ function ResolverBlockers({ employees }) {
     <section className={card} data-testid="be-resolver-blockers">
       <h3 className="text-[14px] font-semibold text-foreground">Resolver blockers</h3>
       <p className="mb-2 text-[12px] text-foreground-muted">
-        Runs the read-only applicability resolver for every Belgian employee on a pay date and lists what blocks
+        Runs the read-only applicability resolver for every Belgium employee on a pay date and lists what blocks
         their payroll. Nothing is calculated or saved.
       </p>
       <div className="flex items-end gap-2">
@@ -318,7 +318,7 @@ function EmployeeRecords({ employees }) {
       <label className="mt-2 flex flex-col gap-1 text-[11px] font-semibold text-foreground-muted">
         Employee
         <select className={input} value={selected} onChange={(e) => setSelected(e.target.value)}>
-          <option value="">— Select a Belgian employee —</option>
+          <option value="">— Select a Belgium employee —</option>
           {employees.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.employeeCode}</option>)}
         </select>
       </label>
