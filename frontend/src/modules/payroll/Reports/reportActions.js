@@ -8,11 +8,17 @@ export const CARIBBEAN_COUNTRIES = new Set(["DO", "BB", "BS", "KY", "PR", "TT", 
 
 export const employeeEditPath = (id) => `/payroll/employees?employee=${id}&focus=edit`;
 export const ORGANIZATION_EDIT_PATH = "/organization-admin/organization?edit=tax";
+// Belgium forms (2026-12-31): the employer registration and the filings are in the Belgium Compliance Centre.
+export const BELGIUM_COMPLIANCE_PATH = "/payroll/compliances?tab=be";
+// Countries whose generated forms show cents and can be generated again from the preview.
+export const FORM_COUNTRIES = new Set([...CARIBBEAN_COUNTRIES, "BE"]);
 export const recordsPath = (country) =>
   `/payroll/reports?country=${country}&tab=${String(country).toLowerCase()}-statutory-records`;
 
 function linksFor(warning, report) {
   if (warning.fix === "organization") return [{ label: "Edit organization", to: ORGANIZATION_EDIT_PATH }];
+  if (warning.fix === "compliance") return [{ label: "Open Belgium employer registration", to: BELGIUM_COMPLIANCE_PATH }];
+  if (warning.fix === "filings") return [{ label: "Open Filings & settlement", to: BELGIUM_COMPLIANCE_PATH }];
   if (warning.fix === "records") return [{ label: "Open Statutory records", to: recordsPath(report.jurisdictionCountry) }];
   const people = warning.employees || [];
   if (people.length) return people.map((p) => ({ label: p.name, to: employeeEditPath(p.id) }));
@@ -30,9 +36,10 @@ export function splitValidation(report) {
   return { actions, notes: validation.filter((w) => !w.fix) };
 }
 
-// Missing employee / organization values make the form itself incomplete; a payment not recorded yet does not.
+// Missing employee / organization / employer-registration values make the form itself incomplete; a filing or payment
+// not recorded yet does not.
 export const isIncomplete = (report) =>
-  splitValidation(report).actions.some((a) => a.fix === "employee" || a.fix === "organization");
+  splitValidation(report).actions.some((a) => ["employee", "organization", "compliance"].includes(a.fix));
 
 // The sentence added to "Generated — report #12." when something still has to be entered.
 export function actionNote(report) {

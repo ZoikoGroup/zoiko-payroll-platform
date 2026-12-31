@@ -56162,3 +56162,185 @@ def generate_za_ui19(db: Session, organization_id: int, report_template_id: int,
                       + built["warnings"],
     })
     return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+# ── Belgium statutory forms, Categories A and B (Belgium forms P1, 2026-12-31) ─────────────────────────────────────
+# Readers shared by the ten Belgium forms. Every figure comes from the committed Belgium ledger
+# (PayrollBeAccumulatorEntry, written when a run is approved) and the frozen payslip snapshots; nothing is recalculated.
+_BE_FORM_LEDGER = ("WITHHOLDING_TAXABLE", "WITHHOLDING", "WITHHOLDING_EXCEPTIONAL_TAXABLE", "WITHHOLDING_EXCEPTIONAL",
+                   "ONSS_EMPLOYEE_BASE", "ONSS_EMPLOYEE", "ONSS_EMPLOYER_BASE", "ONSS_MANUAL_108_BASE",
+                   "WORK_BONUS_SOCIAL", "WORK_BONUS_FISCAL", "HOLIDAY_PAY_BASE")
+
+
+def _be_form_employer(db: Session, organization_id: int, on: date) -> dict:
+    """The Belgium employer registration in force on `on` (any legal entity row first found), as plain values. No
+    registration is not an error here: the form says where to add it."""
+    from app.modules.payroll import belgium_service as be
+
+    try:
+        reg = be._be_registration_for(db, organization_id, None, on)
+    except BadRequestException:
+        reg = None
+    if reg is None:
+        R = be._models().PayrollBeEmployerRegistration
+        reg = (db.query(R).filter(R.organization_id == organization_id, R.status == be.STATUS_ACTIVE)
+               .order_by(R.effective_from.desc(), R.id.desc()).first())
+    if reg is None or reg.status not in (be.STATUS_ACTIVE, be.STATUS_SUPERSEDED):
+        from app.modules.organizations.models import Organization
+
+        org = db.get(Organization, organization_id)
+        return {"registered": False, "legalName": getattr(org, "name", None)}
+    onss = None
+    if reg.onss_number_vault_id:
+        vault = db.get(be._models().PayrollBeIdentifierVault, reg.onss_number_vault_id)
+        onss = be.identifier_view(vault).get("masked") if vault is not None else None
+    return {"registered": True, "registrationId": reg.id, "legalName": reg.legal_name,
+            "enterpriseNumber": reg.enterprise_number, "onssNumberMasked": onss,
+            "employerCategory": reg.employer_category_code,
+            "withholdingFrequency": reg.withholding_declaration_frequency, "holidayFundRef": reg.holiday_fund_ref}
+
+
+def _be_form_worker(db: Session, organization_id: int, employee_id: int, on: date) -> dict:
+    from app.modules.payroll import belgium_service as be
+
+    models = be._models()
+    out = {"workerCategory": None, "jointCommittee": None}
+    try:
+        profile = be._latest_for(db, models.PayrollBeWorkerProfile, organization_id, on, employee_id=employee_id)
+    except BadRequestException:
+        profile = None
+    if profile is not None and profile.status in (be.STATUS_ACTIVE, be.STATUS_SUPERSEDED):
+        out["workerCategory"] = profile.worker_category
+    C = models.PayrollBeEmploymentClassification
+    line = (db.query(C).filter(C.organization_id == organization_id, C.employee_id == employee_id,
+                               C.status.in_((be.STATUS_ACTIVE, be.STATUS_SUPERSEDED)))
+            .order_by(C.effective_from.desc(), C.id.desc()).first())
+    if line is not None:
+        out["jointCommittee"] = line.joint_committee
+    return out
+
+
+def _be_form_rows(db: Session, organization_id: int, start: date, end: date, by_source_period: bool = False) -> list:
+    """One row per employee with committed Belgium ledger entries in [start, end] (pay date; for DmfA a correction
+    counts in the quarter of its source period): the ledger totals by accumulator, the payslip gross, the employer ONSS
+    lines, funds, pension special contribution, employer total and quarterly holiday-fund share from the snapshots."""
+    from sqlalchemy import and_, or_
+
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll import belgium_service as be
+
+    Entry = be._models().PayrollBeAccumulatorEntry
+    in_window = and_(Entry.pay_date >= start, Entry.pay_date <= end)
+    if by_source_period:
+        source = and_(Entry.source_period_end.isnot(None), Entry.source_period_end >= start,
+                      Entry.source_period_end <= end)
+        in_window = or_(and_(Entry.entry_kind == "RUN", in_window),
+                        and_(Entry.entry_kind == "CORRECTION",
+                             or_(source, and_(Entry.source_period_end.is_(None), in_window))))
+    entries = (db.query(Entry).filter(Entry.organization_id == organization_id, in_window,
+                                      Entry.accumulator.in_(_BE_FORM_LEDGER),
+                                      Entry.entry_kind.in_(("RUN", "CORRECTION")))
+               .order_by(Entry.employee_id, Entry.id).all())
+    rows: dict = {}
+    for e in entries:
+        row = rows.setdefault(e.employee_id, {"employeeId": e.employee_id, "ledger": {}, "itemIds": set(),
+                                              "runIds": set(), "corrections": 0})
+        row["ledger"][e.accumulator] = row["ledger"].get(e.accumulator, 0.0) + float(e.amount or 0)
+        if e.payslip_item_id:
+            row["itemIds"].add(e.payslip_item_id)
+        if e.run_id:
+            row["runIds"].add(e.run_id)
+    if not rows:
+        return []
+    item_ids = sorted({i for r in rows.values() for i in r["itemIds"]})
+    facts = be.be_snapshot_facts(
+        db, (PayslipItem.id.in_(item_ids),), correctionOf="correctionOf", employerTotalDelta="employerTotalDelta",
+        employerTotal="be_employer_total", employerLines="be_onss_employer", funds="be_funds",
+        pensionSpecial="be_pension_special", holidayFund=("obligationDeltas", "HOLIDAY_FUND_QUARTERLY"),
+        jointCommittee=("sector", "jointCommittee")) if item_ids else []
+    by_employee: dict = {}
+    for f in facts:
+        by_employee.setdefault(f.employee_id, []).append(f)
+    people = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id)
+              .filter(PayrollEmployee.id.in_(list(rows))).all()}
+    out = []
+    for employee_id, row in rows.items():
+        employee = people.get(employee_id)
+        lines: dict = {}
+        funds: dict = {}
+        gross = pension = employer_total = holiday = 0.0
+        joint = None
+        for f in by_employee.get(employee_id, []):
+            if f.correctionOf:
+                employer_total += float(f.employerTotalDelta or 0)
+                row["corrections"] += 1
+                continue
+            gross += float(f.gross_pay or 0)
+            pension += float(f.pensionSpecial or 0)
+            employer_total += float(f.employerTotal or 0)
+            holiday += float(f.holidayFund or 0)
+            for key, value in (f.employerLines or {}).items():
+                lines[key] = lines.get(key, 0.0) + float(value or 0)
+            for key, value in (f.funds or {}).items():
+                funds[key] = funds.get(key, 0.0) + float(value or 0)
+            joint = joint or f.jointCommittee
+        worker = _be_form_worker(db, organization_id, employee_id, end)
+        ledger = {k: round(v, 2) for k, v in row["ledger"].items()}
+        out.append({
+            "employeeId": employee_id, "employeeName": getattr(employee, "name", None) or f"Employee {employee_id}",
+            "employeeCode": getattr(employee, "employee_code", None),
+            "identifierMasked": be._be_identifier_masked(db, organization_id, employee_id),
+            "workerCategory": worker["workerCategory"] or ("MANUAL" if "ONSS_MANUAL_108_BASE" in ledger else None),
+            "jointCommittee": joint or worker["jointCommittee"],
+            "manual": "ONSS_MANUAL_108_BASE" in ledger or worker["workerCategory"] == "MANUAL",
+            "gross": round(gross, 2), "ledger": ledger,
+            "employerLines": {k: round(v, 2) for k, v in lines.items()},
+            "funds": {k: round(v, 2) for k, v in funds.items()},
+            "pensionSpecial": round(pension, 2), "employerTotal": round(employer_total, 2),
+            "holidayFund": round(holiday, 2), "corrections": row["corrections"],
+            "itemIds": sorted(row["itemIds"]), "runIds": sorted(row["runIds"]),
+        })
+    return sorted(out, key=lambda r: (r["employeeName"] or "", r["employeeId"]))
+
+
+def _be_form_filing(db: Session, organization_id: int, form_code: str, period_key: str,
+                    subject_key: Optional[str] = None) -> Optional[dict]:
+    """The latest Belgium filing (FINPROF / DMFA / BELCOTAX) of the period, as a view, or None."""
+    from app.modules.payroll import belgium_filing as bf
+
+    F = bf._model()
+    query = db.query(F).filter(F.organization_id == organization_id, F.form_code == form_code,
+                               F.period_key == period_key)
+    if subject_key is not None:
+        query = query.filter(F.subject_key == subject_key)
+    row = query.order_by(F.version.desc(), F.id.desc()).first()
+    return bf.filing_view(row) if row is not None else None
+
+
+def _be_form_obligations(db: Session, organization_id: int, obligation_types, period_keys) -> list:
+    from app.modules.payroll import belgium_filing as bf
+
+    O = bf._obligation_model()
+    rows = (db.query(O).filter(O.organization_id == organization_id, O.obligation_type.in_(tuple(obligation_types)),
+                               O.period_key.in_(tuple(period_keys)))
+            .order_by(O.period_key, O.id).all())
+    return [bf.obligation_view(r) for r in rows]
+
+
+def _be_form_due(db: Session, what: Optional[str], period_key: str, rule_date: date) -> tuple:
+    """(due date, sourced): the Active, sourced Belgium filing calendar date when there is one; otherwise the specimen
+    pack's rule date (the form then says so)."""
+    from app.modules.payroll import belgium_filing as bf
+
+    if what:
+        due, _why = bf.due_on(db, what, period_key)
+        if due is not None:
+            return due, True
+    return rule_date, False
+
+
+def _be_form_report(db: Session, template, box_values: dict, period: dict, extra: dict) -> dict:
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    return {"templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                                 "components": component_snapshots},
+            "employer": values, "period": period, "employerTotals": box_values, **extra}

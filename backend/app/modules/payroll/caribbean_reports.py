@@ -49,6 +49,11 @@ def _fix_target(message: str):
     """Which screen a warning sends the administrator to, from the menu path its text names (None = nothing to enter)."""
     if "-> Statutory records" in message:
         return "records"
+    # Belgium forms (2026-12-31): the employer registration and the filings live in the Belgium Compliance Centre.
+    if "Compliance Centre -> Filings & settlement" in message:
+        return "filings"
+    if "Compliance Centre -> Employer registration" in message:
+        return "compliance"
     if EMPLOYER_FIX in message:
         return "organization"
     if EMPLOYEE_FIX in message:
@@ -58,7 +63,7 @@ def _fix_target(message: str):
 
 def warning(level: str, code: str, message: str, who: list = ()) -> dict:
     """One check on a report. `who`: the employees it is about ({employeeId, employeeName}). A WARNING whose text names
-    where to enter the value also carries `fix` (employee / organization / records): the report preview turns it into
+    where to enter the value also carries `fix` (employee / organization / records / compliance / filings): the report preview turns it into
     "Action needed" with a button to that screen (2026-12-30)."""
     out = {"level": level, "code": code, "message": message}
     target = _fix_target(message) if level == "WARNING" else None
@@ -73,7 +78,8 @@ def warning(level: str, code: str, message: str, who: list = ()) -> dict:
 def is_incomplete(validation: list) -> bool:
     """True when a value the form itself needs (on the employee or the organization) is missing. A payment not recorded
     yet does not count: the form is complete before it is paid."""
-    return any(isinstance(w, dict) and w.get("fix") in ("employee", "organization") for w in validation or [])
+    return any(isinstance(w, dict) and w.get("fix") in ("employee", "organization", "compliance")
+               for w in validation or [])
 
 
 def payment_rows(payments: list) -> list:

@@ -66,6 +66,7 @@ const COMPLIANCE_TAB_KEYS = {
   it: "Italy Employer Profile",
   nl: "Netherlands Compliance Centre",
   ch: "Switzerland Employer Profile",
+  be: "Belgium Compliance Centre",
 };
 
 function regionsLabel(regions = []) {

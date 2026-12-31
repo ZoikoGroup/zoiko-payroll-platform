@@ -494,3 +494,65 @@ def test_the_new_schema_keys_are_catalogued_and_pending_by_default():
         assert c.SLAB_SPECS[key]["fields"] == ("name", "effectiveFrom")
     assert bf.RENDERERS == {}                                  # no official mapping is supplied (G-08)
     assert isinstance(bf.adapter_for("ONSS"), bf.UncertifiedAdapter)
+
+
+# ── Belgium statutory forms P1 (2026-12-31): the readers every Category A / B form uses ──────────────────────────
+def test_belgium_form_readers_show_the_committed_ledger_and_say_where_to_fix(world):
+    from app.modules.payroll import belgium_statutory_forms as bsf
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollBeAccumulatorEntry
+
+    w = world
+    run = _run(w)
+    assert service._be_form_rows(w.db, w.org, date(2026, 3, 1), date(2026, 3, 31)) == []   # nothing before approval
+    _approve(w, run)
+    rows = service._be_form_rows(w.db, w.org, date(2026, 3, 1), date(2026, 3, 31))
+    assert [r["employeeId"] for r in rows] == [w.employee.id]
+    row = rows[0]
+    ledger = {}
+    for e in w.db.query(PayrollBeAccumulatorEntry).filter_by(organization_id=w.org, employee_id=w.employee.id).all():
+        ledger[e.accumulator] = ledger.get(e.accumulator, 0.0) + float(e.amount)
+    for key in ("WITHHOLDING", "ONSS_EMPLOYEE", "ONSS_EMPLOYER_BASE"):
+        assert row["ledger"][key] == pytest.approx(ledger[key])          # the form reads the ledger, never recomputes
+    assert row["gross"] == pytest.approx(1000) and row["employerTotal"] > 0 and not row["manual"]
+    assert NISS not in str(row)                                           # masked only (none on file here)
+    assert bsf.employee_checks([row])[0]["code"] == "BE_NISS_MISSING"
+    assert service._be_form_rows(w.db, w.org, date(2026, 4, 1), date(2026, 4, 30)) == []
+
+    employer = service._be_form_employer(w.db, w.org, date(2026, 3, 31))
+    assert employer["registered"] and employer["enterpriseNumber"]
+    missing = bsf.employer_checks({"registered": True, "enterpriseNumber": None, "onssNumberMasked": "X"})
+    assert [m["fix"] for m in missing] == ["compliance"]
+    assert bsf.employer_checks({"registered": False})[0]["fix"] == "compliance"
+    who = bsf.employee_checks([{**row, "identifierMasked": None}])
+    assert who[0]["fix"] == "employee" and who[0]["employees"][0]["id"] == w.employee.id
+
+    status, receipt, warnings = bsf.filing_status(None, "form 274", "March 2026")
+    assert status == "Not filed" and receipt == bsf.NOT_RECORDED and warnings[0]["fix"] == "filings"
+    status, _r, warnings = bsf.filing_status({"status": "ACCEPTED", "receiptRef": None}, "DmfA", "Q1 2026")
+    assert "receipt not recorded" in status and warnings                 # never "filed" without a receipt
+    assert bsf.filing_status({"status": "ACCEPTED", "receiptRef": "R-1"}, "DmfA", "Q1 2026")[2] == []
+
+    assert bsf.rule_due("274", 2026, 12) == date(2027, 1, 15)
+    assert bsf.rule_due("DMFA", 2026, 4) == date(2027, 1, 31) and bsf.rule_due("DMFA", 2026, 1) == date(2026, 4, 30)
+    assert bsf.rule_due("325_10", 2027) == date(2028, 2, 29)
+    due, sourced = service._be_form_due(w.db, "FINPROF", "2026-03", bsf.rule_due("274", 2026, 3))
+    assert due == date(2026, 4, 15) and not sourced and bsf.due_note(sourced)[0]["code"] == "DUE_DATE_FROM_RULE"
+
+
+def test_belgium_due_dates_are_seeded_once_without_a_source(db):
+    from scripts import seed_statutory_report_templates as seed
+
+    rows = seed.be_filing_calendar_2026_2027()
+    assert len(rows) == 2 * (12 * 2 + 4 * 2 + 2)
+    assert ("BE_274", "2026-03", "March 2026", date(2026, 4, 15)) in rows
+    assert ("BE_DMFA", "2026Q4", "Q4 2026 (October - December)", date(2027, 1, 31)) in rows
+    from app.modules.payroll.models import StatutoryFilingCalendar
+
+    seed.seed_belgium(db)
+    first = db.query(StatutoryFilingCalendar).filter_by(jurisdiction_country="BE").count()
+    seed.seed_belgium(db)
+    assert db.query(StatutoryFilingCalendar).filter_by(jurisdiction_country="BE").count() == first == len(rows)
+    # No source document: the Belgium filing pipeline does not use a date until a Super Admin attaches its source.
+    assert {r.source_document_id for r in db.query(StatutoryFilingCalendar).filter_by(jurisdiction_country="BE")} == {None}
+    assert _bf().due_on(db, "FINPROF", "2026-03") == (None, _bf().UNSOURCED)

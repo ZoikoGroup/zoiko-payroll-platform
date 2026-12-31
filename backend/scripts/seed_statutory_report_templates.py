@@ -4145,6 +4145,31 @@ def _be_templates():
     }
 
 
+def be_filing_calendar_2026_2027():
+    """(report_type, period_key, period_label, due_date) for Belgium's 2026 and 2027 filings (Belgium forms P1,
+    2026-12-31), per the specimen pack's rules: form 274 (Finprof withholding) by the 15th of the month after payment;
+    DmfA and the ONSS quarter balance by the last day of the month after the quarter; Belcotax 281.10 / 325.10 by the
+    end of February after the income year. Seeded without a source document: the Belgium filing pipeline uses a date
+    only once a Super Admin has checked it and attached its source (belgium_filing.due_on); until then each form shows
+    the rule date and says it is not yet confirmed."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    rows = []
+    for year in (2026, 2027):
+        for month in range(1, 13):
+            due = bsf.rule_due("274", year, month)
+            for report_type in ("BE_FINPROF", "BE_274"):
+                rows.append((report_type, bsf.month_key(year, month), bsf.month_label(year, month), due))
+        for quarter in range(1, 5):
+            due = bsf.rule_due("DMFA", year, quarter)
+            for report_type in ("BE_DMFA", "BE_ONSS_PAYMENT"):
+                rows.append((report_type, bsf.quarter_key(year, quarter), bsf.quarter_label(year, quarter), due))
+        due = bsf.rule_due("325_10", year)
+        for report_type in ("BE_BELCOTAX", "BE_325_10"):
+            rows.append((report_type, str(year), f"Income year {year}", due))
+    return rows
+
+
 def seed_belgium(db):
     from app.modules.payroll import belgium_reports
 
@@ -4153,6 +4178,22 @@ def seed_belgium(db):
     # The three Belgian employee documents (individual account etc.) — Draft,
     # created only when missing; be_seed_report_templates flushes, never commits.
     seeded += belgium_reports.be_seed_report_templates(db, "2026")
+    print("Seeding Belgium 2026 / 2027 filing calendar (274, DmfA, ONSS quarter, Belcotax; no source yet)...")
+    from app.modules.payroll.models import StatutoryFilingCalendar as Cal
+
+    # A period that already has a date (Draft, Published or Active, perhaps already sourced by a Super Admin) is left
+    # alone, so re-seeding never adds a second row next to an Active one.
+    have = {(r.report_type, r.period_key) for r in db.query(Cal.report_type, Cal.period_key)
+            .filter(Cal.jurisdiction_country == "BE", Cal.jurisdiction_state.is_(None)).all()}
+    be_rows = [r for r in be_filing_calendar_2026_2027() if (r[0], r[1]) not in have]
+    for report_type, period_key, period_label, due in be_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="BE", reportType=report_type, reportingYear=period_key[:4],
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  seeded {len(be_rows)} Belgium due dates.")
     db.commit()
     return seeded
 

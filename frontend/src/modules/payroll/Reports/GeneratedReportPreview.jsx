@@ -9,11 +9,11 @@ import { downloadReportCertificatesZip } from "../../../service/payrollService";
 import { useToast } from "../ToastContext";
 import { formatMoneyForCountry, getCountryNameFromCode } from "../../../utils/currency";
 import { formatDateTimeShort } from "./reportsUi";
-import { CARIBBEAN_COUNTRIES, isIncomplete, splitValidation } from "./reportActions";
+import { FORM_COUNTRIES, isIncomplete, splitValidation } from "./reportActions";
 import { regenerator } from "./regenerateReport";
 
 // Caribbean reports show cents, in the country's own money style (as payslips do); the others keep whole amounts.
-const moneyFor = (report) => (CARIBBEAN_COUNTRIES.has(report?.jurisdictionCountry)
+const moneyFor = (report) => (FORM_COUNTRIES.has(report?.jurisdictionCountry)
   ? (value, code) => formatMoneyForCountry(value, code, report.jurisdictionCountry)
   : wholeCurrency);
 

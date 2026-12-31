@@ -5,7 +5,7 @@ import {
   generatePrW2pr, generatePrWithholdingCertificate, generateTtTd4,
 } from "../../../service/payrollService";
 import { PERIOD_GENERATORS } from "./StatutoryFormPanel";
-import { CARIBBEAN_COUNTRIES } from "./reportActions";
+import { FORM_COUNTRIES } from "./reportActions";
 
 const PER_EMPLOYEE = {
   BB_A47_001: generateBbA47001, BB_NIS_TERMINATION_CERTIFICATE: generateBbNisTerminationCertificate,
@@ -18,7 +18,7 @@ const PER_EMPLOYEE_YEAR = {
 
 // -> a function that generates the report again, or null when this report can't be repeated from here.
 export function regenerator(report) {
-  if (!report || report.status !== "Generated" || !CARIBBEAN_COUNTRIES.has(report.jurisdictionCountry)) return null;
+  if (!report || report.status !== "Generated" || !FORM_COUNTRIES.has(report.jurisdictionCountry)) return null;
   const { reportType: type, reportTemplateId, employeeId, reportingYear, reportingPeriod } = report;
   if (!reportTemplateId) return null;
   if (PER_EMPLOYEE[type]) return employeeId ? () => PER_EMPLOYEE[type]({ reportTemplateId, employeeId }) : null;
