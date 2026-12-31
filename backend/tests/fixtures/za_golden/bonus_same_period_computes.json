@@ -1,5 +1,5 @@
 {
-  "description": "A R10,000 bonus earned inside the pay period on R50,000 salary: overtime / bonus / commission / leave payout count for UIF and SDL under the standard values (owner decision 2026-12-31), so the payslip is calculated. UIF stays at the R17,712 ceiling; SDL is 1% of R60,000.",
+  "description": "A R10,000 bonus earned inside the pay period on R50,000 salary. UIF / SDL count it under the standard values (owner decision 2026-12-31); PAYE uses the SARS bonus method: tax on R610,000 (R136,507 after the primary rebate) less tax on R600,000 (R132,907) = R3,600.00 on top of the salary PAYE R11,075.58.",
   "source": "ZP-ZA-ENG-001 v1.0 (22 Sep 2026) \u00a74, ZA-006; owner decision 2026-12-31 (extras like other countries).",
   "context": {
     "country": "ZA",
@@ -456,10 +456,10 @@
     ]
   },
   "expected": {
-    "tds": "14736.08",
+    "tds": "14675.58",
     "employee_esi": "177.12",
     "employer_esi": "177.12",
     "employer_payroll_tax": "600.00",
-    "net_pay": "45086.80"
+    "net_pay": "45147.30"
   }
 }

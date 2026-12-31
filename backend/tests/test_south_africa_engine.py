@@ -175,6 +175,25 @@ def test_extra_pay_without_an_earned_period_is_earned_in_the_pay_period():
     assert za.calculate(ctx)["employer_payroll_tax"] == Decimal("600.00")
 
 
+@pytest.mark.parametrize("component", ["BONUS", "LEAVE_PAYOUT"])
+def test_an_annual_payment_is_taxed_by_the_sars_bonus_method(component):
+    # R50,000 salary: R600,000 a year -> R132,907 after the primary rebate (F1). With a R10,000 annual payment:
+    # R610,000 -> R125,599 + 36% x R79,800 = R154,327 - R17,820 = R136,507; the payment's PAYE is R3,600.00,
+    # not the R3,660.50 an annualised month would charge.
+    ctx = _f1_context(gross="60000", basic="50000", za_components={component: "10000"},
+                      period_start="2026-09-01", period_end="2026-09-30")
+    out = za.calculate(ctx)
+    assert out["tds"] == Decimal("14675.58")
+    assert out["za_result"]["trace"]["paye"]["annualPaymentTax"] == "3600.00"
+
+
+def test_regular_extra_pay_is_annualised_with_the_salary():
+    # Commission and overtime are regular pay: R60,000 a month is taxed as R720,000 a year.
+    ctx = _f1_context(gross="60000", basic="50000", za_components={"COMMISSION": "10000"},
+                      period_start="2026-09-01", period_end="2026-09-30")
+    assert za.calculate(ctx)["tds"] == Decimal("14736.08")
+
+
 def test_attendance_bonus_is_named_bonus_inside_gross_and_never_beyond_it():
     ctx = _f1_context(gross="60000", basic="50000", za_attendance_bonus="10000")
     pack = za._Pack(ctx.rate_map, None, standard=True, pay_date=ctx.pay_date)

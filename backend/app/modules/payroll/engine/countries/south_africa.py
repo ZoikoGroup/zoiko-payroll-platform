@@ -428,8 +428,23 @@ def _paye_band(slabs, annual: Decimal, pack: _Pack):
     return matches[0]
 
 
+# Annual payments taxed by the SARS bonus method (owner decision 2026-12-31): the PAYE on them is the extra tax
+# they add to the year, deducted in full in the period they are paid, never annualised as if paid every period.
+ANNUAL_PAYMENT_COMPONENTS = ("BONUS", "LEAVE_PAYOUT")
+
+
+def _annual_tax(slabs, annual_taxable: Decimal, pack: _Pack):
+    if annual_taxable <= ZERO:
+        return ZERO, None
+    band = _paye_band(slabs, annual_taxable, pack)
+    band_min = _dec(band.min_amount)
+    tax = _dec(getattr(band, "flat_amount", None)) + (annual_taxable - band_min) * _dec(band.rate_pct) / HUNDRED
+    return tax, {"min": str(band_min), "max": None if band.max_amount is None else str(_dec(band.max_amount)),
+                 "ratePct": str(_dec(band.rate_pct)), "baseTax": str(_dec(band.flat_amount))}
+
+
 def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decimal, rnd, tax_year: dict,
-                 applicability: dict) -> dict:
+                 applicability: dict, annual_payment: Decimal = ZERO) -> dict:
     # Retirement fund contribution deduction (spec §2) — PENDING_G1 algorithm.
     contribution = _dec(getattr(ctx, "za_retirement_fund_contribution", None))
     if contribution < ZERO:
@@ -437,18 +452,11 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
     pct_limit = remuneration * pack.require_pct("za_retirement_deduction_pct", "employee") / HUNDRED
     cap_limit = pack.require_amount("za_retirement_annual_cap") / TWELVE
     retirement_deduction = min(contribution, pct_limit, cap_limit)
-    monthly_taxable = remuneration - retirement_deduction
+    annual_payment = min(max(annual_payment, ZERO), remuneration)
+    monthly_taxable = remuneration - annual_payment - retirement_deduction
     annual_taxable = monthly_taxable * TWELVE
-
-    if annual_taxable > ZERO:
-        band = _paye_band(getattr(ctx, "slabs", None), annual_taxable, pack)
-        band_min = _dec(band.min_amount)
-        annual_tax = _dec(getattr(band, "flat_amount", None)) + (annual_taxable - band_min) * _dec(band.rate_pct) / HUNDRED
-        band_info = {"min": str(band_min),
-                     "max": None if band.max_amount is None else str(_dec(band.max_amount)),
-                     "ratePct": str(_dec(band.rate_pct)), "baseTax": str(_dec(band.flat_amount))}
-    else:
-        annual_tax, band_info = ZERO, None
+    slabs = getattr(ctx, "slabs", None)
+    annual_tax, band_info = _annual_tax(slabs, annual_taxable, pack)
 
     born = applicability["dateOfBirth"]
     age = age_on(born, tax_year["taxYearEnd"]) if born is not None else None   # None: defaulted, under 65
@@ -460,6 +468,13 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
     rebate_total = sum((amount for _n, amount in rebates), ZERO)
     annual_after_rebates = max(annual_tax - rebate_total, ZERO)
     monthly_before_mtc = rnd(annual_after_rebates / TWELVE)
+    annual_payment_tax = ZERO
+    if annual_payment > ZERO:
+        with_payment, _band = _annual_tax(slabs, max(annual_taxable, ZERO) + annual_payment, pack)
+        with_payment_after_rebates = max(with_payment - rebate_total, ZERO)
+        annual_payment_tax = rnd(with_payment_after_rebates - annual_after_rebates)
+        annual_after_rebates = with_payment_after_rebates
+        monthly_before_mtc += annual_payment_tax
 
     # Medical scheme fees tax credit (monthly, non-refundable).
     member = _fact(ctx, profile, "za_medical_scheme_member")
@@ -499,6 +514,8 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
             "retirementDeduction": str(retirement_deduction),
             "retirementLimits": {"pctOfRemuneration": str(pct_limit), "monthlyCap": str(cap_limit)},
             "monthlyTaxable": str(monthly_taxable), "annualTaxable": str(annual_taxable),
+            "annualPayment": str(annual_payment), "annualPaymentTax": str(annual_payment_tax),
+            "annualPaymentMethod": "SARS bonus method: tax on (annual regular + payment) less tax on annual regular",
             "band": band_info, "annualTaxBeforeRebates": str(annual_tax),
             "ageAtTaxYearEnd": age, "rebates": [{"rebate": n, "amount": str(a)} for n, a in rebates],
             "annualTaxAfterRebates": str(annual_after_rebates),
@@ -781,7 +798,10 @@ def calculate(ctx: PayrollContext) -> dict:
     uif_base = obligation_base("UIF", components, classes, pack)
     sdl_base = obligation_base("SDL", components, classes, pack)
 
-    paye = compute_paye(ctx, profile, pack, paye_base["base"], rnd, tax_year, applicability)
+    annual_payment = sum((_dec(line["counted"]) for line in paye_base["lines"]
+                          if line["component"] in ANNUAL_PAYMENT_COMPONENTS), ZERO)
+    paye = compute_paye(ctx, profile, pack, paye_base["base"], rnd, tax_year, applicability,
+                        annual_payment=annual_payment)
     uif = compute_uif(ctx, profile, pack, uif_base["base"], rnd)
     sdl = compute_sdl(pack, sdl_base["base"], rnd, applicability["registration"])
     retirement = _dec(getattr(ctx, "za_retirement_fund_contribution", None))
