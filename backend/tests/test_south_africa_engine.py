@@ -139,12 +139,12 @@ def test_section_7b_empty_basis_still_blocks():
     with pytest.raises(za.ZACalculationBlockedError) as exc:
         za.calculate(ctx)
     assert exc.value.key == "za_variable_remuneration_basis"
-    # Default: the published PAYMENT_DATE basis is used, so the basis no longer blocks; the bonus then stops on its UIF
-    # treatment, which the pack still marks REVIEW (only OTHER_EARNINGS has a standard treatment).
+    # Default: the published PAYMENT_DATE basis is used, and a bonus counts for UIF / SDL under the standard values
+    # (owner decision 2026-12-31: extra pay is calculated like in other countries, never stopped on a REVIEW row).
     ctx.za_standard_values = True
-    with pytest.raises(za.ZACalculationBlockedError) as exc:
-        za.calculate(ctx)
-    assert exc.value.key == "za_earning_class:UIF:BONUS"
+    out = za.calculate(ctx)
+    assert out["employer_payroll_tax"] == Decimal("600.00")          # SDL 1% of R60,000 (salary + bonus)
+    assert out["employee_esi"] == Decimal("177.12")                  # UIF at the ceiling
 
 
 def test_section_7b_item_without_an_earned_period_blocks():
@@ -158,9 +158,30 @@ def test_section_7b_item_without_an_earned_period_blocks():
 
 def test_section_7b_items_must_account_for_the_paid_component():
     ctx = _variable_context("2026-09-01", "2026-09-30", item_amount="9000")
+    ctx.za_standard_values = False                       # strict (pack verification)
     with pytest.raises(za.ZACalculationBlockedError) as exc:
         za.calculate(ctx)
     assert exc.value.key == "za_variable_remuneration_basis"
+
+
+def test_extra_pay_without_an_earned_period_is_earned_in_the_pay_period():
+    # Standard values (2026-12-31): overtime / bonus entered like in other countries carry no 7B item; the
+    # unrecorded part is earned in this pay period (taxed when paid) and the payslip is calculated.
+    ctx = _variable_context("2026-09-01", "2026-09-30", item_amount="9000")
+    pack = za._Pack(ctx.rate_map, None, standard=True, pay_date=ctx.pay_date)
+    out = za.check_variable_remuneration(ctx, za.pay_components(ctx, pack), pack)
+    assert sorted(Decimal(i["amount"]) for i in out["items"]) == [Decimal("1000"), Decimal("9000")]
+    assert out["samePeriod"] is True
+    assert za.calculate(ctx)["employer_payroll_tax"] == Decimal("600.00")
+
+
+def test_attendance_bonus_is_named_bonus_inside_gross_and_never_beyond_it():
+    ctx = _f1_context(gross="60000", basic="50000", za_attendance_bonus="10000")
+    pack = za._Pack(ctx.rate_map, None, standard=True, pay_date=ctx.pay_date)
+    assert dict(za.pay_components(ctx, pack)) == {"SALARY": Decimal("50000"), "BONUS": Decimal("10000")}
+    # A payslip entered by hand has no attendance extras in gross: the bonus is capped at what gross leaves unnamed.
+    ctx = _f1_context(gross="50000", basic="50000", za_attendance_bonus="10000")
+    assert dict(za.pay_components(ctx, pack)) == {"SALARY": Decimal("50000")}
 
 
 # ── ETI and employer-only levies never reach the employee (ZA-010) ──────────

@@ -32,7 +32,7 @@ regenerate them if the content changes.
 | `directive_expired_computes` | ZA-007 | An expired directive is ignored and ordinary PAYE computes |
 | `directive_unapproved_blocks`, `directive_other_employee_blocks`, `directive_other_tax_year_blocks`, `directive_lump_sum_blocks`, `directive_ambiguous_blocks`, `directive_missing_window_blocks` | ZA-007 | Captured-only, wrong employee/tax year, unsupported lump sums, overlapping directives and a missing window all BLOCK rather than guess |
 | `bonus_timing_unsigned_blocks` | §4, ZA-006 | A bonus earned in the **previous** month is outside the pay period; a timing basis still the literal PENDING_G1 (value not yet provided) BLOCKS. The content value is PAYMENT_DATE (owner-approved 2026-11-25) |
-| `bonus_same_period_uif_review_blocks` | §4, ZA-006 | A bonus earned **inside** the pay period passes the derived 7B check, then BLOCKS on its unsigned UIF treatment |
+| `bonus_same_period_computes` | §4, ZA-006 | A bonus earned **inside** the pay period passes the derived 7B check and counts for UIF / SDL (standard values, 2026-12-31) |
 | `*_blocks` | §1, ZA-005/006/011 | Weekly pay, non-residents, non-standard employment, missing tax number / date of birth / employer registration / content row, an unrecorded director UIF status and a cross-tax-year payment whose tax-year basis is still the literal PENDING_G1 (value not yet provided) all BLOCK — never guessed |
 | `labour_below_nmw_blocks` | §5, ZA-012 | F1 salary over 2,000 approved ordinary hours is R25.00/h, below the R30.23 NMW: BLOCK (no hours recorded is a WARN, not a block) |
 | `deduction_court_order_reduces_net` | §5, ZA-013 | An authorised, evidenced R500 court-order deduction comes off net only; PAYE / UIF / SDL unchanged |

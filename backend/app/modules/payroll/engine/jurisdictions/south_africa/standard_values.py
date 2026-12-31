@@ -43,6 +43,12 @@ PAYE_BANDS = tuple(
 OTHER_EARNINGS_TREATMENT = {"PAYE": "INCLUDED", "UIF": "INCLUDED", "SDL": "INCLUDED",
                             "ETI": "INCLUDED", "COIDA": "INCLUDED"}
 
+# Extra pay (owner decision 2026-12-31): overtime, bonus, commission and leave payout are remuneration for UIF, SDL
+# and ETI as they are for PAYE, so a payslip with extra pay is calculated like in other countries instead of
+# stopping on a REVIEW row. Used only when the pack row is REVIEW or missing; COIDA is not a payslip amount.
+VARIABLE_PAY_TREATMENT = {component: {"UIF": "INCLUDED", "SDL": "INCLUDED", "ETI": "INCLUDED"}
+                          for component in ("OVERTIME", "BONUS", "COMMISSION", "LEAVE_PAYOUT")}
+
 # SDL: an employer whose annual leviable remuneration does not exceed this is exempt
 # (Skills Development Levies Act s4(b)). Used when the registration does not say.
 SDL_EXEMPTION_THRESHOLD = Decimal("500000")

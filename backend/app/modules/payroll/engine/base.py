@@ -995,6 +995,7 @@ class PayrollContext:
     za_employer_registration: object = None    # PayrollZaEmployerRegistration in force (sdl_liable, …)
     za_has_tax_number: bool = None             # an income tax reference is recorded (masked elsewhere)
     za_components: dict = None                 # {BONUS|COMMISSION|LEAVE_PAYOUT|TRAVEL_FIXED|… : amount}
+    za_attendance_bonus: Decimal = None        # attendance Bonus + Rewards in the period (already inside gross)
     za_retirement_fund_contribution: Decimal = None   # employee contribution this period
     za_directives: list = None                 # APPROVED directives in force (dicts from the service)
     za_variable_items: list = None             # section 7B items: {component, amount, earned_from, earned_to}

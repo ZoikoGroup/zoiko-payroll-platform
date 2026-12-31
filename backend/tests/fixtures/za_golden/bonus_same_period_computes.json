@@ -1,6 +1,6 @@
 {
-  "description": "A bonus earned INSIDE the pay period (structured items) passes the 7B check, then BLOCKS on its unsigned UIF treatment (independent bases).",
-  "source": "ZP-ZA-ENG-001 v1.0 (22 Sep 2026) \u00a74, ZA-006.",
+  "description": "A R10,000 bonus earned inside the pay period on R50,000 salary: overtime / bonus / commission / leave payout count for UIF and SDL under the standard values (owner decision 2026-12-31), so the payslip is calculated. UIF stays at the R17,712 ceiling; SDL is 1% of R60,000.",
+  "source": "ZP-ZA-ENG-001 v1.0 (22 Sep 2026) \u00a74, ZA-006; owner decision 2026-12-31 (extras like other countries).",
   "context": {
     "country": "ZA",
     "pay_frequency": "Monthly",
@@ -455,6 +455,11 @@
       }
     ]
   },
-  "expected_blocked_key": "za_earning_class:UIF:BONUS",
-  "expected": {}
+  "expected": {
+    "tds": "14736.08",
+    "employee_esi": "177.12",
+    "employer_esi": "177.12",
+    "employer_payroll_tax": "600.00",
+    "net_pay": "45086.80"
+  }
 }

@@ -383,6 +383,7 @@ def _south_africa_context(case_context: dict) -> dict:
         "za_employee_id": case_context.get("za_employee_id"),
         "za_has_tax_number": case_context.get("za_has_tax_number"),
         "za_components": {k: _to_decimal(v) for k, v in (case_context.get("za_components") or {}).items()},
+        "za_attendance_bonus": _to_decimal(case_context.get("za_attendance_bonus")),
         "za_retirement_fund_contribution": _to_decimal(case_context.get("za_retirement_fund_contribution")),
         "za_directives": directives,
         "za_variable_items": variable_items,

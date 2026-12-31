@@ -362,6 +362,12 @@ def pay_components(ctx: PayrollContext, pack: _Pack) -> list:
     other = _dec(ctx.gross) - sum((a for _n, a in amounts), ZERO)
     if other < ZERO:
         pack.block("za_components", f"the pay components exceed gross by {-other}")
+    # Attendance Bonus / Rewards (Extra / Benefits) are already in gross: name them BONUS, never beyond what gross
+    # leaves unnamed (a payslip entered by hand has no attendance extras in its gross).
+    attendance_bonus = min(max(_dec(getattr(ctx, "za_attendance_bonus", None)), ZERO), other)
+    if attendance_bonus > ZERO:
+        amounts = [(n, a + attendance_bonus) if n == "BONUS" else (n, a) for n, a in amounts]
+        other -= attendance_bonus
     amounts.append((COMPONENT_OTHER, other))
     return [(name, amount) for name, amount in amounts if amount > ZERO]
 
@@ -377,6 +383,11 @@ def obligation_base(obligation: str, components: list, classes: dict, pack: _Pac
                 and obligation in _std.OTHER_EARNINGS_TREATMENT):
             treatment = _std.OTHER_EARNINGS_TREATMENT[obligation]
             pack.note(f"ZA_STANDARD_VALUE: OTHER_EARNINGS treated as ordinary remuneration for {obligation} "
+                      "(the pack row is REVIEW or missing)")
+        elif (pack.standard and treatment in (None, TREATMENT_REVIEW)
+              and obligation in _std.VARIABLE_PAY_TREATMENT.get(component, {})):
+            treatment = _std.VARIABLE_PAY_TREATMENT[component][obligation]
+            pack.note(f"ZA_STANDARD_VALUE: {component} counted as remuneration for {obligation} "
                       "(the pack row is REVIEW or missing)")
         if treatment is None:
             pack.block(f"za_earning_class:{obligation}:{component}",
@@ -579,21 +590,30 @@ def check_variable_remuneration(ctx: PayrollContext, components: list, pack: _Pa
             pack.block("za_variable_remuneration_basis", f"section 7B item {name} is negative ({amount})")
         items.append({"component": name, "amount": amount, "earned_from": start, "earned_to": end})
 
-    for name, paid in variable:
-        matching = [i for i in items if i["component"] == name]
-        if not matching:
-            pack.block("za_variable_remuneration_basis",
-                       f"section 7B variable remuneration {name} has no earned-period item (ZA-006)")
-        itemised = sum((i["amount"] for i in matching), ZERO)
-        if itemised != paid:
-            pack.block("za_variable_remuneration_basis",
-                       f"section 7B {name} items total {itemised} but the paid component is {paid}")
-
     period_start = _as_date(getattr(ctx, "period_start", None))
     period_end = _as_date(getattr(ctx, "period_end", None))
     if period_start is None or period_end is None:
         pack.block("za_variable_remuneration_basis",
                    "the pay period is not recorded, so section 7B timing cannot be derived (ZA-006)")
+
+    for name, paid in variable:
+        matching = [i for i in items if i["component"] == name]
+        itemised = sum((i["amount"] for i in matching), ZERO)
+        # Extras and benefits (owner decision 2026-12-31): overtime, bonus and commission entered like in every
+        # other country carry no earned period. Under the standard values they are taxed when paid (s7B), so an
+        # amount without an item is earned in this pay period.
+        if pack.standard and itemised < paid:
+            items.append({"component": name, "amount": paid - itemised, "earned_from": period_start,
+                          "earned_to": period_end})
+            pack.note(f"ZA_STANDARD_VALUE: {name} {paid - itemised} has no earned period recorded - treated as "
+                      "earned in this pay period (section 7B: taxed when paid)")
+            continue
+        if not matching:
+            pack.block("za_variable_remuneration_basis",
+                       f"section 7B variable remuneration {name} has no earned-period item (ZA-006)")
+        if itemised != paid:
+            pack.block("za_variable_remuneration_basis",
+                       f"section 7B {name} items total {itemised} but the paid component is {paid}")
     outside = [i for i in items if i["earned_from"] < period_start or i["earned_to"] > period_end]
     same_period = not outside
     if outside and basis == BASIS_PENDING:
