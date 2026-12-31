@@ -1,16 +1,16 @@
 import { useState } from "react";
 import {
-  approveZaOverride, approveZaRunException, createZaCorrection, getZaRunJournal, listZaOverrides,
+  approveZaOverride, createZaCorrection, getZaRunJournal, listZaOverrides,
   listZaRunExceptions, proposeZaOverride, withdrawZaOverride,
 } from "../../../service/payrollService";
 import { useLoad } from "../../../components/jurisdiction/southAfrica/zaFormat";
 import { Table } from "../../../components/jurisdiction/southAfrica/zaShared";
 
-// South Africa approval checks (ZP-ZA-ENG-001 Phase 9; "ZA" — "SA" is Saudi
-// Arabia). The server decides everything: it lists the ZA-016 exceptions,
-// refuses run approval until a SECOND person has approved each one, refuses
-// self-approval of exceptions and overrides, and blocks a stale override. This
-// panel only shows that state and submits the operator's decision.
+// South Africa run checks (ZP-ZA-ENG-001 Phase 9; "ZA" — "SA" is Saudi Arabia).
+// Owner decision 2026-12-31: one person approves a South Africa run, like the
+// Caribbean. The checks are notes to read before approving, never a gate, and
+// the person who records an override may approve it. The server still blocks a
+// stale override and asks for re-approval if payslips change after approval.
 
 const input = "rounded-lg border border-border bg-surface px-2 py-1 text-[12px] text-foreground";
 const btn = "rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-foreground hover:bg-surface-muted disabled:opacity-40";
@@ -49,30 +49,35 @@ function Status({ state }) {
   );
 }
 
-function Exceptions({ runId, runStatus }) {
-  const [rows, error, loading, reload] = useLoad(() => listZaRunExceptions(runId));
-  const [state, act] = useAction(reload);
-  const open = (rows || []).filter((e) => !e.approved).length;
+const CHECK_LABELS = {
+  NEGATIVE_NET: "Net pay below zero",
+  MANUAL_DIRECTIVE: "SARS tax directive applied",
+  RETRO_ACROSS_TAX_YEARS: "Pay earned in an earlier tax year",
+  LARGE_VARIABLE_PAY: "Large variable pay",
+  OVERRIDE_PRESENT: "Manual override applied",
+  RECONCILIATION_IMBALANCE: "EMP501 reconciliation not balanced",
+  PAYLOAD_CHANGED_AFTER_APPROVAL: "Payslips changed since the last approval",
+};
+const checkLabel = (code) => CHECK_LABELS[code] || code.replaceAll("_", " ").toLowerCase();
+
+function Exceptions({ runId }) {
+  const [rows, error, loading] = useLoad(() => listZaRunExceptions(runId));
+  const count = (rows || []).length;
   return (
     <div data-testid="za-run-exceptions">
       <p className="mb-2 text-[12px] text-foreground-muted">
-        {loading ? "Loading…" : error ? null : open
-          ? `${open} exception(s) need a second person's approval before this run can be approved (ZA-016).`
-          : "Every exception is approved."}
+        {loading ? "Loading…" : error ? null : count
+          ? `${count} check(s) to review before you approve. They are for information and do not stop approval.`
+          : "Nothing to review for this run."}
       </p>
       {error && <p role="alert" className="text-[12px] text-error">{error}</p>}
-      <Table rows={rows || []} rowKey={(r) => r.key} empty="No exceptions for this run." columns={[
-        { label: "Exception", render: (r) => r.code.replaceAll("_", " ").toLowerCase() },
-        { label: "Employee", render: (r) => (r.employeeId ? `#${r.employeeId}` : "Run") },
-        { label: "Detail", key: "detail" },
-        { label: "Approval", render: (r) => (r.approved
-          ? `Approved by #${r.approved.approvedBy}`
-          : OPEN.includes(runStatus)
-            ? <button type="button" className={btn} disabled={state.busy}
-                onClick={() => act(() => approveZaRunException(runId, r.key), "Exception approved.")}>Approve</button>
-            : "Not approved") },
-      ]} />
-      <Status state={state} />
+      {count > 0 && (
+        <Table rows={rows} rowKey={(r) => r.key} columns={[
+          { label: "Check", render: (r) => checkLabel(r.code) },
+          { label: "Employee", render: (r) => (r.employeeId ? (r.employeeName || `Employee ${r.employeeId}`) : "Whole run") },
+          { label: "Detail", key: "detail" },
+        ]} />
+      )}
     </div>
   );
 }
@@ -87,7 +92,7 @@ function Overrides({ runId, runStatus, items }) {
   const selected = zaItems.find((i) => String(i.employeeId) === String(form.employeeId));
   const before = selected?.zaCalculationSnapshot?.[form.field];
   const submit = () => act(() => proposeZaOverride(runId, { ...form, employeeId: Number(form.employeeId) }),
-    "Override recorded — a second person must approve it, then recalculate the run.");
+    "Override recorded. Approve it, then recalculate the run.");
   return (
     <div data-testid="za-run-overrides">
       {error && <p role="alert" className="text-[12px] text-error">{error}</p>}
@@ -230,9 +235,9 @@ export default function ZARunExceptionsPanel({ runId, runStatus, items }) {
     <section className="mb-5 space-y-4 rounded-[18px] border border-border p-5" aria-labelledby="za-checks-heading"
       data-testid="za-run-checks">
       <h4 id="za-checks-heading" className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted">
-        South Africa approval checks
+        South Africa checks to review
       </h4>
-      <Exceptions key={`exc-${runId}-${runStatus}`} runId={runId} runStatus={runStatus} />
+      <Exceptions key={`exc-${runId}-${runStatus}`} runId={runId} />
       <div>
         <p className="mb-1 text-[11px] font-bold uppercase tracking-widest text-foreground-muted">Manual overrides (ZA-017)</p>
         <Overrides key={`ovr-${runId}-${runStatus}`} runId={runId} runStatus={runStatus} items={items} />

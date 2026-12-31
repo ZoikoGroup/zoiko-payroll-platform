@@ -1247,7 +1247,7 @@ _ZA_DEDUCTION_ORDER_FIELDS = (
 
 
 @router.get("/south-africa/runs/{run_id}/exceptions",
-            summary="South Africa four-eyes exceptions for a run (ZA-016)")
+            summary="South Africa checks to review for a run (ZA-016)")
 def za_run_exceptions(run_id: int, organization_id: int = Depends(_za_org), db: Session = Depends(get_db)):
     from app.modules.payroll import south_africa_lifecycle as lifecycle
 
@@ -1255,7 +1255,7 @@ def za_run_exceptions(run_id: int, organization_id: int = Depends(_za_org), db: 
 
 
 @router.post("/south-africa/runs/{run_id}/exceptions/approve",
-             summary="Approve one South Africa run exception (second person)")
+             summary="Mark one South Africa run check as reviewed")
 def approve_za_run_exception(
     run_id: int,
     payload: Dict[str, Any] = Body(...),
