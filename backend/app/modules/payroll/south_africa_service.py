@@ -750,6 +750,31 @@ def _za_attendance_bonus(db: Session, organization_id: int, employee_id: int, pe
     return sum((extras.get(k, Decimal("0")) for k in ("attendance:bonus", "attendance:rewards")), Decimal("0"))
 
 
+def _za_eti_month_to_date(db: Session, organization_id: int, employee_id: int, pay_date: date,
+                          exclude_run_id: Optional[int] = None) -> dict:
+    """ETI pay and hours of the employee's earlier committed weekly / fortnightly payslips paid in the same
+    calendar month (ETI is claimed per month)."""
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    start = date(pay_date.year, pay_date.month, 1)
+    end = (date(start.year + (start.month == 12), start.month % 12 + 1, 1) - timedelta(days=1))
+    rows = (db.query(PayslipItem).join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+            .filter(PayslipItem.organization_id == organization_id, PayslipItem.employee_id == employee_id,
+                    PayslipItem.country_code == ZA, PayrollRun.pay_date >= start, PayrollRun.pay_date <= end,
+                    PayrollRun.status.in_(("Approved", "Authorized", "Paid", "Closed")),
+                    *([PayrollRun.id != exclude_run_id] if exclude_run_id else []))
+            .all())
+    pay, hours, count = Decimal("0"), Decimal("0"), 0
+    for item in rows:
+        eti = (item.za_calculation_snapshot or {}).get("za_eti") or {}
+        if eti.get("basis") != "MONTH_TO_DATE":
+            continue
+        pay += Decimal(str(eti.get("periodRemuneration") or 0))
+        hours += Decimal(str(eti.get("periodPaidHours") or 0))
+        count += 1
+    return {"remuneration": str(pay), "paidHours": str(hours), "payslips": count}
+
+
 def _za_deduction_orders(db: Session, employee, on: date) -> Optional[list]:
     from app.modules.payroll import south_africa_lifecycle as lifecycle
 
@@ -788,6 +813,10 @@ def resolve_za_calc_inputs(db: Session, organization_id: int, employee, as_of: O
     # Extras and benefits (owner decision 2026-12-31): the attendance Bonus and Rewards are entered as in every other
     # country; the engine names them BONUS (SARS bonus treatment) out of the part of gross nothing else names.
     attendance_bonus = _za_attendance_bonus(db, organization_id, employee.id, period_start, period_end)
+    schedule = getattr(run, "pay_schedule", None) if run is not None else None
+    eti_month_to_date = (_za_eti_month_to_date(db, organization_id, employee.id, getattr(run, "pay_date", None) or on,
+                                               exclude_run_id=getattr(run, "id", None))
+                         if schedule and schedule != "Monthly" else None)
     variable_items = _za_compliance_value(employee, "za_variable_items")
     if not isinstance(variable_items, list):
         variable_items = None
@@ -802,6 +831,7 @@ def resolve_za_calc_inputs(db: Session, organization_id: int, employee, as_of: O
         "za_has_tax_number": _za_has_tax_number(employee),
         "za_components": components,
         "za_attendance_bonus": str(attendance_bonus) if attendance_bonus else None,
+        "za_eti_month_to_date": eti_month_to_date,
         "za_retirement_fund_contribution": retirement,
         "za_directives": za_directives_in_force(db, employee.id, on),
         "za_variable_items": variable_items,
@@ -1054,7 +1084,8 @@ def _json_safe(value):
 _ZA_CTX_DECIMALS = ("gross", "basic", "hra", "special_allowance", "overtime",
                     "additional_compensation")
 _ZA_CTX_PLAIN = ("pay_frequency", "za_organization_id", "za_employee_id", "za_has_tax_number",
-                 "za_components", "za_attendance_bonus", "za_retirement_fund_contribution", "za_directives",
+                 "za_components", "za_attendance_bonus", "za_eti_month_to_date", "za_retirement_fund_contribution",
+                 "za_directives",
                  "za_variable_items", "za_eti_paid_hours", "za_eti_qualifying_month_no",
                  "za_hours", "za_deduction_orders", "za_overrides",
                  "unpaid_leave_days", "date_of_joining")

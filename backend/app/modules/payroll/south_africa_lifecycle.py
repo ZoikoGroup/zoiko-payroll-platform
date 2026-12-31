@@ -373,6 +373,19 @@ def commit_run(db: Session, run, actor_id) -> None:
                 svc.record_za_eti_entry(db, organization_id=run.organization_id, employee_id=item.employee_id,
                                         claim_month=claim_month, eti_result=eti, payroll_run_id=run.id,
                                         payslip_item_id=item.id, actor_id=actor_id)
+            elif live.payslip_item_id != item.id and eti.get("basis") == "MONTH_TO_DATE" and \
+                    live.status == "CALCULATED":
+                # Weekly / fortnightly: this payslip carries the month-to-date claim, so it replaces the month's row.
+                svc.reverse_za_eti_entry(db, live.id, actor_id=actor_id, organization_id=run.organization_id)
+                svc.record_za_eti_entry(db, organization_id=run.organization_id, employee_id=item.employee_id,
+                                        claim_month=claim_month, eti_result=eti, payroll_run_id=run.id,
+                                        payslip_item_id=item.id, actor_id=actor_id, reverses_id=live.id)
+            elif live.payslip_item_id != item.id and eti.get("basis") == "MONTH_TO_DATE":
+                # The month's ETI is already CLAIMED on an EMP201: pay is never stopped for it; the later payslip's
+                # extra ETI is left for a correction on a later EMP201.
+                stored.setdefault("etiNotRecorded", []).append(
+                    {"employeeId": item.employee_id, "claimMonth": claim_month.isoformat(), "ledgerEntryId": live.id,
+                     "reason": "the month's ETI is already claimed"})
             elif live.payslip_item_id != item.id:
                 raise _conflict(f"South Africa: ETI for employee #{item.employee_id} in {claim_month:%Y-%m} is "
                                 f"already claimed by payslip #{live.payslip_item_id}.")

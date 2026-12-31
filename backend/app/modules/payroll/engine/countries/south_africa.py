@@ -835,11 +835,28 @@ def calculate(ctx: PayrollContext) -> dict:
         "pack": pack, "slabs": getattr(ctx, "slabs", None), "rnd": rnd,
     }
     if registered_eti is True and eligible_eti is True and periods != TWELVE:
-        # ETI is worked out per calendar month; a weekly / fortnightly payslip does not claim it on its own.
-        eti = _eti.blocked_result("ETI is claimed per calendar month: for weekly or fortnightly pay it is not "
-                                  "calculated on each payslip - work out the month's claim for the EMP201",
-                                  month_no=eti_inputs["qualifying_month_no"], paid_hours=eti_inputs["paid_hours"],
-                                  rnd=rnd)
+        # ETI is a monthly claim: a weekly / fortnightly payslip works it out on the month to date (the month's
+        # earlier committed payslips + this one). At Paid the month's ledger row is replaced by the new total, so
+        # the last pay date of the month leaves one claim on the month's full pay and hours.
+        mtd = getattr(ctx, "za_eti_month_to_date", None) or {}
+        period_hours = getattr(ctx, "za_eti_paid_hours", None)
+        period_pay = None
+        try:
+            period_pay = obligation_base("ETI", components, classes, pack)["base"]
+            month_hours = (None if period_hours in (None, "")
+                           else _dec(mtd.get("paidHours")) + _dec(period_hours))
+            eti = _eti.compute_eti(remuneration=_dec(mtd.get("remuneration")) + period_pay,
+                                   **{**eti_inputs, "paid_hours": month_hours})
+        except ZACalculationBlockedError as exc:
+            eti = _eti.blocked_result(getattr(exc, "reason", str(exc)),
+                                      month_no=eti_inputs["qualifying_month_no"],
+                                      paid_hours=eti_inputs["paid_hours"], rnd=rnd)
+        eti = {**eti, "basis": "MONTH_TO_DATE",
+               "periodRemuneration": None if period_pay is None else str(period_pay),
+               "periodPaidHours": None if period_hours in (None, "") else str(_dec(period_hours)),
+               "monthToDate": {"remuneration": str(_dec(mtd.get("remuneration"))),
+                               "paidHours": str(_dec(mtd.get("paidHours"))),
+                               "payslips": int(mtd.get("payslips") or 0)}}
     elif registered_eti is True and eligible_eti is True:
         try:
             eti_base = obligation_base("ETI", components, classes, pack)

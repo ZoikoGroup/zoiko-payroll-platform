@@ -233,6 +233,32 @@ def test_commit_writes_the_eti_ledger_once(db, organization):
     assert r.za_approval_fingerprint["committedAt"]
 
 
+def test_weekly_eti_is_one_monthly_claim_on_the_month_to_date(db, organization):
+    # Four weekly payslips of R1,250 / 40 hours in September: each claims ETI on the month to date and replaces the
+    # month's ledger row, so September ends with ONE claim on R5,000 / 160 hours = R1,500 (F3), not 4 x a week.
+    emp = employee(db, organization, "ZA-WEEKLY-ETI")
+    amounts = []
+    for day in (4, 11, 18, 25):
+        r = run(db, organization, date(2026, 9, day))
+        mtd = svc._za_eti_month_to_date(db, organization.id, emp.id, r.pay_date, exclude_run_id=r.id)
+        item = payslip(db, organization, r, emp, "f3_eti_first_twelve_months_r5000_is_r1500", pay_frequency="Weekly",
+                       gross="1250", basic="1250", za_eti_paid_hours="40", pay_date=r.pay_date.isoformat(),
+                       za_eti_month_to_date=mtd)
+        amounts.append(item.za_calculation_snapshot["za_eti"]["amount"])
+        svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, APPROVER)
+        r.status = "Authorized"
+        svc._za_before_run_transition(db, r, PayrollStatus.PAID, APPROVER)
+        r.status = "Paid"
+        db.flush()
+    rows = db.query(PayrollZaEtiLedgerEntry).filter_by(employee_id=emp.id).order_by(PayrollZaEtiLedgerEntry.id).all()
+    live = [x for x in rows if x.status != "REVERSED"]
+    assert len(rows) == 4 and len(live) == 1
+    assert (live[0].remuneration, live[0].paid_hours, live[0].eti_amount) == \
+        (Decimal("5000.00"), Decimal("160.00"), Decimal("1500.00"))
+    assert amounts[-1] == "1500.00" and amounts[0] != amounts[-1]
+    assert live[0].reverses_id == rows[2].id
+
+
 def test_commit_without_eligible_eti_writes_no_ledger_row(db, organization):
     r, emp, _item = _approved_run(db, organization, "f1_monthly_salary_age_40")
     svc._za_before_run_transition(db, r, PayrollStatus.PAID, APPROVER)
