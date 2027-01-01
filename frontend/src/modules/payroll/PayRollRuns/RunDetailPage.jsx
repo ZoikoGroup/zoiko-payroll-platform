@@ -528,7 +528,7 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
         overtimeLabel: e.overtimeLabel,
         // Bug 48: why overtime worked in the period was not paid (no rate / waiting for approval / switched off), with where to fix it.
         overtimeNote: e.overtimeNote || null,
-        // Half-day rule: how many half days and days under the minimum hours were deducted from the hours worked.
+        // Half-day rule: how many half days and days under the half-day hours were deducted from the hours worked.
         shortDaysNote: e.shortDaysNote || null,
         monthlyTax: e.monthlyTax,
         federalIncomeTax: e.federalIncomeTax,

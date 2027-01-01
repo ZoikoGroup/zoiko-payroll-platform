@@ -148,7 +148,7 @@ const DRAFT_SECTIONS = {
   name: [0, "Policy name"], description: [0, "Description"], status: [0, "Status"], effectiveDate: [0, "Effective date"],
   basicPct: [0, "Basic %"], hraPct: [0, "HRA %"], allowanceComponents: [0, "Allowances"],
   overtimeRule: [2, "Overtime rules"], standardDayMinutes: [1, "Standard working day"],
-  standardMinimumMinutes: [1, "Standard minimum hours"], standardGraceMinutes: [1, "Standard grace"],
+  standardMinimumMinutes: [1, "Standard half-day hours"], standardGraceMinutes: [1, "Standard grace"],
 };
 
 // [{tab, label}] for the drafted sections. Hours and paid leave are saved together but edited on two tabs, so they are listed apart.

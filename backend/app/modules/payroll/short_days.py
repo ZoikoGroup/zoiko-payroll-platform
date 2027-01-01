@@ -205,7 +205,7 @@ def run_note(half: int, below: int, overridden: int = 0) -> Optional[str]:
     if half:
         parts.append(f"{half} half day{'s' if half != 1 else ''}")
     if below:
-        parts.append(f"{below} day{'s' if below != 1 else ''} below the minimum hours")
+        parts.append(f"{below} day{'s' if below != 1 else ''} below the half-day hours")
     text = "Deducted from hours worked: " + " and ".join(parts) + "."
     if overridden:
         text += f" {overridden} changed by an admin in Attendance > Day overrides."

@@ -113,8 +113,8 @@ export function overtimeRateText(o) {
 }
 
 // The half-day rule, the same as attendance_calc.classify_day: from the expected hours (less the grace time) = full day; from the
-// minimum hours to under that = half day (half a day unpaid); under the minimum = absent (the whole day unpaid).
-export const DAY_RESULT_LABELS = { full: "Full day", half: "Half day", below_minimum: "Absent (under the minimum hours)" };
+// half-day hours to under that = half day (half a day unpaid); under the half-day hours = absent (the whole day unpaid).
+export const DAY_RESULT_LABELS = { full: "Full day", half: "Half day", below_minimum: "Absent (under the half-day hours)" };
 export function classifyDay(workedMinutes, { expectedMinutes = 0, minimumMinutes = 0, graceMinutes = 0 } = {}) {
   if (workedMinutes == null || !(expectedMinutes > 0)) return "full";
   if (workedMinutes >= expectedMinutes - (graceMinutes || 0)) return "full";

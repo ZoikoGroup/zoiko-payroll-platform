@@ -11,7 +11,7 @@ const EXPORT_PAGE_SIZE = 200;
 // Day codes in the order the legend shows them. `tone` is the one place their colours are set.
 export const CODES = [
   { code: "P", label: "Present", tone: "bg-success/15 text-success" },
-  { code: "HD", label: "Half day or below minimum hours", tone: "bg-success/5 text-success ring-1 ring-inset ring-success/50" },
+  { code: "HD", label: "Half day", tone: "bg-success/5 text-success ring-1 ring-inset ring-success/50" },
   { code: "A", label: "Absent", tone: "bg-error/15 text-error" },
   { code: "L", label: "Leave (not deducted)", tone: "bg-info/15 text-info" },
   { code: "UL", label: "Unpaid leave", tone: "bg-warning/15 text-warning" },
@@ -101,7 +101,7 @@ export function kpiCards({ totals: t, total, chosen, active, periodDays, start, 
 export const summaryList = (t) => [
   ["Working days", t.workingDays || 0],
   ["Present", presentDays(t)],
-  ["of which half day or below minimum hours", t.HD],
+  ["of which half day", t.HD],
   ["Absent", t.A],
   ["Leave (not deducted)", t.L],
   ["Unpaid leave", t.UL],

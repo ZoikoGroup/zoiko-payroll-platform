@@ -77,8 +77,8 @@ export default function ShortDaysReview({ addToast, startMonth, onClose }) {
         <div>
           <h3 className="text-[16px] font-bold text-foreground">Day overrides</h3>
           <p className="text-[12px] text-foreground-muted">
-            Days deducted automatically from the hours worked: from the minimum hours to under the expected hours is a half day (half a day
-            unpaid); under the minimum hours is absent (the whole day unpaid). Change a day only when it should be paid differently.
+            Days deducted automatically from the hours worked: from the half-day hours to under the expected hours is a half day (half a day
+            unpaid); under the half-day hours is absent (the whole day unpaid). Change a day only when it should be paid differently.
           </p>
         </div>
         <button type="button" autoFocus onClick={onClose} aria-label="Close" className="rounded-[10px] p-1.5 text-foreground-muted hover:text-foreground"><X size={18} /></button>

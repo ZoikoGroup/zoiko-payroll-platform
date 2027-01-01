@@ -517,7 +517,7 @@ _OVERTIME_RATE_FIELDS = ("overtime_hourly_rates",)
 
 
 _CATEGORY_LIMITS = {
-    "working_days": ("working days per week", 7), "expected_hours": ("expected hours per day", 24), "minimum_hours": ("minimum hours per day", 24),
+    "working_days": ("working days per week", 7), "expected_hours": ("expected hours per day", 24), "minimum_hours": ("half-day hours per day", 24),
     "grace_time_minutes": ("grace time in minutes", 1440), "expected_weekly_hours": ("expected hours per week", 168),
 }
 
@@ -533,7 +533,7 @@ def _validate_category_hours(category: str, data: dict, existing) -> None:
         if numbers[field] is not None and not 0 <= numbers[field] <= top:
             raise BadRequestException(f"{label}: {name} must be from 0 to {top}.")
     if (numbers["minimum_hours"] or 0) > (numbers["expected_hours"] or 0):
-        raise BadRequestException(f"{label}: minimum hours cannot be more than expected hours.")
+        raise BadRequestException(f"{label}: half-day hours cannot be more than expected hours.")
 
 
 def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organization_id: int) -> PayrollPolicy:
@@ -576,7 +576,7 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
         std = resolve_standard_day(policy.standard_day_minutes, country, country_pack_rate_map(db, country))["minutes"]
         if policy.standard_minimum_minutes > std:
             db.rollback()
-            raise BadRequestException("Standard working day: minimum hours cannot be more than the daily hours.")
+            raise BadRequestException("Standard working day: half-day hours cannot be more than the daily hours.")
 
     if category_updates:
         for cat_data in category_updates:

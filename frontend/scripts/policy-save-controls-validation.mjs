@@ -56,5 +56,5 @@ assert.deepEqual(["leave-overtime", "INTEGRATIONS", "nope", null].map(policyTabI
 const ot = { overtimeRule: { enabled: true, thresholdSource: "standard_day", minimumOvertimeMinutes: 30 } };
 assert.deepEqual(draftChanges({ overtimeRule: { ...ot.overtimeRule, thresholdSource: "category_hours" } }, ot), [{ tab: 1, label: "Working hours come from" }]);
 assert.deepEqual(draftChanges({ overtimeRule: { ...ot.overtimeRule, minimumOvertimeMinutes: 15 } }, ot), [{ tab: 2, label: "Overtime rules" }]);
-assert.deepEqual(draftChanges({ standardMinimumMinutes: 180, standardGraceMinutes: 5 }, ot), [{ tab: 1, label: "Standard minimum hours" }, { tab: 1, label: "Standard grace" }]);
+assert.deepEqual(draftChanges({ standardMinimumMinutes: 180, standardGraceMinutes: 5 }, ot), [{ tab: 1, label: "Standard half-day hours" }, { tab: 1, label: "Standard grace" }]);
 console.log("policy save-controls validation passed");

@@ -1,6 +1,6 @@
 // Policy > Employee Categories: "Working hours come from" (Plan C, 2026-12-29). One switch, saved as overtimeRule.thresholdSource:
 // "standard_day" = the standard working day (daily hours, minimum, grace below) for everyone; "category_hours" = each category's own
-// expected hours, minimum hours and grace. It drives the half-day rule (full day / half day / absent, deducted automatically), the
+// expected hours, half-day hours and grace. It drives the half-day rule (full day / half day / absent, deducted automatically), the
 // Summary's expected hours, the day overrides list and daily and weekly overtime. Weekly off days stay in Integrations › Attendance.
 import { useState } from "react";
 import { AlertTriangle, Clock, Lock } from "lucide-react";
@@ -104,9 +104,9 @@ export default function WorkingHoursCard({ view, policy, entitled, errors, onFie
           <DailyHours stored={view.standardDayMinutes ?? null} effective={standard} packDefaultMinutes={policy.standardDayPackDefaultMinutes}
             countryCodes={entitled} disabled={onCategories} error={errors.standardDay} onChange={(m) => onField("standardDayMinutes", m)} />
           <div>
-            <Label>Minimum hours</Label>
+            <Label>Half-day hours</Label>
             <div className="mt-1.5">
-              <Box label="Standard minimum hours" unit="h" max="24" step="0.5" testId="standard-minimum-hours" disabled={onCategories} value={minimumHours}
+              <Box label="Standard half-day hours" unit="h" max="24" step="0.5" testId="standard-minimum-hours" disabled={onCategories} value={minimumHours}
                 onChange={(v) => onField("standardMinimumMinutes", v === "" ? "" : Math.round(Number(v) * 60))} />
             </div>
             <FieldError message={errors.standardMinimum} />
@@ -141,7 +141,7 @@ export default function WorkingHoursCard({ view, policy, entitled, errors, onFie
         </p>
       )}
       <p className="mt-3 text-[11px] text-foreground-muted">
-        Full day: the expected hours or more (less the grace time) · Half day: the minimum hours to under the expected hours (half a day unpaid) · Under the minimum: absent (the whole day unpaid) · Overtime starts after the full day.
+        Full day: the expected hours or more (less the grace time) · Half day: the half-day hours to under the expected hours (half a day unpaid) · Under the half-day hours: absent (the whole day unpaid) · Overtime starts after the full day.
         Countries whose law sets overtime hours keep them.
       </p>
     </Card>

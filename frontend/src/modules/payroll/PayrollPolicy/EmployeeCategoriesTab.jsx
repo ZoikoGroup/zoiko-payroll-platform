@@ -68,8 +68,8 @@ export default function EmployeeCategoriesTab({ categories, errors, onChange, we
               <Group title="Daily">
                 <NumberField label="Expected hours" unit="h" max="24" value={cat.expectedHours} onChange={set("expectedHours")} error={error("expectedHours")}
                   help="A day with these hours or more (less the grace time) is a full day. On Employee categories overtime starts after them." />
-                <NumberField label="Minimum hours" unit="h" max="24" value={cat.minimumHours} onChange={set("minimumHours")} error={error("minimumHours")}
-                  help="From these hours to under the expected hours is a half day (half a day unpaid). Under them the day is absent (the whole day unpaid). An admin can change a day in Attendance › Summary › Day overrides." />
+                <NumberField label="Half-day hours" unit="h" max="24" value={cat.minimumHours} onChange={set("minimumHours")} error={error("minimumHours")}
+                  help="Worked from these hours up to the expected hours counts as a half day (half a day unpaid). Fewer hours count as absent (the whole day unpaid). An admin can change a day in Attendance › Summary › Day overrides." />
                 <NumberField label="Grace time" unit="min" max="1440" value={cat.graceTimeMinutes} onChange={set("graceTimeMinutes")} error={error("graceTimeMinutes")}
                   help="A day short of the expected hours by no more than this still counts as a full day." />
               </Group>

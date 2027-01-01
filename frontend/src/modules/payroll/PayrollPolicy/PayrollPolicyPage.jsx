@@ -197,8 +197,8 @@ function validateDraft(view, draft, policy) {
     const fallback = policy?.standardDayMinutes ? policy?.standardDayPackDefaultMinutes : policy?.standardDayEffectiveMinutes;
     const day = Number(view.standardDayMinutes || fallback || 480);
     if (m !== null && m !== "" && m !== undefined) {
-      if (!isNumberIn(m, 0, 1440)) errors.standardMinimum = "Enter minimum hours from 0 to 24.";
-      else if (Number(m) > day) errors.standardMinimum = "Minimum hours cannot be more than the daily hours.";
+      if (!isNumberIn(m, 0, 1440)) errors.standardMinimum = "Enter half-day hours from 0 to 24.";
+      else if (Number(m) > day) errors.standardMinimum = "Half-day hours cannot be more than the daily hours.";
     }
   }
   if ("standardGraceMinutes" in draft) {

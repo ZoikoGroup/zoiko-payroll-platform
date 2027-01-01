@@ -78,7 +78,7 @@ export default function BulkPreview({ preview, records }) {
           </tbody>
         </table>
       </div>
-      <p className="text-[11px] text-foreground-muted">P = present. HD = fewer hours than the policy{"'"}s minimum for that employee category. HD is shown for information and does not change pay.</p>
+      <p className="text-[11px] text-foreground-muted">P = full day. HD = half day (from the half-day hours to under the expected hours: half a day unpaid). A = under the half-day hours (the whole day unpaid).</p>
     </div>
   );
 }

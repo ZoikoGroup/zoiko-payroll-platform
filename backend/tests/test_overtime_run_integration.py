@@ -663,7 +663,7 @@ def test_hours_worked_decide_the_day_and_an_admin_override_wins(db, organization
     assert listed["items"][0]["rule"] == "Full day: 8 h or more (10 min grace) · Half day: 4 h to under 8 h · Under 4 h: absent"
     row = _preview(db, organization, e)
     assert row["unpaidLeaveDays"] == D("1.5")
-    assert row["shortDaysNote"] == "Deducted from hours worked: 1 half day and 1 day below the minimum hours."
+    assert row["shortDaysNote"] == "Deducted from hours worked: 1 half day and 1 day below the half-day hours."
     for choice, unpaid in (("full", D("0.5")), ("half", 1), ("unpaid", D("1.5")), (None, D("1.5"))):
         S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": choice}], "left early")
         assert _preview(db, organization, e)["unpaidLeaveDays"] == unpaid, choice
