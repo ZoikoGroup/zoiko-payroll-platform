@@ -1,7 +1,7 @@
 """Database side of policy-driven overtime: loads the policy, pack rule, attendance and approvals, then calls the pure calculation in
 overtime.py. See overtime.py for what is (and is not) assumed."""
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -129,27 +129,6 @@ def _calendar_inputs(db: Session, organization_id: int, country: str, policy, st
     return off, holidays
 
 
-HOLIDAY_WORK_CHOICES = ("normal", "overtime")
-
-
-def holiday_work_days(db: Session, organization_id: int, employee, rule_row, records, off, holidays) -> dict:
-    """{date: explicit} of this employee's work on a public holiday / weekly off that is paid as overtime (Bug 3, 2027-01-01): the day's
-    Day overrides choice ("overtime", explicit=True), or, for a day nobody decided, the Policy default holiday_work_pay = "overtime"
-    (explicit=False). "normal" = paid as a normal working day: nothing extra (only hours past the normal day follow the usual rule)."""
-    from app.modules.payroll import overtime as O
-    from app.modules.payroll.policy.models import PayrollShortDayDecision
-    off, holidays = set(off or ()), set(holidays or ())
-    days = sorted({r.date for r in records or [] if O.worked_minutes(r) and (r.date.weekday() in off or r.date in holidays)})
-    if not days:
-        return {}
-    chosen = {r.work_date: r.choice for r in db.query(PayrollShortDayDecision).filter(
-        PayrollShortDayDecision.organization_id == organization_id, PayrollShortDayDecision.employee_id == employee.id,
-        PayrollShortDayDecision.work_date >= days[0], PayrollShortDayDecision.work_date <= days[-1],
-        PayrollShortDayDecision.choice.in_(HOLIDAY_WORK_CHOICES)).all()}
-    default = getattr(rule_row, "holiday_work_pay", None) or "normal"
-    return {d: d in chosen for d in days if chosen.get(d, default) == "overtime"}
-
-
 def _attribution_date(unit: dict) -> date:
     d = date.fromisoformat(unit["key"])
     return d + timedelta(days=6) if unit["unit"] == "week" else d
@@ -171,8 +150,7 @@ def _carried_units(db: Session, organization_id: int, employee, rule: dict, ctx:
     if not records:
         return []
     window_end = period_start - timedelta(days=1)
-    units = O.overtime_units(records, rule, ctx["minimum"], lookback_start, window_end, off, holidays_all,
-                             holiday_work_days(db, organization_id, employee, ctx["_rule_row"], records, off, holidays_all))
+    units = O.overtime_units(records, rule, ctx["minimum"], lookback_start, window_end, off, holidays_all)
     units = [u for u in units if _attribution_date(u) < period_start]
     if not units:
         return []
@@ -227,8 +205,14 @@ def policy_overtime(db: Session, organization_id: int, employee, country: str, r
     ctx = _policy_context(db, organization_id, country, rate_map)
     if not ctx["enabled"]:
         return ZERO, {}
+    off_day = off_day_ot(db, organization_id, employee, country, period_start, period_end, monthly_base, rate_map, ctx)
+    off_amount = Decimal(off_day["amount"]) if off_day else ZERO
     rule = rule_for(db, organization_id, country, rate_map, getattr(employee, "employment_type", None))
     if not rule["configured"]:
+        if off_day:
+            return off_amount, {"status": "RULE_NOT_CONFIGURED", "reason": rule["reason"], "offDayOt": off_day, "lines": [],
+                                "currency": off_day["currency"], "mode": "organisation_rate", "hourlyRate": "0",
+                                "incomeTax": getattr(ctx["_rule_row"], "overtime_income_tax", True) is not False}
         return ZERO, {"status": "RULE_NOT_CONFIGURED", "reason": rule["reason"]}
     policy = ctx["_policy"]
     fetch_from = O.monday_of(period_start) if rule["basis"] in ("weekly", "both") else period_start
@@ -237,11 +221,10 @@ def policy_overtime(db: Session, organization_id: int, employee, country: str, r
         PayrollAttendanceRecord.date >= fetch_from, PayrollAttendanceRecord.date <= period_end).all()
     carry_from = period_start - timedelta(days=_CARRY_LOOKBACK_DAYS)
     off, holidays = _calendar_inputs(db, organization_id, country, policy, carry_from, period_end)
-    units = O.overtime_units(records, rule, ctx["minimum"], period_start, period_end, off, holidays,
-                             holiday_work_days(db, organization_id, employee, ctx["_rule_row"], records, off, holidays))
+    units = O.overtime_units(records, rule, ctx["minimum"], period_start, period_end, off, holidays)
     carried = _carried_units(db, organization_id, employee, rule, ctx, policy, country, period_start, run_id, off, holidays)
     units = carried + units
-    if not units:
+    if not units and not off_day:
         return ZERO, {}
     approved = {}
     if ctx["approvalRequired"]:
@@ -271,8 +254,55 @@ def policy_overtime(db: Session, organization_id: int, employee, country: str, r
                    **({"premium": u["premium"]} if u.get("premium") else {}), **({"carriedFrom": u["carriedFrom"]} if u.get("carriedFrom") else {})} for u in units],
         "paidUnits": priced["paidUnitKeys"],
         "carriedIn": [f"{u['unit']}:{u['key']}" for u in carried],
+        **({"offDayOt": off_day} if off_day else {}),
     }
-    return priced["amount"], facts
+    if off_day and facts["status"] != "PAID":
+        facts["status"] = "PAID"
+    return priced["amount"] + off_amount, facts
+
+
+def off_day_ot(db: Session, organization_id: int, employee, country: str, period_start: date, period_end: date, monthly_base: Decimal,
+               rate_map: Optional[dict] = None, ctx: Optional[dict] = None) -> Optional[dict]:
+    """Holiday / weekly-off OT (Bug 3, 2027-01-01): work on a public holiday or weekly off that the admin marked OT - Full day (1 day) /
+    OT - Half day (0.5) in bulk attendance is paid as that many days of salary (monthly gross / 30, as deductions), never per hour.
+    {days, dayRate, amount, currency, full, half} or None. Needs overtime on in the Policy; not for countries whose engine owns overtime
+    or whose law sets a holiday rate (ZA, AE)."""
+    from app.modules.payroll import overtime as O
+    from app.modules.payroll import short_days as SD
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    if not country or country in O.COUNTRY_MANAGED or country in SD.LEGAL_HOLIDAY_RATE_COUNTRIES or not monthly_base:
+        return None
+    if ctx is None:
+        ctx = _policy_context(db, organization_id, country, rate_map or {})
+    if not ctx.get("enabled"):
+        return None
+    records = db.query(PayrollAttendanceRecord).filter(
+        PayrollAttendanceRecord.organization_id == organization_id, PayrollAttendanceRecord.employee_id == employee.id,
+        PayrollAttendanceRecord.date >= period_start, PayrollAttendanceRecord.date <= period_end,
+        PayrollAttendanceRecord.off_day_pay.in_(("ot_full", "ot_half"))).all()
+    if not records:
+        return None
+    kind = SD._day_kind(db, organization_id, employee, period_start, period_end)
+    marked = [r for r in records if (r.status or "present") == "present" and kind(r.date)]
+    if not marked:
+        return None
+    full = sum(1 for r in marked if r.off_day_pay == "ot_full")
+    half = sum(1 for r in marked if r.off_day_pay == "ot_half")
+    days = Decimal(full) + Decimal(half) / 2
+    currency = ctx.get("currency") or _payroll_currency(db, organization_id, country) or None
+    places = Decimal(1).scaleb(-O.currency_places(currency))
+    day_rate = (Decimal(monthly_base) / 30).quantize(places, rounding=ROUND_HALF_UP)
+    amount = (Decimal(monthly_base) / 30 * days).quantize(places, rounding=ROUND_HALF_UP)
+    return {"days": str(days.normalize()), "full": full, "half": half, "dayRate": str(day_rate), "amount": str(amount), "currency": currency}
+
+
+def off_day_ot_label(facts: Optional[dict]) -> Optional[str]:
+    """'Holiday / weekly-off OT (1.5 days × 2000.00)', or None."""
+    off = (facts or {}).get("offDayOt")
+    if not off:
+        return None
+    days = Decimal(off["days"])
+    return f"Holiday / weekly-off OT ({days.normalize():f} day{'' if days == 1 else 's'} × {off['dayRate']})"
 
 
 def _hours_text(minutes: int) -> str:
@@ -381,8 +411,9 @@ def overtime_line_label(facts: Optional[dict]) -> str:
     Overtime carried in from an earlier period is labelled with that period: '...; Overtime — Nov 2026 — 2 h × 250.00'. Plain 'Overtime'
     when there is no policy calculation. The rate shows at the currency's precision (whole units for JPY)."""
     lines = (facts or {}).get("lines") or []
+    off_label = off_day_ot_label(facts)
     if not lines:
-        return "Overtime"
+        return off_label or "Overtime"
     from app.modules.payroll.overtime import currency_places
     places = currency_places(facts.get("currency")) if facts.get("mode") == "organisation_rate" else 2
     rate = Decimal(facts["hourlyRate"]).quantize(Decimal(1).scaleb(-places))
@@ -396,6 +427,8 @@ def overtime_line_label(facts: Optional[dict]) -> str:
     out = ["Overtime — " + " + ".join(own)] if own else []
     for period in dict.fromkeys(l["period"] for l in lines if l.get("period")):
         out.append(f"Overtime — {period} — " + " + ".join(part(l) for l in lines if l.get("period") == period))
+    if off_label:
+        out.append(off_label)
     note = overtime_tax_note(facts)
     return "; ".join(out) + (f" ({note})" if note else "")
 
@@ -440,8 +473,7 @@ def list_overtime(db: Session, organization_id: int, start: date, end: date) -> 
             PayrollAttendanceRecord.organization_id == organization_id, PayrollAttendanceRecord.employee_id == emp.id,
             PayrollAttendanceRecord.date >= fetch_from, PayrollAttendanceRecord.date <= end).all()
         off, holidays = _calendar_inputs(db, organization_id, country, ctx["_policy"], fetch_from, end)
-        units = O.overtime_units(records, rule, ctx["minimum"], start, end, off, holidays,
-                                 holiday_work_days(db, organization_id, emp, ctx["_rule_row"], records, off, holidays))
+        units = O.overtime_units(records, rule, ctx["minimum"], start, end, off, holidays)
         if not units:
             continue
         decided = {(r.unit, r.unit_key.isoformat()): r for r in db.query(PayrollOvertimeApproval).filter(
@@ -450,12 +482,10 @@ def list_overtime(db: Session, organization_id: int, start: date, end: date) -> 
         for u in units:
             minutes = u["tier1Minutes"] + u["tier2Minutes"]
             row = decided.get((u["unit"], u["key"]))
-            pre = bool(u.get("preApproved"))          # holiday work chosen as overtime in Day overrides: already approved
             items.append({"employeeId": emp.id, "employeeName": emp.name, "employeeCode": emp.employee_code, "country": country,
                           "unit": u["unit"], "key": u["key"], "workedMinutes": u["workedMinutes"], "overtimeMinutes": minutes,
-                          "status": "approved" if pre else (row.status if row else "pending"),
-                          "approvedMinutes": minutes if pre else (int(row.approved_minutes) if row else 0),
-                          "approvalRequired": ctx["approvalRequired"], "premium": u.get("premium"), "preApproved": pre})
+                          "status": (row.status if row else "pending"), "approvedMinutes": (int(row.approved_minutes) if row else 0),
+                          "approvalRequired": ctx["approvalRequired"]})
     return {"items": items, "blocked": [{"country": c, "reason": r} for c, r in blocked.items()]}
 
 

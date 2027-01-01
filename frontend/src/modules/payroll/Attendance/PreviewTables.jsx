@@ -9,6 +9,51 @@ const th = "px-3 py-2 text-left text-[10px] font-bold uppercase tracking-widest 
 const td = "px-3 py-2 text-[12px] text-foreground-muted whitespace-nowrap";
 const PAGE = 100;
 
+// Bug 3 (2027-01-01): how work on a public holiday / weekly off is paid, in bulk entry. rows: [{key, name, date, kind}]; choices: {key: pay}.
+export const OFF_DAY_PAY_OPTIONS = [["normal", "Normal working day"], ["ot_full", "OT – Full day"], ["ot_half", "OT – Half day"]];
+export const OFF_DAY_KIND_TEXT = { holiday: "Public holiday", weekly_off: "Weekly off" };
+
+export function OffDayPayTable({ rows, choices, all, onAll, onChoice }) {
+  const [shown, setShown] = useState(PAGE);
+  if (!rows.length) return null;
+  const counts = rows.reduce((n, r) => { const v = choices[r.key] || all; n[v] = (n[v] || 0) + 1; return n; }, {});
+  return (
+    <div className="mb-4 rounded-[12px] border border-border bg-background p-3" data-testid="bulk-off-day-pay">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-[13px] font-semibold text-foreground">Holiday / weekly-off work: {rows.length} row{rows.length === 1 ? "" : "s"}</p>
+          <p className="text-[11px] text-foreground-muted">{"Never deducted. Normal = nothing extra. OT – Full day = +1 day's salary, OT – Half day = +½ day's salary (needs overtime on in Policy)."}
+            {" "}{OFF_DAY_PAY_OPTIONS.filter(([v]) => counts[v]).map(([v, t]) => `${counts[v]} ${t}`).join(" · ")}</p>
+        </div>
+        <label className="flex items-center gap-2 text-[12px] font-semibold text-foreground-muted">Set for all
+          <select value={all} onChange={(e) => onAll(e.target.value)} data-testid="bulk-off-day-pay-all" className="rounded-[10px] border border-border bg-surface px-2 py-1 text-[12px] text-foreground">
+            {OFF_DAY_PAY_OPTIONS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="max-h-56 overflow-auto">
+        <table className="w-full">
+          <thead className="sticky top-0 bg-background"><tr>{["Employee", "Date", "Kind of day", "Holiday / weekly-off work"].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+          <tbody className="divide-y divide-border">
+            {rows.slice(0, shown).map((r) => (
+              <tr key={r.key}>
+                <td className={td}>{r.name}</td><td className={td}>{r.date}</td><td className={td}>{OFF_DAY_KIND_TEXT[r.kind]}</td>
+                <td className={td}>
+                  <select value={choices[r.key] || all} onChange={(e) => onChoice(r.key, e.target.value)} aria-label={`Holiday / weekly-off work for ${r.name} on ${r.date}`}
+                    className="rounded-[8px] border border-border bg-surface px-2 py-0.5 text-[12px] text-foreground">
+                    {OFF_DAY_PAY_OPTIONS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+                  </select>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {rows.length > shown && <button type="button" onClick={() => setShown((n) => n + PAGE)} className="mt-2 text-[12px] font-semibold text-primary">Show more ({rows.length - shown} left)</button>}
+    </div>
+  );
+}
+
 export function Stat({ label, value, note }) {
   return (
     <div className="rounded-[12px] border border-border bg-background px-3.5 py-2.5">

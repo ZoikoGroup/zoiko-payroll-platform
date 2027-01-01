@@ -666,7 +666,7 @@ export function parseAttendanceWorkbook(workbook, { employees, records, uploadMo
           const onWeeklyOff = !onHoliday && offDaysFor(country).includes(new Date(`${record.date}T00:00:00`).getDay());
           if (onHoliday || onWeeklyOff) {
             record.offDayWork = onHoliday ? "holiday" : "weekly_off";
-            notes.push(`${onHoliday ? "Public holiday" : "Weekly off"}: saved as ${onHoliday ? "holiday" : "off-day"} work (never deducted). Choose normal working day or overtime in Day overrides.`);
+            notes.push(`${onHoliday ? "Public holiday" : "Weekly off"}: saved as ${onHoliday ? "holiday" : "off-day"} work (never deducted), paid as a normal working day. Set OT in Summary if this day should be paid extra.`);
           }
         }
         const empDateKey = `${record.employeeId || record.name}|${record.date}`;

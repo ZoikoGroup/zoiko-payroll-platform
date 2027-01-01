@@ -34,7 +34,7 @@ check("isWorkingDay takes the employee's country", page.includes("function isWor
 check("bulk generate checks each employee", page.includes("if (!isWorkingDay(dateStr, emp.countryCode)) return;"));
 check("bulk generate no longer skips a date for everyone", !page.includes("if (!isWorkingDay(dateStr)) continue;"));
 check("bulk preview and generate build their rows with the same rule",
-  page.split("buildBulkRecords()").length - 1 === 3);
+  page.split("buildBulkRecords()").length - 1 === 4);          // definition, preview, generate, and the holiday / weekly-off pay rows
 check("summary-sheet import builds working days per country", page.includes("const workingDatesFor = (country) =>")
   && page.includes("const workingDates = workingDatesFor(empCountry);"));
 check("summary-sheet import no longer skips every org holiday",

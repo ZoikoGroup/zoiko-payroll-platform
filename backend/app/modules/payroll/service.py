@@ -29151,9 +29151,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 from app.modules.payroll import short_days as _short_days
                 _short_note = _short_days.run_note(*_short_days.pending_count(
                     db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end))
-                # Bug 3 (2027-01-01): holiday / off-day work and how it was paid (normal working day or overtime).
+                # Bug 3 (2027-01-01): holiday / weekly-off work and how it was paid (normal working day, OT full / half day).
+                _off_day = (_ot_facts or {}).get("offDayOt")
                 _holiday_note = _short_days.holiday_work_note(
-                    db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end)
+                    db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end,
+                    amount=Decimal(_off_day["amount"]) if _off_day else None)
                 _short_note = " ".join(t for t in (_short_note, _holiday_note) if t) or None
             # Plan C (2026-12-29): hours worked under the expected day (standard day or category hours, per the Working hours switch).
             # Information only: a shortfall is never deducted.
@@ -46387,8 +46389,18 @@ def payslip_line_items_coded(data: dict, country: str):
     earnings_items.append(("special", _earning_labels["special"], data["specialAllowance"]))
     ov = float(data.get("overtime", 0) or 0)
     if ov > 0:
-        from app.modules.payroll.overtime_service import overtime_line_label as _ot_label
-        earnings_items.append(("overtime", _ot_label(data.get("overtimeCalculation")), ov))
+        from app.modules.payroll.overtime_service import overtime_line_label as _ot_label, off_day_ot_label as _off_label
+        _ot_calc = data.get("overtimeCalculation") or {}
+        _off = _ot_calc.get("offDayOt") if isinstance(_ot_calc, dict) else None
+        _off_amount = float(_off["amount"]) if _off else 0.0
+        if _off and 0 < _off_amount <= ov + 0.005:
+            # Bug 3 (2027-01-01): holiday / weekly-off OT (days x day's salary) is its own line, apart from hourly overtime.
+            _hourly = round(ov - _off_amount, 2)
+            if _hourly > 0:
+                earnings_items.append(("overtime", _ot_label({k: v for k, v in _ot_calc.items() if k != "offDayOt"}), _hourly))
+            earnings_items.append(("off_day_overtime", _off_label(_ot_calc), _off_amount))
+        else:
+            earnings_items.append(("overtime", _ot_label(data.get("overtimeCalculation")), ov))
     add_comp = float(data.get("additionalCompensation", 0) or 0)
     if add_comp > 0:
         # Singapore: this is exactly the CPF Additional Wages figure the
@@ -48749,7 +48761,7 @@ def _remove_linked_attendance(
 _ATTENDANCE_LOCKED_RUN_STATUSES = ("Approved", "Authorized", "Paid", "Closed")
 _ATTENDANCE_OPEN_RUN_STATUSES = ("Draft", "Review")
 _ATTENDANCE_COMPARED_FIELDS = ("check_in", "check_out", "status", "leave_type", "is_half_day", "hours", "rewards", "bonus", "other_compensation", "notes",
-                               "overtime_minutes")
+                               "overtime_minutes", "off_day_pay")
 
 
 def _attendance_runs_covering(db: Session, organization_id: int, employee_ids, start: date, end: date, statuses) -> list:
@@ -49017,6 +49029,7 @@ def _resolve_attendance_rows(db: Session, records, organization_id: int):
             "notes": payload.pop("notes", None),
             # Not sent = the saved override is left as it is.
             **({"overtime_minutes": item.overtimeMinutes} if "overtimeMinutes" in item.model_fields_set else {}),
+            **({"off_day_pay": item.offDayPay or "normal"} if "offDayPay" in item.model_fields_set else {}),
         }, None
 
 
@@ -49066,6 +49079,14 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             "lockedSkipped": [],
             "lockedSkippedDays": 0,
         }
+
+    # Holiday / weekly-off work pay (Bug 3): OT only on a worked public holiday / weekly off, and only where it can be paid.
+    if any(r.get("off_day_pay") in ("ot_full", "ot_half") for r in to_upsert):
+        from app.core.authz.scopes import organization_scoped
+        from app.modules.payroll import short_days as _short_days
+        _ot_emps = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id).filter(
+            PayrollEmployee.id.in_({r["employee_id"] for r in to_upsert if r.get("off_day_pay") in ("ot_full", "ot_half")})).all()}
+        _short_days.normalise_off_day_pay(db, organization_id, _ot_emps, to_upsert)
 
     # ── 3. Batch-fetch existing records (single query instead of N) ────
     emp_date_pairs = {(r["employee_id"], r["date_val"]) for r in to_upsert}
@@ -49214,6 +49235,7 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             "leave_type": r.leave_type,
             "is_half_day": r.is_half_day,
             "overtime_minutes": r.overtime_minutes,
+            "off_day_pay": getattr(r, "off_day_pay", None) or "normal",
             "leave_request_id": r.leave_request_id,
             "hours": r.hours,
             "rewards": r.rewards,

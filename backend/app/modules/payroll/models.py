@@ -2400,6 +2400,8 @@ class PayrollAttendanceRecord(Base):
     is_half_day       = Column(Boolean, default=False, nullable=False)
     # Overtime override for this day (migration d1a7e3c9f5b6): NULL = worked out from the hours, 0 = none, n = at most n minutes.
     overtime_minutes  = Column(Integer, nullable=True)
+    # Work on a public holiday / weekly off (Bug 3, 2027-01-01): normal (nothing extra) / ot_full (+1 day's salary) / ot_half (+half).
+    off_day_pay       = Column(String(10), nullable=False, default="normal", server_default="normal")
 
     created_at        = Column(DateTime(timezone=True), server_default=func.now())
     updated_at        = Column(DateTime(timezone=True), onupdate=func.now())

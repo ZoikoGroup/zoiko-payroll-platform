@@ -17,6 +17,7 @@ import OvertimeCard from "./OvertimeCard";
 import OvertimeReview from "./OvertimeReview";
 import ShortDaysReview from "./ShortDaysReview";
 import BulkPreview, { BulkTotals } from "./BulkPreview";
+import { OFF_DAY_PAY_OPTIONS, OffDayPayTable } from "./PreviewTables";
 import SummaryTab from "./Summary/SummaryTab";
 import { overtimeCardView, overtimeOverride, previewInBatches, waitingMinutes } from "./attendancePreview";
 import { useOvertimeRules } from "./useOvertimeRules";
@@ -223,6 +224,9 @@ export default function AttendancePage() {
   const [bulkGenerating, setBulkGenerating] = useState(false);
   // { key, records, data }: the server's preview, shown only while `key` still describes the form.
   const [bulkPreview, setBulkPreview] = useState(null);
+  // Bug 3: how holiday / weekly-off rows of the generator are paid ("Set for all", then per row).
+  const [bulkOffDayPay, setBulkOffDayPay] = useState("normal");
+  const [bulkOffDayChoices, setBulkOffDayChoices] = useState({});
   const [bulkPreviewing, setBulkPreviewing] = useState(false);
   const [bulkOvertimeOn, setBulkOvertimeOn] = useState(true);
   const [bulkOvertimeMinutes, setBulkOvertimeMinutes] = useState(null); // null = the suggested minutes
@@ -536,6 +540,12 @@ export default function AttendancePage() {
     return countries.has("") || !c || countries.has(c);
   }
 
+  // "holiday" (wins), "weekly_off" or null for this employee's country on that date.
+  function offDayKind(dateStr, country) {
+    if (isHolidayFor(dateStr, country)) return "holiday";
+    return weeklyOffFor(country).includes(new Date(dateStr + "T00:00:00").getDay()) ? "weekly_off" : null;
+  }
+
   // country: the employee's (effective) country. Without one, a holiday of
   // any country counts, as before.
   function isWorkingDay(dateStr, country) {
@@ -744,6 +754,8 @@ export default function AttendancePage() {
         date: date,
         checkIn: r.checkIn,
         checkOut: r.checkOut,
+        // Bug 3: how work on a public holiday / weekly off is paid (the server saves any other day as normal).
+        ...(r.status === "present" && offDayKind(date, r.countryCode) ? { offDayPay: r.offDayPay || "normal" } : {}),
         checkInPeriod: r.checkInPeriod || "AM",
         checkOutPeriod: r.checkOutPeriod || "PM",
         breakMinutes: Number(r.breakMinutes) || 0,
@@ -835,6 +847,7 @@ export default function AttendancePage() {
       targetEmployees.forEach((emp) => {
         // Per employee: another country's holiday is a working day here.
         if (!isWorkingDay(dateStr, emp.countryCode)) return;
+        const offKind = offDayKind(dateStr, emp.countryCode);
         toSave.push({
           employeeId: emp.employeeId,
           name: emp.name,
@@ -851,13 +864,18 @@ export default function AttendancePage() {
           otherCompensation: 0,
           notes: "",
           ...(bulkOverride === undefined ? {} : { overtimeMinutes: bulkOverride }),
+          ...(offKind ? { offDayPay: bulkOffDayChoices[`${emp.employeeId}|${dateStr}`] || bulkOffDayPay } : {}),
+          ...(offKind ? { _offDayKind: offKind } : {}),
         });
       });
     }
     return toSave;
   }
   const bulkKey = [bulkTargetKey, bulkStartDate, bulkEndDate, bulkClockIn, bulkClockInPeriod, bulkClockOut, bulkClockOutPeriod, bulkBreak,
-    excludeWeekends, excludeHolidays, bulkOverride].join("|");
+    excludeWeekends, excludeHolidays, bulkOverride, bulkOffDayPay, JSON.stringify(bulkOffDayChoices)].join("|");
+  // The generator's rows on a public holiday / weekly off (only when those days aren't excluded), for the pay choice.
+  const bulkOffDayRows = (excludeWeekends && excludeHolidays) || !bulkStartDate || !bulkEndDate || bulkEndDate < bulkStartDate ? []
+    : buildBulkRecords().filter((r) => r._offDayKind).map((r) => ({ key: `${r.employeeId}|${r.date}`, name: r.name, date: r.date, kind: r._offDayKind }));
 
   const handleBulkGenerate = async () => {
     const problem = bulkFormProblem();
@@ -1222,6 +1240,7 @@ export default function AttendancePage() {
                       <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Check Out</th>
                       <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Break (min)</th>
                       <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Hours</th>
+                      <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Holiday / weekly-off work</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -1305,6 +1324,17 @@ export default function AttendancePage() {
                           <span className="text-[13px] font-bold text-foreground">
                             {calculateHours(r.checkIn, r.checkOut, r.breakMinutes, r.checkInPeriod, r.checkOutPeriod) || "-"}
                           </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          {r.status === "present" && offDayKind(date, r.countryCode) ? (
+                            <label className="block text-[10px] font-semibold text-foreground-muted">{offDayKind(date, r.countryCode) === "holiday" ? "Public holiday" : "Weekly off"}
+                              <select value={r.offDayPay || "normal"} onChange={(e) => updateRecord(r.employeeId, "offDayPay", e.target.value)} data-testid="clock-off-day-pay"
+                                aria-label={`Holiday / weekly-off work for ${r.name || r.employeeId}`}
+                                className="mt-0.5 block rounded-[10px] border border-border bg-background px-2 py-1 text-[11px] font-bold text-foreground focus:outline-none focus:border-primary">
+                                {OFF_DAY_PAY_OPTIONS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+                              </select>
+                            </label>
+                          ) : <span className="text-[12px] text-foreground-muted">—</span>}
                         </td>
                       </tr>
                     ))}
@@ -1407,6 +1437,10 @@ export default function AttendancePage() {
                 <span className="text-[13px] text-foreground-muted">Exclude Holidays <span className="text-[11px] text-foreground-muted">({scopeHolidays.length}{scopeCountries?.length === 1 ? ` for ${scopeCountries[0]}` : " across your countries"})</span></span>
               </label>
             </div>
+
+            <OffDayPayTable rows={bulkOffDayRows} choices={bulkOffDayChoices} all={bulkOffDayPay}
+              onAll={(v) => { setBulkOffDayPay(v); setBulkOffDayChoices({}); }}
+              onChoice={(key, v) => setBulkOffDayChoices((c) => ({ ...c, [key]: v }))} />
 
             <BulkTotals groups={bulkDayGroups} minutesPerDay={bulkWorkedMinutes || 0} standardDay={formatStandardDay(standardDayMinutes)} />
 

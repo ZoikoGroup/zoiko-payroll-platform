@@ -197,7 +197,7 @@ export default function SummaryTab({ range, employees, country, countryLabel, co
           )}
 
       {opened?.item && opened.index >= 0 && (
-        <CellDetails key={`${openDay.employeeId}|${openDay.date}`} item={opened.item} day={grid.days[opened.index]} cell={opened.item.cells[opened.index]} manualOn={manualOn}
+        <CellDetails key={`${openDay.employeeId}|${openDay.date}`} item={opened.item} otBlocked={opened.item.offDayOtBlocked || ""} day={grid.days[opened.index]} cell={opened.item.cells[opened.index]} manualOn={manualOn}
           onSave={saveRecord} onClose={() => setOpenDay(null)} onReviewOvertime={(date) => { setOpenDay(null); onReviewOvertime(date); }} />
       )}
     </div>

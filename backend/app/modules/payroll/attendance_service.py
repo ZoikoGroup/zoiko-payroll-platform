@@ -138,9 +138,7 @@ class _Rules:
         records = list(records)
         worked = {r.date for r in records if O.worked_minutes(r)}
         out: Dict[date, dict] = {}
-        holiday_work = overtime_service.holiday_work_days(self.db, self.organization_id, employee, ot["context"].get("_rule_row"),
-                                                          records, off, holidays)
-        for unit in O.overtime_units(records, ot["rule"], ot["context"]["minimum"], start, end, off, holidays, holiday_work):
+        for unit in O.overtime_units(records, ot["rule"], ot["context"]["minimum"], start, end, off, holidays):
             day = date.fromisoformat(unit["key"])
             if unit["unit"] == "week":
                 week = [day + timedelta(days=i) for i in range(7)]
@@ -185,15 +183,17 @@ def _hours_problem(value) -> Optional[str]:
     return f"\"{value}\" is not a number of hours from 0 to 24."
 
 
+def _off_day_ot_blocked(db: Session, organization_id: int, emp) -> Optional[str]:
+    """Why OT - Full / Half day can't be chosen for this employee's holiday / weekly-off work (Bug 3), or None when it can."""
+    from app.modules.payroll import short_days
+    return short_days.off_day_ot_blocked(db, organization_id, emp)
+
+
 def _with_decisions(units: List[dict], employee_id: int, approvals: dict, needs_approval: bool) -> List[dict]:
     """Each overtime unit with its approval state and the minutes already approved for it."""
     out = []
     for unit in units:
         decision = approvals.get((employee_id, unit["unit"], unit["key"]))
-        if unit.get("preApproved"):               # holiday work chosen as overtime in Day overrides: the choice is the approval
-            out.append({**unit, "status": "approved" if needs_approval else "not_required",
-                        "approvedMinutes": unit["tier1Minutes"] + unit["tier2Minutes"]})
-            continue
         out.append({**unit, "status": (decision.status if decision else "pending") if needs_approval else "not_required",
                     "approvedMinutes": int(decision.approved_minutes or 0) if decision else 0})
     return out
@@ -266,7 +266,8 @@ def preview_attendance(db: Session, data, organization_id: int) -> dict:
                     plan["action"] = "kept"
                     continue
                 plan["action"] = "create" if old is None else "update" if service._attendance_changed(old, values) else "same"
-                after[day] = SimpleNamespace(**{"date": day, "overtime_minutes": getattr(old, "overtime_minutes", None), **values})
+                after[day] = SimpleNamespace(**{"date": day, "overtime_minutes": getattr(old, "overtime_minutes", None),
+                                                 "off_day_pay": getattr(old, "off_day_pay", None) or "normal", **values})
                 run = next((r for r in locked if emp.id in r["employeeIds"] and r["periodStart"] <= day <= r["periodEnd"]), None)
                 if run and plan["action"] != "same":
                     error(plan["row"], "date", service._locked_run_message([{**run, "employeeIds": [emp.id]}]), blocking=True)
@@ -288,12 +289,13 @@ def preview_attendance(db: Session, data, organization_id: int) -> dict:
                                                "generate until then."})
                 rows.append({"row": plan["row"], "employeeId": emp.id, "date": day.isoformat(), "action": plan["action"], "hours": record.hours,
                              "hoursFromClock": plan["hoursFromClock"], "overtimeOverrideMinutes": record.overtime_minutes,
+                             "offDayPay": (getattr(record, "off_day_pay", None) or "normal") if cell.get("offDayWork") else None,
                              "overtimeUnits": _with_decisions(extra.get("units", []), emp.id, approvals, needs_approval),
                              "overtimePremium": extra.get("premium"), **cell})
             rule, working = rules.describe(emp), rules.working_days(emp, count_from, count_to)
             summary.append({"employeeId": emp.id, "name": emp.name, "employeeCode": emp.employee_code, "days": len(plans), "workingDays": working,
                             "standardMinutes": working * rule["standardDayMinutes"], "expectedMinutes": working * rule["expectedMinutes"],
-                            "totals": emp_totals, "rule": rule})
+                            "totals": emp_totals, "rule": rule, "offDayOtBlocked": _off_day_ot_blocked(db, organization_id, emp)})
         rows.sort(key=lambda r: r["row"])
     errors.sort(key=lambda e: e["row"])
     warnings.sort(key=lambda w: w["row"])
@@ -384,7 +386,8 @@ def _build_grid(db: Session, organization_id: int, start: date, end: date, *, st
                 cell["overtimeUnits"] = _with_decisions(extra["units"], emp.id, approvals, needs_approval)
             if record is not None:
                 cell["record"] = {"id": record.id, "status": record.status, "checkIn": record.check_in, "checkOut": record.check_out,
-                                  "hours": record.hours, "overtimeMinutes": record.overtime_minutes, "notes": record.notes}
+                                  "hours": record.hours, "overtimeMinutes": record.overtime_minutes, "notes": record.notes,
+                                  "offDayPay": getattr(record, "off_day_pay", None) or "normal"}
                 # Extra pay saved on the day: an edit from the grid sends it back, so it is never lost. Left out when there is none.
                 cell["record"].update({key: str(value) for key, value in (
                     ("rewards", record.rewards), ("bonus", record.bonus), ("otherCompensation", record.other_compensation)) if value})
@@ -425,7 +428,7 @@ def attendance_grid(db: Session, organization_id: int, start: date, end: date, *
         items.append({"employeeId": emp.id, "name": emp.name, "employeeCode": emp.employee_code, "department": emp.department,
                       "designation": emp.designation, "employmentType": emp.employment_type, "country": rule["country"],
                       "workingDays": row["working"], "expectedMinutes": row["expected"], "rule": rule,
-                      "totals": row["totals"], "cells": row["cells"]})
+                      "totals": row["totals"], "cells": row["cells"], "offDayOtBlocked": _off_day_ot_blocked(db, organization_id, emp)})
     return {"startDate": start.isoformat(), "endDate": end.isoformat(), "today": rules.today.isoformat(), "days": grid["days"], "items": items,
             "totals": {**grid["grand"], "employees": total}, "total": total, "page": page, "pageSize": page_size,
             "hasMore": page * page_size < total}
@@ -435,6 +438,11 @@ def attendance_grid(db: Session, organization_id: int, start: date, end: date, *
 
 _PDF_LEGEND = ("P full day, HD half day (half-day hours to under expected hours), A absent or under the half-day hours, IN incomplete (a clock time missing), L leave not deducted, UL unpaid leave, H holiday, WO weekly off, "
                "HW worked on a holiday, WW worked on a weekly off, NR not recorded, + overtime that day")
+
+
+# Full names of the totals columns: calc.CODES, then not recorded, hours and overtime.
+_PDF_TOTAL_HEADERS = ("Present", "Half day", "Absent", "Incomplete", "Leave", "Unpaid leave", "Holiday", "Weekly off", "Holiday work",
+                      "Weekly-off work", "Not recorded", "Hours worked", "Overtime hours")
 
 
 def attendance_grid_pdf(db: Session, organization_id: int, start: date, end: date, **filters) -> bytes:
@@ -477,21 +485,26 @@ def attendance_grid_pdf(db: Session, organization_id: int, start: date, end: dat
         chunk = range(first, min(first + 31, len(days)))
         final = chunk[-1] == len(days) - 1
         dates = [date.fromisoformat(days[i]["date"]) for i in chunk]
-        table = [[f"{dates[0]:%d %b} to {dates[-1]:%d %b %Y}"] + [f"{d:%d}\n{d:%a}"[:5] for d in dates]
-                 + ([*calc.CODES, NOT_RECORDED, "Hours", OVERTIME] if final else [])]
+        table = [[f"{dates[0]:%d %b} to {dates[-1]:%d %b %Y}"] + [f"{d:%d}\n{d:%a}"[:5] for d in dates]]
         for row in rows:
             emp = row["employee"]
             label = escape(emp.name or "") + (f"<br/>{escape(emp.employee_code)}" if emp.employee_code else "")
             table.append([Paragraph(label, small)]
                          + [(c["code"] or (NOT_RECORDED if c["notRecorded"] else "")) + ("+" if c["overtimeMinutes"] else "")
-                            for c in (row["cells"][i] for i in chunk)]
-                         + (counts(row["totals"]) if final else []))
-        table.append(["Present that day / totals"] + [str(days[i]["totals"]["P"] + days[i]["totals"]["HD"]) for i in chunk]
-                     + (counts(grid["grand"]) if final else []))
-        widths = [40 * mm] + [5.2 * mm] * len(dates) + ([4.8 * mm] * (len(calc.CODES) + 1) + [11 * mm, 10 * mm] if final else [])
+                            for c in (row["cells"][i] for i in chunk)])
+        table.append(["Present that day"] + [str(days[i]["totals"]["P"] + days[i]["totals"]["HD"]) for i in chunk])
+        widths = [40 * mm] + [5.2 * mm] * len(dates)
         story.append(Table(table, colWidths=widths, style=style, repeatRows=1, hAlign="LEFT"))
-        if not final:
-            story.append(PageBreak())
+        story.append(PageBreak())
+    # Totals in their own table, with full column names (the day cells above keep the short codes).
+    head = ParagraphStyle("head", fontName=bold, fontSize=6, leading=7, alignment=1)
+    totals = [[Paragraph("Totals", head)] + [Paragraph(escape(h), head) for h in _PDF_TOTAL_HEADERS]]
+    for row in rows:
+        emp = row["employee"]
+        label = escape(emp.name or "") + (f"<br/>{escape(emp.employee_code)}" if emp.employee_code else "")
+        totals.append([Paragraph(label, small)] + counts(row["totals"]))
+    totals.append([f"All {len(rows)}"] + counts(grid["grand"]))
+    story.append(Table(totals, colWidths=[40 * mm] + [16.5 * mm] * len(_PDF_TOTAL_HEADERS), style=style, repeatRows=1, hAlign="LEFT"))
 
     def footer(canvas, doc):
         canvas.setFont(regular, 7)

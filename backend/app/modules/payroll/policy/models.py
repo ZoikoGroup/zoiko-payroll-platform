@@ -291,9 +291,6 @@ class PolicyOvertimeRule(Base):
     # category's weekly hours, minus what was already counted per day.
     threshold_source = Column(String(20), nullable=False, default="standard_day", server_default="standard_day")
     weekly_overtime_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
-    # Work on a public holiday or weekly off (Bug 3, migration f2d6b8a4c1e7, 2027-01-01): the default for days nobody decided in
-    # Day overrides. "normal" = paid as a normal working day (nothing extra); "overtime" = every hour that day is overtime.
-    holiday_work_pay = Column(String(10), nullable=False, default="normal", server_default="normal")
 
     # Multiplier-era columns (migration b9e5c1a7d3f4), NO LONGER READ OR WRITTEN since
     # e4b7c2d9f1a6: kept so the change is additive; past payslips carry their own frozen facts.

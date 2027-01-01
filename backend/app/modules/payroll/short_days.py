@@ -16,10 +16,9 @@ the override wins over the rule. Nothing waits for a choice any more, so nothing
 Authorized / Paid / Closed run cannot be changed.
 
 Holiday / off-day work (Bug 3, 2027-01-01): hours worked on a public holiday or a weekly off are kept (HW / WW), never judged half or
-absent and never deducted. Day overrides lists them with a choice: "normal" = paid as a normal working day (nothing extra; only hours
-past the normal day follow the usual overtime rule) or "overtime" = every hour that day is overtime at the policy's rate (the choice is
-the approval). A day nobody decided follows the Policy default (overtime rule holiday_work_pay, "normal" unless changed). With overtime
-off in the Policy such work is always a normal day. Where the country's law sets a holiday rate (ZA, AE) that rate applies, no choice.
+absent and never deducted, so Day overrides never lists them. How such a day is paid is chosen in bulk attendance (manual entry, clock
+in/out, Summary) and saved on the record (off_day_pay): "normal" (default, nothing extra), "ot_full" (+1 day's salary) or "ot_half"
+(+half a day's salary); payroll adds it in service._off_day_ot. Where the country's law sets a holiday rate (ZA, AE) that rate applies.
 """
 from __future__ import annotations
 
@@ -30,8 +29,47 @@ from sqlalchemy.orm import Session
 
 CHOICES = ("full", "half", "unpaid")
 CHOICE_HALVES = {"full": 0, "half": 1, "unpaid": 2}      # unpaid days are counted in half days (service._count_unpaid_leave_days)
-HOLIDAY_CHOICES = ("normal", "overtime")                 # work on a public holiday / weekly off (Bug 3)
+OFF_DAY_PAY = ("normal", "ot_full", "ot_half")           # how work on a public holiday / weekly off is paid (Bug 3)
+OFF_DAY_PAY_DAYS = {"normal": 0, "ot_full": 1, "ot_half": 0.5}
 LEGAL_HOLIDAY_RATE_COUNTRIES = ("ZA", "AE")              # the country pack pays holiday / rest-day work at its legal rate
+OVERTIME_OFF_TEXT = "Turn on overtime in Policy to pay holiday work as OT."
+
+
+def off_day_ot_blocked(db: Session, organization_id: int, employee) -> Optional[str]:
+    """Why OT - Full day / OT - Half day can't be used for this employee's holiday / off-day work, or None when it can."""
+    from app.modules.payroll.overtime import COUNTRY_MANAGED
+    country = _employee_country(db, organization_id, employee)
+    if country in LEGAL_HOLIDAY_RATE_COUNTRIES:
+        return "Holiday work in this country is paid at the legal holiday rate, so there is no OT choice."
+    if country in COUNTRY_MANAGED:
+        return "Overtime in this country is paid by its own overtime records, so there is no OT choice here."
+    if not bool(getattr(getattr(_policy(db, organization_id), "overtime_rule", None), "enabled", False)):
+        return OVERTIME_OFF_TEXT
+    return None
+
+
+def normalise_off_day_pay(db: Session, organization_id: int, employees: dict, rows: list) -> None:
+    """Bulk save: keep OT - Full / Half day only on a present day that is a public holiday or weekly off of the employee; any other day is
+    saved as "normal". OT where it can't be paid (overtime off in the Policy, ZA / AE, a country with its own overtime) is refused."""
+    from app.core.exceptions import BadRequestException
+    ot_rows = [r for r in rows if r.get("off_day_pay") in ("ot_full", "ot_half")]
+    if not ot_rows:
+        return
+    lo, hi = min(r["date_val"] for r in ot_rows), max(r["date_val"] for r in ot_rows)
+    kinds: dict = {}
+    for r in ot_rows:
+        emp = employees.get(r["employee_id"])
+        if emp is None:
+            r["off_day_pay"] = "normal"
+            continue
+        if emp.id not in kinds:
+            kinds[emp.id] = _day_kind(db, organization_id, emp, lo, hi)
+        if (r.get("status") or "present") != "present" or not kinds[emp.id](r["date_val"]):
+            r["off_day_pay"] = "normal"
+            continue
+        why = off_day_ot_blocked(db, organization_id, emp)
+        if why:
+            raise BadRequestException(f"{emp.name} {r['date_val'].isoformat()}: {why}")
 
 
 def _category_key(employment_type: Optional[str]) -> str:
@@ -124,48 +162,37 @@ def off_day_work(db: Session, organization_id: int, employee, records: Iterable,
     return [(r, kind(r.date), worked_minutes(r)) for r in sorted(present, key=lambda x: x.date) if kind(r.date)]
 
 
-def holiday_work_setting(db: Session, organization_id: int) -> tuple:
-    """(overtime enabled in the Policy, Policy default for holiday work: "normal" / "overtime")."""
-    row = getattr(_policy(db, organization_id), "overtime_rule", None)
-    return bool(getattr(row, "enabled", False)), (getattr(row, "holiday_work_pay", None) or "normal")
+def off_day_pay_days(records: Iterable, start: date, end: date, is_off_day) -> float:
+    """Days of extra pay for work on a public holiday / weekly off marked OT in bulk attendance: 1 per OT - Full day, 0.5 per OT - Half day."""
+    total = 0.0
+    for r in records or []:
+        if start <= r.date <= end and (getattr(r, "status", None) or "present") == "present" and is_off_day(r.date):
+            total += OFF_DAY_PAY_DAYS.get(getattr(r, "off_day_pay", None) or "normal", 0)
+    return total
 
 
-def holiday_paid_as(choice: Optional[str], default: str, overtime_enabled: bool, legal_rate: bool) -> str:
-    """How one holiday / off-day work day is paid: "legal" (the country's holiday rate), "overtime" or "normal"."""
-    if legal_rate:
-        return "legal"
-    if not overtime_enabled:
-        return "normal"
-    return choice if choice in HOLIDAY_CHOICES else default
-
-
-def holiday_work_note(db: Session, organization_id: int, employee, records: Iterable, start: date, end: date) -> Optional[str]:
-    """The run review's line for holiday / off-day work, or None when there was none. E.g. "Holiday / off-day work: 1 day (8 h), paid as
-    overtime." The overtime amount itself is on the overtime line."""
+def holiday_work_note(db: Session, organization_id: int, employee, records: Iterable, start: date, end: date,
+                      amount=None) -> Optional[str]:
+    """The run review's line for holiday / off-day work, or None when there was none. E.g. "Holiday / weekly-off work: 2 days: 1 OT full
+    day, 1 OT half day = 3,000.00." The amount itself is on its own earnings line."""
     days = off_day_work(db, organization_id, employee, records, start, end)
     if not days:
         return None
-    enabled, default = holiday_work_setting(db, organization_id)
     legal = _employee_country(db, organization_id, employee) in LEGAL_HOLIDAY_RATE_COUNTRIES
-    decisions = _decisions(db, organization_id, [employee.id], start, end)
-    groups: dict = {}
-    undecided = 0
-    for r, _kind, worked in days:
-        row = decisions.get((employee.id, r.date))
-        choice = row.choice if row is not None and row.choice in HOLIDAY_CHOICES else None
-        if choice is None and not legal:
-            undecided += 1
-        paid = holiday_paid_as(choice, default, enabled, legal)
-        n, m = groups.get(paid, (0, 0))
-        groups[paid] = (n + 1, m + (worked or 0))
-    words = {"overtime": "paid as overtime", "normal": "paid as a normal working day (nothing extra)",
-             "legal": "paid at the country's legal holiday rate"}
-    parts = [f"{n} day{'s' if n != 1 else ''} ({_hm(m)}) {words[paid]}" for paid, (n, m) in groups.items()]
-    text = "Holiday / off-day work: " + "; ".join(parts) + "."
-    if undecided:
-        text += (f" {undecided} not decided in Attendance > Day overrides: the Policy default "
-                 f"({'Overtime' if enabled and default == 'overtime' else 'Normal working day'}) was used.")
-    return text
+    n = len(days)
+    head = f"Holiday / weekly-off work: {n} day{'s' if n != 1 else ''}"
+    if legal:
+        return head + ", paid at the country's legal holiday rate."
+    full = sum(1 for r, _k, _w in days if getattr(r, "off_day_pay", None) == "ot_full")
+    half = sum(1 for r, _k, _w in days if getattr(r, "off_day_pay", None) == "ot_half")
+    normal = n - full - half
+    parts = [t for t in (f"{full} OT full day{'s' if full != 1 else ''}" if full else None,
+                         f"{half} OT half day{'s' if half != 1 else ''}" if half else None,
+                         f"{normal} normal working day{'s' if normal != 1 else ''}" if normal else None) if t]
+    text = head + ": " + ", ".join(parts)
+    if (full or half) and amount is not None:
+        text += f" = {amount:,.2f}"
+    return text + "."
 
 
 def deducted_days(db: Session, organization_id: int, employee, records: Iterable, start: date, end: date) -> list:
@@ -347,7 +374,6 @@ def list_short_days(db: Session, organization_id: int, start: date, end: date, e
     employees = q.order_by(PayrollEmployee.name).all()
     records = _records_by_employee(db, organization_id, [e.id for e in employees], start, end)
     decisions = _decisions(db, organization_id, [e.id for e in employees], start, end)
-    ot_enabled, ot_default = holiday_work_setting(db, organization_id)
     ids, items = set(), []
     for emp in employees:
         for r, result, worked, hours in deducted_days(db, organization_id, emp, records.get(emp.id, []), start, end):
@@ -362,24 +388,11 @@ def list_short_days(db: Session, organization_id: int, start: date, end: date, e
                           "unpaidDays": calc.RESULT_UNPAID_HALVES[result] / 2, "rule": calc.day_rule_text(hours),
                           "choice": row.choice if row else None, "reason": row.reason if row else None, "locked": False})
             ids.add(emp.id)
-        legal = _employee_country(db, organization_id, emp) in LEGAL_HOLIDAY_RATE_COUNTRIES
-        for r, kind, worked in off_day_work(db, organization_id, emp, records.get(emp.id, []), start, end):
-            row = decisions.get((emp.id, r.date))
-            choice = row.choice if row is not None and row.choice in HOLIDAY_CHOICES else None
-            items.append({"employeeId": emp.id, "employeeName": emp.name, "employeeCode": emp.employee_code,
-                          "country": (emp.country_code or "").upper() or None, "category": _category_key(emp.employment_type),
-                          "date": r.date.isoformat(), "workedMinutes": worked, "result": "holiday_work", "dayKind": kind,
-                          "legalRate": legal, "paidAs": holiday_paid_as(choice, ot_default, ot_enabled, legal),
-                          "unpaidDays": 0, "choice": choice, "reason": row.reason if choice else None, "locked": False})
-            ids.add(emp.id)
     locked = _locked_days(db, organization_id, ids, start, end) if ids else set()
     for it in items:
         it["locked"] = (it["employeeId"], date.fromisoformat(it["date"])) in locked
     incomplete = sum(1 for it in items if it["result"] == calc.INCOMPLETE and not it["choice"])
-    holiday = [it for it in items if it["result"] == "holiday_work"]
-    return {"items": items, "pending": incomplete, "incomplete": incomplete, "choiceRequired": incomplete > 0,
-            "holidayWork": len(holiday), "holidayWorkUndecided": sum(1 for it in holiday if not it["choice"] and not it["legalRate"]),
-            "holidayWorkDefault": ot_default, "overtimeEnabled": ot_enabled}
+    return {"items": items, "pending": incomplete, "incomplete": incomplete, "choiceRequired": incomplete > 0}
 
 
 def decide_short_days(db: Session, organization_id: int, actor_id: Optional[int], decisions: list, reason: Optional[str] = None) -> dict:
@@ -392,8 +405,8 @@ def decide_short_days(db: Session, organization_id: int, actor_id: Optional[int]
     parsed = []
     for d in decisions or []:
         choice = (str(d.get("choice")).strip().lower() if d.get("choice") not in (None, "") else None)
-        if choice is not None and choice not in CHOICES + HOLIDAY_CHOICES:
-            raise BadRequestException("choice must be 'full', 'half', 'unpaid', 'normal' or 'overtime'.")
+        if choice is not None and choice not in CHOICES:
+            raise BadRequestException("choice must be 'full', 'half' or 'unpaid'.")
         try:
             work_date = date.fromisoformat(str(d.get("date")))
         except (TypeError, ValueError):
@@ -428,24 +441,15 @@ def decide_short_days(db: Session, organization_id: int, actor_id: Optional[int]
 
 
 def _check_day_kinds(db: Session, organization_id: int, parsed: list, lo: date, hi: date) -> None:
-    """Normal / Overtime only for work on a public holiday or weekly off; Full / Half / Unpaid never for such a day (it is never deducted)."""
+    """Full / Half / Unpaid never for work on a public holiday or weekly off: it is never deducted (its pay is set in bulk attendance)."""
     from app.core.exceptions import BadRequestException
-    ot_enabled, _default = holiday_work_setting(db, organization_id)
     records = _records_by_employee(db, organization_id, {p[0].id for p in parsed}, lo, hi)
     for emp, work_date, choice, _why in parsed:
         if choice is None:
             continue
-        label = f"{emp.name} {work_date.isoformat()}"
-        worked_off_day = any(r.date == work_date for r, _k, _w in off_day_work(db, organization_id, emp, records.get(emp.id, []), lo, hi))
-        if choice in HOLIDAY_CHOICES:
-            if not worked_off_day:
-                raise BadRequestException(f"Normal working day / Overtime is only for work on a public holiday or weekly off ({label}).")
-            if _employee_country(db, organization_id, emp) in LEGAL_HOLIDAY_RATE_COUNTRIES:
-                raise BadRequestException(f"Holiday work in this country is paid at the legal holiday rate, so there is no choice ({label}).")
-            if choice == "overtime" and not ot_enabled:
-                raise BadRequestException("Turn on overtime in Policy to pay holiday work as overtime.")
-        elif worked_off_day:
-            raise BadRequestException(f"Work on a public holiday or weekly off is never deducted: choose Normal working day or Overtime ({label}).")
+        if any(r.date == work_date for r, _k, _w in off_day_work(db, organization_id, emp, records.get(emp.id, []), lo, hi)):
+            raise BadRequestException(f"Work on a public holiday or weekly off is never deducted ({emp.name} {work_date.isoformat()}). "
+                                      "Set Normal / OT - Full day / OT - Half day for it in Attendance (bulk entry, clock in/out or Summary).")
 
 
 def pending_for_run(db: Session, run) -> list:

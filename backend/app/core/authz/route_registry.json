@@ -3321,8 +3321,7 @@
    "scan_worker_tables": [
     "payroll_attendance_records",
     "payroll_employees",
-    "payroll_overtime_approvals",
-    "payroll_short_day_decisions"
+    "payroll_overtime_approvals"
    ],
    "overridden": false
   },
@@ -3343,8 +3342,7 @@
    "scan_worker_tables": [
     "payroll_attendance_records",
     "payroll_employees",
-    "payroll_overtime_approvals",
-    "payroll_short_day_decisions"
+    "payroll_overtime_approvals"
    ],
    "overridden": false
   },
@@ -3387,7 +3385,6 @@
     "payroll_attendance_records",
     "payroll_employees",
     "payroll_overtime_approvals",
-    "payroll_short_day_decisions",
     "payslip_items"
    ],
    "overridden": false
@@ -9513,7 +9510,6 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
-    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_access_links",
     "payslip_allowance_items",
@@ -18569,7 +18565,6 @@
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
-    "payroll_short_day_decisions",
     "payroll_ytd_accumulators",
     "payslip_access_links",
     "payslip_allowance_items",
@@ -20423,8 +20418,7 @@
    "scan_worker_tables": [
     "payroll_attendance_records",
     "payroll_employees",
-    "payroll_overtime_approvals",
-    "payroll_short_day_decisions"
+    "payroll_overtime_approvals"
    ],
    "overridden": false
   },

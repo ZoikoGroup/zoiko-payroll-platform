@@ -80,8 +80,6 @@ class OvertimeRuleResponse(BaseModel):
     # Where overtime starts: "standard_day" (the standard working day) or "category_hours" (each category's expected hours).
     threshold_source: str = Field("standard_day", alias="thresholdSource")
     weekly_overtime_enabled: bool = Field(False, alias="weeklyOvertimeEnabled")
-    # Work on a public holiday or weekly off, when nobody decided the day: "normal" (no extra pay) or "overtime".
-    holiday_work_pay: str = Field("normal", alias="holidayWorkPay")
 
     @field_validator("overtime_hourly_rates", mode="before")
     @classmethod
@@ -196,20 +194,12 @@ class OvertimeRuleUpdate(BaseModel):
     overtime_income_tax: Optional[bool] = Field(None, alias="overtimeIncomeTax")
     threshold_source: Optional[str] = Field(None, alias="thresholdSource")
     weekly_overtime_enabled: Optional[bool] = Field(None, alias="weeklyOvertimeEnabled")
-    holiday_work_pay: Optional[str] = Field(None, alias="holidayWorkPay")
 
     @field_validator("threshold_source")
     @classmethod
     def _threshold_source(cls, value):
         if value is not None and value not in ("standard_day", "category_hours"):
             raise ValueError("thresholdSource must be standard_day or category_hours.")
-        return value
-
-    @field_validator("holiday_work_pay")
-    @classmethod
-    def _holiday_work_pay(cls, value):
-        if value is not None and value not in ("normal", "overtime"):
-            raise ValueError("holidayWorkPay must be normal or overtime.")
         return value
 
     @field_validator("overtime_hourly_rates")

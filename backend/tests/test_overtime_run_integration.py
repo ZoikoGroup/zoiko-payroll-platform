@@ -720,68 +720,78 @@ def test_half_day_tick_and_off_days_follow_the_rule(db, organization):
     e = _employee(db, organization)
     _attend(db, organization, e, [(date(2026, 1, 5), 9), (date(2026, 1, 10), 2)])          # Mon 9 h, Sat 2 h
     db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 5)).one().is_half_day = True; db.commit()
-    # The Saturday is holiday / off-day work (Bug 3): listed for Normal / Overtime, never deducted.
-    assert [(i["date"], i["result"]) for i in S.list_short_days(db, organization.id, PS, PE)["items"]] == [
-        ("2026-01-05", "half"), ("2026-01-10", "holiday_work")]
+    # The Saturday is holiday / off-day work (Bug 3): never deducted, so not in Day overrides.
+    assert [(i["date"], i["result"]) for i in S.list_short_days(db, organization.id, PS, PE)["items"]] == [("2026-01-05", "half")]
     assert _preview(db, organization, e)["unpaidLeaveDays"] == D("0.5")
 
 
-def test_holiday_work_is_a_normal_day_or_overtime_as_chosen(db, organization):
-    """Bug 3 (2027-01-01): 8 h worked on a weekly off (Sat 10 Jan) is kept as off-day work, never deducted. Paid as a normal working day by
-    default (nothing extra: 8 h is not past the normal day); chosen as Overtime in Day overrides, every hour is overtime at the policy
-    rate and the choice is the approval. Full / Half / Unpaid are refused for such a day, Normal / Overtime for a working day."""
-    import pytest
-    from app.core.exceptions import BadRequestException
-    from app.modules.payroll import short_days as S
-    from app.modules.payroll.overtime_service import list_overtime
-    e = _employee(db, organization)
-    _attend(db, organization, e, [(date(2026, 1, 9), 8), (date(2026, 1, 10), 8)])           # Fri 8 h, Sat (weekly off) 8 h
-    _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
-    listed = S.list_short_days(db, organization.id, PS, PE)
-    assert [(i["date"], i["result"], i["dayKind"], i["paidAs"], i["choice"]) for i in listed["items"]] == [
-        ("2026-01-10", "holiday_work", "weekly_off", "normal", None)]
-    assert listed["holidayWork"] == 1 and listed["holidayWorkUndecided"] == 1 and listed["holidayWorkDefault"] == "normal"
-    row = _preview(db, organization, e)
-    assert _ot(row) == 0 and row["unpaidLeaveDays"] == 0
-    assert "Holiday / off-day work: 1 day (8 h) paid as a normal working day (nothing extra)." in row["shortDaysNote"]
-    assert "the Policy default (Normal working day) was used" in row["shortDaysNote"]
-
-    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-10", "choice": "overtime"}], "festival shift")
-    row = _preview(db, organization, e)
-    assert _ot(row) == D("2000.00")                                           # 8 h x 250, approved by the choice itself
-    assert row["shortDaysNote"] == "Holiday / off-day work: 1 day (8 h) paid as overtime."
-    [unit] = list_overtime(db, organization.id, PS, PE)["items"]
-    assert (unit["key"], unit["overtimeMinutes"], unit["status"], unit["premium"]) == ("2026-01-10", 480, "approved", "holiday_work")
-
-    for bad in ({"date": "2026-01-10", "choice": "unpaid"}, {"date": "2026-01-09", "choice": "overtime"},
-                {"date": "2026-01-11", "choice": "normal"}):                  # a deduction on an off day; overtime on a working day; no work
-        with pytest.raises(BadRequestException):
-            S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, **bad}])
-    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-10", "choice": "normal"}])
-    assert _ot(_preview(db, organization, e)) == 0
+def _save_day(db, org, emp, day, hours, off_day_pay=None):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import BulkAttendanceRequest
+    rec = {"employeeId": emp.id, "date": day.isoformat(), "status": "present", "hours": str(hours)}
+    if off_day_pay is not None:
+        rec["offDayPay"] = off_day_pay
+    return service.bulk_save_attendance(db, BulkAttendanceRequest(records=[rec]), org.id)
 
 
-def test_holiday_work_policy_default_and_overtime_switched_off(db, organization):
-    """The Policy default pays undecided holiday work as overtime; with approval required it waits for approval (only an explicit choice
-    is the approval). With overtime off, Overtime cannot be chosen and holiday work is a normal day."""
-    import pytest
-    from app.core.exceptions import BadRequestException
-    from app.modules.payroll import short_days as S
-    from app.modules.payroll.policy.service import get_active_policy
-    e = _employee(db, organization)
-    _attend(db, organization, e, [(date(2026, 1, 10), 6)])                                  # Sat 6 h
+def test_holiday_work_marked_ot_is_paid_as_a_full_or_half_day(db, organization):
+    """Bug 3 refactor (2027-01-01): work on a weekly off (Sat 10 Jan) or public holiday is Normal by default (nothing extra, and its hours
+    are never hourly overtime, daily or weekly). Marked OT - Full day in bulk attendance it earns one day's salary (monthly gross / 30),
+    OT - Half day half of that, on its own payslip line; never hours x the hourly rate."""
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    e = _employee(db, organization)                                            # 600000 a year = 50000 a month, 1666.67 a day
+    _attend(db, organization, e, [(date(2026, 1, d), 8) for d in range(5, 10)])   # Mon-Fri 8 h = a full 40 h week
     _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE,
-            holidayWorkPay="overtime")
-    assert get_active_policy(db, organization.id).overtime_rule.holiday_work_pay == "overtime"
-    assert _ot(_preview(db, organization, e)) == D("1500.00")                     # 6 h x 250 by the default
-    _policy(db, organization, approvalRequired=True)
-    assert _ot(_preview(db, organization, e)) == 0                                # the default needs approval when the policy asks
-    _policy(db, organization, enabled=False)
-    assert S.list_short_days(db, organization.id, PS, PE)["items"][0]["paidAs"] == "normal"
+            weeklyOvertimeEnabled=True)
+    _save_day(db, organization, e, date(2026, 1, 10), 10)                      # Sat 10 h, not marked
+    row = _preview(db, organization, e)
+    assert _ot(row) == 0 and row["unpaidLeaveDays"] == 0, "off-day hours are never hourly overtime"
+    assert "Holiday / weekly-off work: 1 day: 1 normal working day." in row["shortDaysNote"]
+
+    _save_day(db, organization, e, date(2026, 1, 10), 10, "ot_full")
+    assert db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 10)).one().off_day_pay == "ot_full"
+    row = _preview(db, organization, e)
+    assert _ot(row) == D("1666.67")
+    assert row["overtimeCalculation"]["offDayOt"]["days"] == "1"
+    assert "Holiday / weekly-off OT (1 day × 1666.67)" in row["overtimeLabel"]
+    assert "Holiday / weekly-off work: 1 day: 1 OT full day = 1,666.67." in row["shortDaysNote"]
+
+    _save_day(db, organization, e, date(2026, 1, 10), 10, "ot_half")
+    _save_day(db, organization, e, date(2026, 1, 11), 5, "ot_full")             # Sun 5 h, full day as chosen by the admin
+    row = _preview(db, organization, e)
+    assert _ot(row) == D("2500.00")                                            # 1.5 days x 50000 / 30
+    assert "2 days: 1 OT full day, 1 OT half day = 2,500.00" in row["shortDaysNote"]
+    earnings, _deductions = service.payslip_line_items_coded({"basicPay": 1, "hra": 0, "specialAllowance": 0, "overtime": 2500.0,
+                                                              "overtimeCalculation": row["overtimeCalculation"]}, "IN")
+    assert [(code, label, amount) for code, label, amount in earnings if "overtime" in code] == [
+        ("off_day_overtime", "Holiday / weekly-off OT (1.5 days × 1666.67)", 2500.0)]
+
+    _save_day(db, organization, e, date(2026, 1, 9), 8, "ot_full")             # a working day: saved as normal
+    assert db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 9)).one().off_day_pay == "normal"
+
+
+def test_holiday_work_ot_needs_overtime_on_and_is_locked_out_where_law_sets_the_rate(db, organization):
+    """OT - Full / Half day is refused while overtime is off in the Policy, and for ZA / AE (legal holiday rate); with overtime off
+    nothing extra is paid even for a day saved earlier as OT. Full / Half / Unpaid overrides are refused for such a day."""
+    import pytest
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import short_days as S
+    e = _employee(db, organization)
+    _policy(db, organization, enabled=False, overtimeHourlyRates=RATE)
     with pytest.raises(BadRequestException, match="Turn on overtime in Policy"):
-        S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-10", "choice": "overtime"}])
-    with pytest.raises(Exception):
-        _policy(db, organization, holidayWorkPay="double")
+        _save_day(db, organization, e, date(2026, 1, 10), 8, "ot_full")
+    _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _save_day(db, organization, e, date(2026, 1, 10), 8, "ot_full")
+    assert _ot(_preview(db, organization, e)) == D("1666.67"), "the admin's OT choice is the approval"
+    with pytest.raises(BadRequestException, match="never deducted"):
+        S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-10", "choice": "unpaid"}])
+    _policy(db, organization, enabled=False)
+    assert _ot(_preview(db, organization, e)) == 0
+    za = _employee(db, organization, code="Z1", country="ZA")
+    _policy(db, organization, enabled=True)
+    with pytest.raises(BadRequestException, match="legal holiday rate"):
+        _save_day(db, organization, za, date(2026, 1, 10), 8, "ot_half")
 
 
 def test_day_overrides_lock_with_the_run_and_never_hold_approval(db, organization):

@@ -257,17 +257,15 @@ def _premium(rule: dict, d: date, off: set, hol: set) -> tuple:
 
 
 def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_start: date, period_end: date,
-                   weekly_off_days: Optional[Iterable[int]] = None, holidays: Optional[Iterable[date]] = None,
-                   holiday_work: Optional[Dict[date, bool]] = None) -> List[dict]:
+                   weekly_off_days: Optional[Iterable[int]] = None, holidays: Optional[Iterable[date]] = None) -> List[dict]:
     """Overtime per counting unit: [{unit: 'day'|'week', key: ISO date (day, or the week's Monday), workedMinutes, thresholdMinutes,
     tier1Minutes, tier2Minutes, [multiplier, premium]}] — only units at or above the policy minimum. Weekly units belong to the run containing the
     week's Sunday. Where the pack defines a rest-day / public-holiday multiplier (ZA, AE) the hours worked on such a day are one premium unit at
     that multiplier and are left out of the daily / weekly excess, so an hour is never paid twice.
 
-    holiday_work (Bug 3, 2027-01-01): {date: explicit} for work on a public holiday / weekly off that Day overrides (explicit=True) or
-    the Policy default (explicit=False) pays as overtime. Every hour of such a day is one unit (premium "holiday_work", at the normal
-    overtime rate), left out of the daily / weekly excess like a premium day. An explicit choice is the approval (preApproved); a day
-    paid by the default still needs approval when the policy asks for it. A pack premium day (ZA / AE) keeps its legal rate instead."""
+    Organisation-rate overtime (2027-01-01): hours worked on a public holiday or weekly off are never hourly overtime, daily or weekly.
+    Such a day is paid extra only when the admin marks it OT - Full day / OT - Half day in bulk attendance (record.off_day_pay), as a day's
+    salary (service._off_day_ot). Statutory packs keep their own law."""
     if not rule.get("configured"):
         return []
     per_day: Dict[date, int] = {}
@@ -288,9 +286,10 @@ def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_s
     for d, extra in override.items():
         # An override only ever lowers the overtime: normal time plus at most `extra`, never more than was worked. A weekly off day or holiday
         # that is paid at a premium, or counted per week, is extra time from its first minute, so its normal part is 0.
-        all_extra = (d.weekday() in off or d in hol) and (rule["basis"] == "weekly" or _premium(rule, d, off, hol)[0] is not None
-                                                          or d in (holiday_work or {}))
+        all_extra = (d.weekday() in off or d in hol) and (rule["basis"] == "weekly" or _premium(rule, d, off, hol)[0] is not None)
         per_day[d] = min(per_day[d], (0 if all_extra else normal_day) + extra)
+    if rule.get("mode") == "organisation_rate":
+        per_day = {d: m for d, m in per_day.items() if not (d.weekday() in off or d in hol)}
     premium_days: Dict[date, tuple] = {}
     for d, m in per_day.items():
         mult, kind = _premium(rule, d, off, hol)
@@ -301,12 +300,7 @@ def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_s
             mult, kind = premium_days[d]
             units.append({"unit": "day", "key": d.isoformat(), "workedMinutes": per_day[d], "thresholdMinutes": 0, "tier1Minutes": per_day[d],
                           "tier2Minutes": 0, "multiplier": mult, "premium": kind})
-    holiday_days = {d: bool(explicit) for d, explicit in (holiday_work or {}).items() if d in per_day and d not in premium_days}
-    for d in sorted(holiday_days):
-        if period_start <= d <= period_end and per_day[d] > 0 and per_day[d] >= minimum:
-            units.append({"unit": "day", "key": d.isoformat(), "workedMinutes": per_day[d], "thresholdMinutes": 0, "tier1Minutes": per_day[d],
-                          "tier2Minutes": 0, "premium": "holiday_work", "preApproved": holiday_days[d]})
-    per_day = {d: m for d, m in per_day.items() if d not in premium_days and d not in holiday_days}
+    per_day = {d: m for d, m in per_day.items() if d not in premium_days}
     basis = rule["basis"]
     daily_counted_by_week: Dict[date, int] = {}
     if basis in ("daily", "both"):
@@ -361,8 +355,7 @@ def price_overtime(units: List[dict], rule: dict, monthly_base: Optional[Decimal
         t1, t2 = u["tier1Minutes"], u["tier2Minutes"]
         mult1 = u.get("multiplier") or m1
         if approval_required:
-            # A holiday-work day chosen as overtime in Day overrides is already approved (Bug 3).
-            ok = (t1 + t2) if u.get("preApproved") else int((approved_minutes or {}).get(f"{u['unit']}:{u['key']}", 0))
+            ok = int((approved_minutes or {}).get(f"{u['unit']}:{u['key']}", 0))
             take1 = min(t1, ok)
             take2 = min(t2, max(0, ok - take1))
             lost = (t1 + t2) - (take1 + take2)

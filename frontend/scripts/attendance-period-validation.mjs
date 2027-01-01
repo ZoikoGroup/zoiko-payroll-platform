@@ -144,7 +144,7 @@ assert.ok(page.includes("Clock in is missing or not a valid time") && page.inclu
   assert.equal(Object.fromEntries(V.summaryList(t))["Incomplete (clock time missing)"], 1);
   assert.ok(V.cellTitle({ name: "Ravi" }, { date: "2026-10-22" }, inc).includes("Check-out missing"));
   const rows = V.gridExportRows({ days: [{ date: "2026-10-22", totals: t }], items: [{ employeeCode: "E1", name: "Ravi", cells: [inc], totals: t }], totals: t });
-  assert.ok(rows[0].includes("IN") && rows[1].includes("IN") && rows.slice(0, 2).every((r) => r.length === rows[0].length), "export has an IN column");
+  assert.ok(rows[0].includes("Incomplete") && rows[1].includes("IN") && rows.slice(0, 2).every((r) => r.length === rows[0].length), "export has an Incomplete column (full name); the day cell keeps IN");
   const { mergePreviews } = await import("../src/modules/payroll/Attendance/attendancePreview.js");
   const merged = mergePreviews([[4, 7]], [{ rows: [], employees: [], totals: {}, errors: [], warnings: [{ row: 1, date: "2026-10-22", reason: "x" }] }]);
   assert.deepEqual(merged.warnings.map((w) => w.row), [7], "preview warnings keep the caller's row positions");
@@ -156,10 +156,11 @@ assert.ok(page.includes("Clock in is missing or not a valid time") && page.inclu
   assert.ok(panel.includes("Missing clock times — payroll can't run") && panel.includes('data-testid="readiness-clock-table"') && panel.includes("clockDays > 0"),
     "the run panel blocks and lists days with a missing clock time");
 }
-// Bug 3 (2027-01-01): work on a public holiday / weekly off is HW / WW: its own codes, a "Holiday / off-day work" card and list lines, hours
-// on working days shown apart, and a Normal / Overtime choice in Day overrides with a Policy default. The upload keeps such rows.
+// Bug 3 (2027-01-01, refactored): work on a public holiday / weekly off is HW / WW: its own codes, card and list lines, hours on working days
+// shown apart. How it is paid (Normal / OT - Full day / OT - Half day) is chosen in manual entry, clock in/out and Summary only; the upload
+// keeps such rows as Normal. Totals columns use full names; the day cells keep the short codes.
 {
-  const hw = mk("HW", { workedMinutes: 480, offDayWork: "holiday", record: { status: "present", hours: "8" } });
+  const hw = mk("HW", { workedMinutes: 480, offDayWork: "holiday", record: { status: "present", hours: "8", offDayPay: "ot_full" } });
   const t = V.sumCells([hw, mk("P", { workedMinutes: 480 })]);
   assert.equal(t.HW, 1); assert.equal(t.offDayMinutes, 480); assert.equal(V.workingDayMinutes(t), 480, "working-day hours leave out holiday work");
   assert.ok(["HW", "WW"].every((c) => V.CODES.some((x) => x.code === c)));
@@ -167,14 +168,28 @@ assert.ok(page.includes("Clock in is missing or not a valid time") && page.inclu
   const cards = V.kpiCards({ totals: t, total: 1, chosen: 0, active: 1, periodDays: 2, start: dates[0], end: dates[1] });
   assert.ok(cards.some((c) => c.id === "offday" && c.filter === "OFFDAY"), "the Holiday / off-day work card shows when there is some");
   assert.equal(Object.fromEntries(V.summaryList(t))["Worked on a holiday"], 1);
+  assert.equal(V.offDayPayOf(hw), "ot_full"); assert.equal(V.OFF_DAY_PAY_MARK[V.offDayPayOf(hw)], "OT 1");
+  assert.equal(V.offDayPayOf(mk("P", { workedMinutes: 480 })), null, "a working day has no holiday-work pay");
+  assert.equal(V.editForm(hw).offDayPay, "ot_full");
+  const item = { employeeId: 7, name: "A", rule: {} };
+  assert.equal(V.editedRecord(item, dates[0], hw, { ...V.editForm(hw), offDayPay: "ot_half" }).offDayPay, "ot_half", "Summary saves the choice");
+  assert.ok(!("offDayPay" in V.editedRecord(item, dates[0], mk("P", { record: { status: "present", hours: "8" } }), V.editForm(mk("P", {})))),
+    "a working day never sends it");
+  const rows = V.gridExportRows({ days: [], items: [], totals: { ...t, employees: 1 } });
+  assert.ok(rows[0].includes("Holiday work") && rows[0].includes("Weekly-off work") && rows[0].includes("Hours worked") && !rows[0].includes("HW"),
+    "export totals have full column names");
   const read = (f) => readFileSync(new URL(`../src/modules/payroll/${f}`, import.meta.url), "utf-8");
-  const review = read("Attendance/ShortDaysReview.jsx");
-  assert.ok(review.includes('data-testid="holiday-work-section"') && review.includes('"Normal working day"') && review.includes('"Overtime"')
-    && review.includes("Turn on overtime in Policy to pay holiday work as overtime."), "Day overrides offers Normal / Overtime for holiday work");
-  assert.ok(read("PayrollPolicy/LeaveOvertimeTab.jsx").includes('data-testid="holiday-work-pay"') && read("PayrollPolicy/PayrollPolicyPage.jsx").includes("holidayWorkPay"),
-    "the Policy saves the default for holiday work");
-  assert.ok(read("Attendance/uploadTemplate.js").includes("saved as holiday work") && !read("Attendance/uploadTemplate.js").includes("skipped automatically"),
-    "the upload instructions no longer say holidays are skipped");
-  assert.ok(read("Attendance/uploadParser.js").includes("record.offDayWork"), "a worked holiday row in the upload is kept and flagged");
+  assert.ok(!read("Attendance/ShortDaysReview.jsx").includes("holiday-work-section"), "Day overrides no longer lists holiday work");
+  assert.ok(!read("PayrollPolicy/LeaveOvertimeTab.jsx").includes("holiday-work-pay") && !read("PayrollPolicy/PayrollPolicyPage.jsx").includes("holidayWorkPay"),
+    "no Policy default for holiday work");
+  assert.ok(read("Attendance/Summary/CellDetails.jsx").includes('data-testid="cell-off-day-pay"'), "Summary: the choice in the day window");
+  assert.ok(read("Attendance/Summary/AttendanceGrid.jsx").includes('"Weekly-off work"') && read("Attendance/Summary/AttendanceGrid.jsx").includes("cell-off-day-ot"),
+    "grid: full column names and the OT 1 / OT ½ mark");
+  const page = read("Attendance/AttendancePage.jsx");
+  assert.ok(page.includes('data-testid="clock-off-day-pay"') && page.includes("<OffDayPayTable"), "clock in/out and manual entry: the choice");
+  assert.ok(read("Attendance/uploadTemplate.js").includes("Set OT in Summary") && !read("Attendance/uploadTemplate.js").includes("skipped automatically"),
+    "the upload instructions say where OT is set");
+  assert.ok(read("Attendance/uploadParser.js").includes("record.offDayWork") && !read("Attendance/uploadParser.js").includes("offDayPay"),
+    "the upload keeps a worked holiday row, with no OT choice");
 }
 console.log("attendance period validation passed");

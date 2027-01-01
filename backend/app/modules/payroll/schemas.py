@@ -2328,6 +2328,8 @@ class AttendanceRecordCreate(BaseModel):
     isHalfDay:          Optional[bool] = Field(False, validation_alias="isHalfDay")
     # Not sent = keep what is saved; null = automatic; 0 = no overtime that day; n = at most n minutes.
     overtimeMinutes:    Optional[int] = Field(None, validation_alias="overtimeMinutes", ge=0, le=1440)
+    # Work on a public holiday / weekly off (Bug 3): not sent = keep what is saved; normal / ot_full (+1 day's salary) / ot_half (+half).
+    offDayPay:          Optional[Literal["normal", "ot_full", "ot_half"]] = Field(None, validation_alias="offDayPay")
     hours:              Optional[str] = None
     rewards:            Optional[Decimal] = Decimal("0")
     bonus:              Optional[Decimal] = Decimal("0")
@@ -2406,6 +2408,7 @@ class AttendanceRecordResponse(BaseModel):
     leaveType:          Optional[str] = Field(None, validation_alias="leave_type", serialization_alias="leaveType")
     isHalfDay:          bool = Field(False, validation_alias="is_half_day", serialization_alias="isHalfDay")
     overtimeMinutes:    Optional[int] = Field(None, validation_alias="overtime_minutes", serialization_alias="overtimeMinutes")
+    offDayPay:          str = Field("normal", validation_alias="off_day_pay", serialization_alias="offDayPay")
     leaveRequestId:     Optional[int] = Field(None, validation_alias="leave_request_id", serialization_alias="leaveRequestId")
     hours:              Optional[str] = None
     rewards:            Decimal = Decimal("0")
@@ -6395,8 +6398,7 @@ class ShortDayDecision(BaseModel):
     """Short days review: the choice for one day worked below the category minimum hours. choice null clears it."""
     employeeId: int
     date: date
-    # full / half / unpaid for a deducted working day; normal / overtime for work on a public holiday or weekly off (Bug 3).
-    choice: Optional[Literal["full", "half", "unpaid", "normal", "overtime"]] = None
+    choice: Optional[Literal["full", "half", "unpaid"]] = None
     reason: Optional[str] = Field(None, max_length=500)
     model_config = ConfigDict(populate_by_name=True)
 

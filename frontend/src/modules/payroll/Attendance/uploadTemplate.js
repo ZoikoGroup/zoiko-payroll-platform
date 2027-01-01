@@ -13,7 +13,7 @@ export const INSTRUCTION_LINES = {
   common: [
     "How payroll reads this sheet",
     "Pay is reduced only by Absent days and Unpaid Leave (a half day deducts half a day). Paid leave and present days are paid in full.",
-    "Holidays and weekly offs don't need a row. If someone worked one, enter it and it is saved as holiday work: never deducted, paid as a normal working day or as overtime (choose in Attendance > Day overrides; the default is set in Payroll Policy > Leave & Overtime).",
+    "Holidays and weekly offs don't need a row. If someone worked one, enter it and it is saved as holiday work: never deducted, paid as a normal working day. Set OT in Summary if this day should be paid extra (OT - Full day or OT - Half day).",
     "Overtime is paid only for time beyond where overtime starts (Payroll Policy > Leave & Overtime: the standard working day, or each category's expected hours), above the minimum overtime, at your rate per hour for the employee's currency.",
     "Hours worked decide the day: the expected hours or more (less the grace time) = full day; the half-day hours to under the expected hours = half day (half a day unpaid); under the half-day hours = absent (the whole day unpaid). An admin can change a day in Attendance > Summary > Day overrides.",
   ],
