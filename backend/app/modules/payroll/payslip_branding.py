@@ -178,6 +178,29 @@ def draw_identity(canvas, company_name: str, logo_ref: Optional[str], *, x: floa
         canvas.restoreState()
 
 
+def _draw_logo_file(canvas, path, x: float, y: float, width: float, height: float, name: str = "ZoikoPayrollPoweredByLogo") -> None:
+    """Draw a JPEG file under a FIXED image name. reportlab's drawImage(filename) names the image after a digest of the file's full
+    path, so the same payslip had different bytes on Windows and on the Linux CI / server (C:\\... vs /home/...): the IN byte pin
+    failed on CI on 2027-01-01. Same steps as drawImage for a file without a mask; the JPEG bytes are embedded as they are."""
+    from reportlab.pdfbase import pdfdoc
+
+    doc = canvas._doc
+    reg = doc.getXObjectName(name)
+    if doc.idToObject.get(reg) is None:
+        obj = pdfdoc.PDFImageXObject(name, str(path))
+        obj.name = name
+        canvas._setXObjects(obj)
+        doc.Reference(obj, reg)
+        doc.addForm(name, obj)
+    canvas._currentPageHasImages = 1
+    canvas.saveState()
+    canvas.translate(x, y)
+    canvas.scale(width, height)
+    canvas._code.append(f"/{reg} Do")
+    canvas.restoreState()
+    canvas._formsinuse.append(name)
+
+
 def draw_powered_by(canvas, text: str, *, y: float, page_width: float, max_width: float, font: str,
                     size: float = 7, smallest: float = 5.5, logo_height: float = None, right: Optional[float] = None) -> None:
     """One footer line: `text` (ending "Powered by") followed by the Zoiko Payroll logo, centred on the page (or ending at
@@ -197,6 +220,6 @@ def draw_powered_by(canvas, text: str, *, y: float, page_width: float, max_width
     canvas.drawString(x, y, text if logo_w else text + " Zoiko Payroll")
     if logo_w:
         try:
-            canvas.drawImage(str(POWERED_BY_LOGO), x + text_w + 1.5 * mm, y - 1.1 * mm, logo_w, logo_h)
+            _draw_logo_file(canvas, POWERED_BY_LOGO, x + text_w + 1.5 * mm, y - 1.1 * mm, logo_w, logo_h)
         except Exception:                          # the footer logo never blocks the payslip
             pass
