@@ -82,6 +82,10 @@ import {
   generateIeMonthlyReturn,
   generateIeLiabilityPaymentRecord,
   generateIeRpnRecord,
+  generateIePayrollSubmission,
+  generateIePrsiReconciliation,
+  generateIePensionRecord,
+  generateIeEds,
   generateSeAgiMain,
   generateSePensionPremium,
   generateSeSlpAnnual,
@@ -353,6 +357,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
         au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
         tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7, za_employee_year: generateZaIrp5, be_employee_year: generateBe28110,
+        ie_employee_year: generateIeEds,
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
@@ -523,6 +528,9 @@ export const PERIOD_GENERATORS = {
   BB_NIS_PAYMENT_RECORD: ["month", generateBbNisPaymentRecord],
   BB_ANNUAL_PAYE_RETURN: ["year", generateBbAnnualPayeReturn],
   IE_REVENUE_STATEMENT_MONTHLY: ["month", generateIeRevenueStatement],
+  IE_PAYROLL_SUBMISSION: ["month", generateIePayrollSubmission],
+  IE_PRSI_SCHEDULE: ["month", generateIePrsiReconciliation],
+  IE_MFF_SCHEDULE: ["month", generateIePensionRecord],
   IE_MONTHLY_RETURN: ["month", generateIeMonthlyReturn],
   IE_LIABILITY_PAYMENT_RECORD: ["month", generateIeLiabilityPaymentRecord],
   SE_AGI_MAIN: ["month", generateSeAgiMain],
@@ -774,7 +782,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
     "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year", "jm_employee_year",
-    "za_employee_year", "be_employee_year",
+    "za_employee_year", "be_employee_year", "ie_employee_year",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>

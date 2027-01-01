@@ -2363,6 +2363,18 @@ export const generateIeLiabilityPaymentRecord = async (payload) => {
   });
 };
 
+// NZ / IE / HK / AE forms P2 (2027-01-01): Ireland PSR, PRSI reconciliation and pension record per month; EDS per employee.
+const ieMonth = (path) => async (payload) =>
+  await api.post(`/api/payroll/ireland/reports/${path}`, {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateIePayrollSubmission = ieMonth("payroll-submission");
+export const generateIePrsiReconciliation = ieMonth("prsi-reconciliation");
+export const generateIePensionRecord = ieMonth("pension-record");
+export const generateIeEds = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/ireland/reports/eds", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
 export const generateIeRpnRecord = async (payload) => {
   return await api.post("/api/payroll/ireland/reports/rpn-record", {
     report_template_id: payload.reportTemplateId,

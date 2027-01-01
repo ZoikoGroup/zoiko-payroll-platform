@@ -340,7 +340,8 @@ def test_ireland_revenue_forms_use_the_month_and_employee_generators(db, organiz
     assert all(ie[t]["generator"] == "ie_month" for t in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN",
                                                           "IE_LIABILITY_PAYMENT_RECORD"))
     assert ie["IE_RPN_RECORD"]["generator"] == "ie_employee"
-    assert ie["IE_PAYROLL_SUBMISSION"]["generator"] == "generic_run"
+    # NZ / IE / HK / AE forms P2 (2027-01-01): the PSR is now a month's payroll submissions, one table per pay date.
+    assert ie["IE_PAYROLL_SUBMISSION"]["generator"] == "ie_month"
 
 
 def test_sweden_forms_use_the_month_and_year_generators(db, organization, monkeypatch):

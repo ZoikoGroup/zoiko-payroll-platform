@@ -12655,6 +12655,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("earnings", "Earnings"), ("tax", "PAYE"), ("usc", "Universal Social Charge"),
         ("prsi", "PRSI"), ("pension", "PRSC Additional Pension"), ("totals", "Period Totals"),
     ],
+    # NZ / IE / HK / AE forms P2 (2027-01-01): Employment Detail Summary, per employee and tax year.
+    "IE_EDS": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+               ("eds", "Pay and Deductions for the Year")],
     "IE_PRSI_SCHEDULE": [
         ("employer_info", "Employer Information"),
         ("prsi", "PRSI by Sub-Class and Band"), ("totals", "PRSI Totals"),
@@ -14075,6 +14078,10 @@ _CATALOG_GENERATORS = {
     ("BB", "BB_A47_001"): "bb_a47",
     # Ireland (Bugs 30/31, 2026-12-16): Revenue monthly forms per month, the RPN record per employee.
     **{("IE", t): "ie_month" for t in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD")},
+    # NZ / IE / HK / AE forms P2 (2027-01-01): PSR, PRSI reconciliation and pension record per month; EDS per
+    # employee and tax year.
+    **{("IE", t): "ie_month" for t in ("IE_PAYROLL_SUBMISSION", "IE_PRSI_SCHEDULE", "IE_MFF_SCHEDULE")},
+    ("IE", "IE_EDS"): "ie_employee_year",
     ("IE", "IE_RPN_RECORD"): "ie_employee",
     # Sweden (Bug 34, 2026-12-16): AGI main statement and pension premiums per month, SLP reconciliation per year.
     **{("SE", t): "se_month" for t in ("SE_AGI_MAIN", "SE_PENSION_PREMIUM")},
@@ -20803,12 +20810,24 @@ def generate_ie_revenue_statement(db: Session, organization_id: int, report_temp
                                   actor_id: Optional[int] = None) -> GeneratedReport:
     """Revenue monthly statement: the employer's PAYE, USC, PRSI and LPT liability for the month built from the month's
     finalized payroll (what the payroll submissions reported), with the ROS deadline."""
+    from app.modules.payroll import apac_me_reports as am, statutory_records
+
     template = _do_month_template(db, report_template_id, "IE_REVENUE_STATEMENT_MONTHLY", "generate_ie_revenue_statement")
     liabilities = _ie_month_liabilities(db, organization_id, year, month)
     rendered = _do_month_base(db, template, year, month, _ie_box_values(db, organization_id, liabilities))
+    # NZ / IE / HK / AE forms P2 (2027-01-01): the specimen layout, matched to the Revenue payments recorded.
+    label, due = _do_month_label(year, month), ie_monthly_due_date(year, month)
+    payments = statutory_records.active_records(db, organization_id, "IE_REVENUE_PAYMENT", f"{year}-{month:02d}")
+    built = am.ie_statement_sections(liabilities, payments, label)
+    name, reg = _ie_employer(db, organization_id)
+    rendered.update({
+        "amountDue": built["totals"]["due"],
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)], label, due),
+        "formSections": built["formSections"], "validation": am.ie_missing_registration(reg) + built["warnings"],
+    })
     rendered.update({
         "liabilities": liabilities,
-        "dueDate": ie_monthly_due_date(year, month).isoformat(),
+        "dueDate": due.isoformat(),
         "notes": ["Revenue's own monthly statement is generated in ROS from the payroll submissions; compare it with "
                   "these figures before accepting it. Deadline: the 23rd of the next month via ROS (the 14th otherwise).",
                   "MyFutureFund contributions are shown for information: they are not a Revenue liability."],
@@ -56739,3 +56758,228 @@ def generate_be_holiday_contribution(db: Session, organization_id: int, report_t
                       + bsf.employee_checks([r for r in rows if r.get("manual")]) + built["warnings"],
     })
     return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+# ── New Zealand, Ireland, Hong Kong and UAE statutory forms, Categories A and B (NZ / IE / HK / AE forms, 2027-01-01) ─
+# Shared readers. Every figure comes from finalized payslips (Approved / Authorized / Paid / Closed runs) and their
+# frozen country snapshots; nothing is recalculated. The sections are built in apac_me_reports.py.
+def _apme_items(db: Session, organization_id: int, country: str, period_start: date, period_end: date,
+                employee_id: Optional[int] = None) -> list:
+    query = (db.query(PayslipItem).join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+             .filter(PayslipItem.organization_id == organization_id, PayslipItem.country_code == country,
+                     PayrollRun.pay_date >= period_start, PayrollRun.pay_date <= period_end,
+                     PayrollRun.status.in_(_IE_REPORT_FINALIZED_STATUSES)))
+    if employee_id is not None:
+        query = query.filter(PayslipItem.employee_id == employee_id)
+    return query.order_by(PayrollRun.pay_date, PayslipItem.id).all()
+
+
+def _apme_employer(db: Session, organization_id: int) -> tuple:
+    """(employer name, tax identifiers) from the organization's compliance record."""
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    return (company.name if company else None), dict((company.tax_identifiers or {}) if company else {})
+
+
+def _apme_people(db: Session, organization_id: int, employee_ids) -> dict:
+    from app.core.authz.scopes import organization_scoped
+
+    ids = sorted({i for i in employee_ids if i})
+    if not ids:
+        return {}
+    return {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id)
+            .filter(PayrollEmployee.id.in_(ids)).all()}
+
+
+def _apme_num(value) -> float:
+    try:
+        return float(value) if value not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _apme_details(employer_name, ids: list, period_label: str, due) -> list:
+    from app.modules.payroll import caribbean_reports as cr
+
+    return cr.employee_details(employer_name, ids) + [
+        {"key": "period", "label": "Period", "value": period_label},
+        {"key": "dueDate", "label": "Due date", "value": due.isoformat() if hasattr(due, "isoformat") else due}]
+
+
+def _apme_rendered(db: Session, template, box_values: dict, period: dict, extra: dict) -> dict:
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    return {"templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                                 "components": component_snapshots},
+            "employer": values, "employerTotals": box_values, "period": period, **extra}
+
+
+def _apme_month(year: int, month: int) -> tuple:
+    start, end = _gy_month_date_range(year, month)
+    return start, end, f"{year}-{month:02d}", _do_month_label(year, month)
+
+
+# Ireland (NZ / IE / HK / AE forms P2) ───────────────────────────────────────────────────────────────────────────────
+def _ie_form_rows(db: Session, organization_id: int, items: list) -> list:
+    """Per employee: pay and each tax head from the Irish snapshot, plus the identifiers the forms print."""
+    people = _apme_people(db, organization_id, [i.employee_id for i in items])
+    rows: dict = {}
+    for i in items:
+        snap = i.ie_calculation_snapshot or {}
+        prsi, mff = snap.get("prsi") or {}, snap.get("myfuturefund") or {}
+        pension = snap.get("pension") or {}
+        employee = people.get(i.employee_id)
+        cf = (employee.compliance_fields if employee else None) or {}
+        row = rows.setdefault(i.employee_id, {
+            "employeeId": i.employee_id, "employeeName": getattr(employee, "name", None) or i.employee_name,
+            "ppsn": cf.get("ppsn"), "employmentId": cf.get("revenue_employment_id"),
+            "schemeReference": cf.get("pension_scheme_reference"), "declaredClass": cf.get("prsi_class"),
+            "gross": 0.0, "paye": 0.0, "usc": 0.0, "prsiEmployee": 0.0, "prsiEmployer": 0.0, "lpt": 0.0,
+            "pensionEmployee": 0.0, "pensionEmployer": 0.0, "mffEmployee": 0.0, "mffEmployer": 0.0, "mffState": 0.0,
+            "weeks": 0, "reckonable": 0.0, "payslips": 0, "rpn": None, "basis": None, "prsiClass": None,
+            "mffStatus": None})
+        weeks = _apme_num(prsi.get("contribution_weeks"))
+        row["gross"] += _apme_num(i.gross_pay)
+        row["paye"] += _apme_num(i.tds)
+        row["usc"] += _apme_num((snap.get("usc") or {}).get("amount"))
+        row["prsiEmployee"] += _apme_num(prsi.get("employee"))
+        row["prsiEmployer"] += _apme_num(prsi.get("employer"))
+        row["lpt"] += _apme_num((snap.get("lpt") or {}).get("amount"))
+        row["pensionEmployee"] += _apme_num(pension.get("employee_prsc"))
+        row["pensionEmployer"] += _apme_num(pension.get("employer_prsc"))
+        row["mffEmployee"] += _apme_num(mff.get("employee"))
+        row["mffEmployer"] += _apme_num(mff.get("employer"))
+        row["mffState"] += _apme_num(mff.get("state_topup"))
+        row["weeks"] += int(weeks)
+        row["reckonable"] += _apme_num(prsi.get("weekly_reckonable")) * weeks
+        row["payslips"] += 1
+        row["rpn"] = (snap.get("rpn") or {}).get("rpn_number") or row["rpn"]
+        row["basis"] = (snap.get("paye") or {}).get("basis") or row["basis"]
+        row["prsiClass"] = prsi.get("subclass") or row["prsiClass"]
+        row["declaredClass"] = row["declaredClass"] or prsi.get("declared_subclass")
+        row["mffStatus"] = mff.get("status") or row["mffStatus"]
+    return sorted(rows.values(), key=lambda r: (r["employeeName"] or "", r["employeeId"]))
+
+
+def _ie_employer(db: Session, organization_id: int) -> tuple:
+    name, ids = _apme_employer(db, organization_id)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    return name, ids.get("paye_registration_number") or (company.tax_no if company else None)
+
+
+def _ie_month_form(db: Session, organization_id: int, report_template_id: int, report_type: str, generator: str,
+                   year: int, month: int) -> tuple:
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    start, end, key, label = _apme_month(year, month)
+    items = _apme_items(db, organization_id, "IE", start, end)
+    name, reg = _ie_employer(db, organization_id)
+    return template, start, end, key, label, items, name, reg
+
+
+def generate_ie_payroll_submission(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                   actor_id: Optional[int] = None) -> GeneratedReport:
+    """Ireland payroll submissions (PSR, Category A): for each pay date in the month, every employee's pay, the RPN
+    applied and the PAYE, USC, PRSI and LPT reported to Revenue, from finalized payslips."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, name, reg = _ie_month_form(
+        db, organization_id, report_template_id, "IE_PAYROLL_SUBMISSION", "generate_ie_payroll_submission", year, month)
+    by_date: dict = {}
+    for i in items:
+        by_date.setdefault(i.payroll_run.pay_date, []).append(i)
+    pay_dates = [{"payDate": d.isoformat(), "rows": _ie_form_rows(db, organization_id, rows)}
+                 for d, rows in sorted(by_date.items())]
+    built = am.ie_psr_sections(pay_dates, label)
+    due = max(by_date) if by_date else end
+    t = built["totals"]
+    boxes = {"employer_name": name, "employer_tax_no": reg, "total_paye": t["paye"], "total_usc": t["usc"],
+             "total_prsi_employee": t["prsiEmployee"], "total_prsi_employer": t["prsiEmployer"], "total_lpt": t["lpt"]}
+    rendered = _apme_rendered(db, template, boxes, {"year": year, "month": month, "periodStart": start.isoformat(),
+                                                    "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)], label,
+                                     "On or before each pay date"),
+        "formSections": built["formSections"],
+        "validation": am.ie_missing_registration(reg) + built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ie_prsi_schedule(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """Ireland PRSI contribution and class reconciliation (Category B) for one month."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, name, reg = _ie_month_form(
+        db, organization_id, report_template_id, "IE_PRSI_SCHEDULE", "generate_ie_prsi_schedule", year, month)
+    rows = _ie_form_rows(db, organization_id, items)
+    built = am.ie_prsi_sections(rows, label)
+    due = ie_monthly_due_date(year, month)
+    boxes = {"employer_name": name, "employer_tax_no": reg, "total_prsi_employee": built["totals"]["prsiEmployee"],
+             "total_prsi_employer": built["totals"]["prsiEmployer"]}
+    rendered = _apme_rendered(db, template, boxes, {"year": year, "month": month, "periodStart": start.isoformat(),
+                                                    "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)], label, due),
+        "formSections": built["formSections"], "validation": am.ie_missing_registration(reg) + built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ie_pension_record(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                               actor_id: Optional[int] = None) -> GeneratedReport:
+    """Ireland workplace pension and auto-enrolment record (Category B) for one month (the IE_MFF_SCHEDULE template)."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, name, reg = _ie_month_form(
+        db, organization_id, report_template_id, "IE_MFF_SCHEDULE", "generate_ie_pension_record", year, month)
+    rows = _ie_form_rows(db, organization_id, items)
+    built = am.ie_pension_sections(rows, label)
+    due = ie_monthly_due_date(year, month)
+    t = built["totals"]
+    boxes = {"employer_name": name, "employer_tax_no": reg, "total_mff_employee": t["mffEmployee"],
+             "total_mff_employer": t["mffEmployer"], "total_pension_employee": t["pensionEmployee"]}
+    rendered = _apme_rendered(db, template, boxes, {"year": year, "month": month, "periodStart": start.isoformat(),
+                                                    "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)], label, due),
+        "formSections": built["formSections"], "validation": built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def ie_eds_due_date(year: int) -> date:
+    """Employment Detail Summary for tax year Y: available to employees in myAccount from 15 January of Y+1; the
+    employer's last payroll submission for Y is due by then."""
+    return date(year + 1, 1, 15)
+
+
+def generate_ie_eds(db: Session, organization_id: int, report_template_id: int, employee_id: int, year: str,
+                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """Ireland Employment Detail Summary (Category A) for one employee and tax year, from finalized payslips."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "IE_EDS")
+    if (employee.country_code or "").upper() != "IE":
+        raise BadRequestException("The Employment Detail Summary is only for employees whose country is Ireland.")
+    if not str(year or "").isdigit() or len(str(year)) != 4:
+        raise BadRequestException("Choose the tax year, e.g. 2026.")
+    y = int(year)
+    items = _apme_items(db, organization_id, "IE", date(y, 1, 1), date(y, 12, 31), employee_id=employee.id)
+    row = (_ie_form_rows(db, organization_id, items) or [{}])[0]
+    cf = employee.compliance_fields or {}
+    person = {"id": employee.id, "name": employee.name, "ppsn": cf.get("ppsn"),
+              "employmentId": cf.get("revenue_employment_id"),
+              "started": employee.date_of_joining.isoformat() if employee.date_of_joining else None,
+              "ended": employee.date_of_leaving.isoformat() if employee.date_of_leaving else None}
+    totals = {**row, "pension": row.get("pensionEmployee", 0.0)}
+    built = am.ie_eds_sections(person, totals, y)
+    name, reg = _ie_employer(db, organization_id)
+    due = ie_eds_due_date(y)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": component_snapshots},
+        "employer": values, "taxYear": str(y), "dueDate": due.isoformat(),
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code},
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)],
+                                     f"Tax year {y}", due) + [{"key": "employee", "label": "Employee",
+                                                                "value": employee.name}],
+        "formSections": built["formSections"], "validation": am.ie_missing_registration(reg) + built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(y), rendered, actor_id)

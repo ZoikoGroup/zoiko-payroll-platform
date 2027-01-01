@@ -4026,6 +4026,68 @@ def generate_ie_rpn_record(
     )
 
 
+# NZ / IE / HK / AE forms P2 (2027-01-01): Ireland payroll submissions, PRSI reconciliation, pension record, EDS.
+@payroll_router.post(
+    "/ireland/reports/payroll-submission", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland payroll submissions (PSR) for a month - every pay date's figures",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_payroll_submission(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_payroll_submission(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/prsi-reconciliation", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland PRSI contribution and class reconciliation for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_prsi_schedule(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_prsi_schedule(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/pension-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland workplace pension and auto-enrolment record for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_pension_record(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_pension_record(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/eds", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland Employment Detail Summary for one employee and tax year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_eds(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_eds(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.financial_year or "",
+        actor_id=current_user.id,
+    )
+
+
 @payroll_router.post(
     "/barbados/reports/annual-paye-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate the Barbados annual PAYE third-party return for a calendar year — one row per employee",
