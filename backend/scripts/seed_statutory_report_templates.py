@@ -939,6 +939,29 @@ def ie_filing_calendar_2026():
     return rows
 
 
+# NZ / IE / HK / AE forms P6 (2027-01-01): Ireland types no longer seeded - not Category A / B forms of the 2026 specimen
+# pack, or replaced by one (PSR, monthly statement, EDS; the liability payment record only printed blank payment lines,
+# real payments are IE_REVENUE_PAYMENT records). Their code stays so reports already generated still open; a Super
+# Admin supersedes any released copies.
+IE_RETIRED_REPORT_TYPES = ("IE_ROS_EMPLOYEE_CERT", "IE_ROS_PAYROLL", "IE_MONTHLY_RETURN", "IE_USC_SCHEDULE",
+                           "IE_LPT_SCHEDULE", "IE_RPN_RECORD", "IE_LIABILITY_PAYMENT_RECORD")
+
+
+def _seed_ie_template(db, **template):
+    """seed_ireland's _seed_template: a retired Ireland type is skipped, everything else is seeded as before."""
+    if template["report_type"] in IE_RETIRED_REPORT_TYPES:
+        print(f"  not seeded: {template['template_key']} (retired, NZ / IE / HK / AE forms P6)")
+        return None
+    return _seed_template(db, **template)
+
+
+def ie_form_calendar_2026():
+    """Ireland's 2026 due dates for the forms still seeded: the monthly statement (the 23rd of the next month via ROS)
+    and the Employment Detail Summary (Revenue shows it to employees from 15 January 2027)."""
+    rows = [r for r in ie_filing_calendar_2026() if r[0] not in IE_RETIRED_REPORT_TYPES]
+    return rows + [("IE_EDS", "2026", "Tax year 2026 - employees see it in myAccount", date(2027, 1, 15))]
+
+
 def _ie_templates():
     """Ireland forms under Revenue's catalogue names (Bug 30, 2026-12-16). The monthly statement, monthly return and
     liability payment record (per month) and the RPN record (per employee) have their own generators (source columns
@@ -1869,7 +1892,7 @@ def seed_ireland(db):
     # module's own Germany/ELSTER comments above refuse. When that spec
     # is available it needs its own transmission path (like DE's ELSTER
     # subsystem note), not a field-mapped ReportTemplate.
-    _seed_template(
+    _seed_ie_template(
         db, template_key="IE-ROS-EMP-CERT", name="ROS Employee PAYE Certificate",
         report_type="IE_ROS_EMPLOYEE_CERT", country="IE", reporting_year="2026",
         document_scope="PER_EMPLOYEE", components=[
@@ -1917,7 +1940,7 @@ def seed_ireland(db):
             ]),
         ],
     )
-    _seed_template(
+    _seed_ie_template(
         db, template_key="IE-ROS-PAYROLL", name="ROS Period Payroll Summary",
         report_type="IE_ROS_PAYROLL", country="IE", reporting_year="2026",
         document_scope="AGGREGATE", components=[
@@ -1958,7 +1981,7 @@ def seed_ireland(db):
     # That is also why their currency fields carry no aggregation here,
     # matching DE-LSTB's own convention for PER_EMPLOYEE templates. The
     # period-level roll-up is IE-ROS-PAYROLL above, which is AGGREGATE.
-    _seed_template(
+    _seed_ie_template(
         db, template_key="IE-PRSI-SCHEDULE", name="PRSI Return Schedule",
         report_type="IE_PRSI_SCHEDULE", country="IE", reporting_year="2026",
         document_scope="PER_EMPLOYEE", components=[
@@ -1978,7 +2001,7 @@ def seed_ireland(db):
             ]),
         ],
     )
-    _seed_template(
+    _seed_ie_template(
         db, template_key="IE-USC-SCHEDULE", name="USC Return Schedule",
         report_type="IE_USC_SCHEDULE", country="IE", reporting_year="2026",
         document_scope="PER_EMPLOYEE", components=[
@@ -1991,7 +2014,7 @@ def seed_ireland(db):
             ]),
         ],
     )
-    _seed_template(
+    _seed_ie_template(
         db, template_key="IE-MFF-SCHEDULE", name="MyFutureFund Contribution Schedule",
         report_type="IE_MFF_SCHEDULE", country="IE", reporting_year="2026",
         document_scope="PER_EMPLOYEE", components=[
@@ -2014,7 +2037,7 @@ def seed_ireland(db):
             ]),
         ],
     )
-    _seed_template(
+    _seed_ie_template(
         db, template_key="IE-LPT-SCHEDULE", name="Local Property Tax Deduction Schedule",
         report_type="IE_LPT_SCHEDULE", country="IE", reporting_year="2026",
         document_scope="PER_EMPLOYEE", components=[
@@ -2037,8 +2060,8 @@ def seed_ireland(db):
     # what test_ireland_statutory_catalog checks) and the monthly ROS deadlines, Draft.
     print("Seeding Ireland Revenue payroll submission, RPN record, monthly statement, monthly return, payment record...")
     for t in _ie_templates():
-        _seed_template(db, country="IE", reporting_year="2026", **t)
-    ie_rows = ie_filing_calendar_2026()
+        _seed_ie_template(db, country="IE", reporting_year="2026", **t)
+    ie_rows = ie_form_calendar_2026()
     for report_type, period_key, period_label, due in ie_rows:
         service.upsert_filing_calendar_entry(
             db, FilingCalendarUpsert(
@@ -3388,7 +3411,8 @@ def seed_hong_kong(db):
         ("ANNUAL-2026/27", "Year of assessment 2026/27 (issued 1 Apr 2027)", "2027-05-01"),
     ]:
         year = period_key.split("-")[1]
-        for report_type, label in (("HK_BIR56A", "BIR56A"), ("HK_IR56B", "IR56B")):
+        for report_type, label in (("HK_BIR56A", "BIR56A"), ("HK_IR56B", "IR56B"),
+                                   ("HK_IR56M", "IR56M")):             # NZ / IE / HK / AE forms P6 (2027-01-01)
             entry = service.upsert_filing_calendar_entry(
                 db, FilingCalendarUpsert(
                     jurisdictionCountry="HK", reportType=report_type, reportingYear=year,
@@ -4144,6 +4168,25 @@ def _ytd_preview(cc, key, name, report_type, description, employer_tax_label, ea
                                 description=description, components=components)}
 
 
+def _seed_calendar(db, country, rows, reporting_year):
+    """Adds the (report_type, period_key, period_label, due) rows a country does not have yet, Draft; they go live with
+    the template (a period that already has a date is left alone, so re-seeding never duplicates an Active row)."""
+    from app.modules.payroll.models import StatutoryFilingCalendar as Cal
+
+    have = {(c.report_type, c.period_key) for c in db.query(Cal.report_type, Cal.period_key)
+            .filter(Cal.jurisdiction_country == country, Cal.jurisdiction_state.is_(None)).all()}
+    new = [r for r in rows if (r[0], r[1]) not in have]
+    for report_type, period_key, period_label, due in new:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry=country, reportType=report_type, reportingYear=reporting_year,
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  added {len(new)} {country} due dates." if new else f"  {country} due dates already present.")
+    db.commit()
+
+
 def _seed_country(db, country, year, authority, source, templates):
     seeded = []
     for key, t in templates.items():
@@ -4777,12 +4820,28 @@ def _nz_form_templates():
     }
 
 
+def nz_form_calendar_2027():
+    """New Zealand tax year 2027 (April 2026 - March 2027): the IR348 employer deductions and the KiwiSaver / ESCT
+    reconciliation for each month, due the 20th of the next month (15 January for December)."""
+    from app.modules.payroll import service
+
+    rows = []
+    for year, month in [(2026, m) for m in range(4, 13)] + [(2027, m) for m in range(1, 4)]:
+        label = date(year, month, 1).strftime("%B %Y")
+        for report_type in ("NZ_IR348", "NZ_KIWISAVER_RECON"):
+            rows.append((report_type, f"{year}-{month:02d}", label, service.nz_ir348_due_date(year, month)))
+    return rows
+
+
 def seed_new_zealand(db):
-    print("Seeding New Zealand report templates (ZP-NZ-ENG-001, Draft)...")
-    seeded = _seed_country(db, "NZ", "2027", "Inland Revenue", "ZP-NZ-ENG-001 v1.0", _nz_templates())
+    """The six New Zealand Category A + B forms of the 2026 specimen pack (NZ / IE / HK / AE forms P3-P6, 2027-01-01),
+    Draft, and their due dates. The earlier payroll register and Employment Information run summary (_nz_templates)
+    are no longer seeded; their code stays so reports already generated still open."""
     print("Seeding New Zealand statutory forms (2026 specimen pack, Categories A and B; Draft)...")
-    return seeded + _seed_country(db, "NZ", "2027", "Inland Revenue", "New Zealand specimen pack 2026, Categories A "
-                                  "and B", _nz_form_templates())
+    seeded = _seed_country(db, "NZ", "2027", "Inland Revenue", "New Zealand specimen pack 2026, Categories A and B",
+                           _nz_form_templates())
+    _seed_calendar(db, "NZ", nz_form_calendar_2027(), "2027")
+    return seeded
 
 
 # Poland ──────────────────────────────────────────────────────────────────────
@@ -5053,12 +5112,23 @@ def _ae_form_templates():
     }
 
 
+def ae_form_calendar_2026():
+    """UAE pension contributions for each month of 2026, due the 15th of the next month."""
+    from app.modules.payroll import service
+
+    return [("AE_GPSSA_PENSION", f"2026-{m:02d}", date(2026, m, 1).strftime("%B %Y"), service.ae_gpssa_due_date(2026, m))
+            for m in range(1, 13)]
+
+
 def seed_united_arab_emirates(db):
-    print("Seeding United Arab Emirates report templates (ZP-AE-ENG-001, Draft)...")
-    seeded = _seed_country(db, "AE", "2026", "MOHRE / GPSSA / ADPF", "ZP-AE-ENG-001 v1.0", _ae_templates())
+    """The two UAE Category A + B forms of the 2026 specimen pack (NZ / IE / HK / AE forms P5-P6, 2027-01-01), Draft,
+    and the pension due dates. The earlier register, pension summary and gratuity liability (_ae_templates) are no
+    longer seeded; their code stays so reports already generated still open."""
     print("Seeding United Arab Emirates statutory forms (2026 specimen pack, Categories A and B; Draft)...")
-    return seeded + _seed_country(db, "AE", "2026", "GPSSA / ADPF / emirate health authorities",
-                                  "UAE specimen pack 2026, Categories A and B", _ae_form_templates())
+    seeded = _seed_country(db, "AE", "2026", "GPSSA / ADPF / emirate health authorities",
+                           "UAE specimen pack 2026, Categories A and B", _ae_form_templates())
+    _seed_calendar(db, "AE", ae_form_calendar_2026(), "2026")
+    return seeded
 
 
 # Spain ──────────────────────────────────────────────────────────────────────

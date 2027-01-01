@@ -238,8 +238,8 @@ def test_seed_script_seeds_every_hk_template_in_draft_and_a_bir56a_ird56b_calend
     rows = (db.query(StatutoryFilingCalendar)
             .filter(StatutoryFilingCalendar.jurisdiction_country == "HK").all())
     assert {(r.report_type, r.period_key) for r in rows} == {
-        ("HK_BIR56A", "ANNUAL-2025/26"), ("HK_IR56B", "ANNUAL-2025/26"),
-        ("HK_BIR56A", "ANNUAL-2026/27"), ("HK_IR56B", "ANNUAL-2026/27"),
+        ("HK_BIR56A", "ANNUAL-2025/26"), ("HK_IR56B", "ANNUAL-2025/26"), ("HK_IR56M", "ANNUAL-2025/26"),
+        ("HK_BIR56A", "ANNUAL-2026/27"), ("HK_IR56B", "ANNUAL-2026/27"), ("HK_IR56M", "ANNUAL-2026/27"),
     }
     assert all(r.status == "Draft" for r in rows)
     # A Hong Kong year of assessment ends 31 March, so 2025/26 is due 1 May 2026
@@ -260,7 +260,7 @@ def test_seed_script_is_idempotent_for_hong_kong(db):
 
     assert db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "HK").count() == len(HK_TYPES)
     assert db.query(StatutoryFilingCalendar).filter(
-        StatutoryFilingCalendar.jurisdiction_country == "HK").count() == 4
+        StatutoryFilingCalendar.jurisdiction_country == "HK").count() == 6
 
 
 def test_a_promoted_hk_template_is_never_silently_rewritten_by_a_re_seed(db):
@@ -936,7 +936,7 @@ def test_hk_specimen_ir56m_mpf_enrolment_termination_and_remittance_checks(db, o
     _active_pack(db, organization)
     _employer(db, organization)
 
-    # IR56M: one payee recorded under Statutory records; due with the BIR56A (1 May 2027 is a Saturday).
+    # IR56M: one payee recorded under Statutory records; due with the BIR56A (the pack's IRD timing rule).
     statutory_records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-27", data={
         "payeeName": "Wong Design Ltd", "businessRegistration": "12345678", "nature": "FEES", "amount": 48000,
         "periodFrom": "2026-04-01", "periodTo": "2027-03-31"})
@@ -944,7 +944,13 @@ def test_hk_specimen_ir56m_mpf_enrolment_termination_and_remittance_checks(db, o
                                                        "2026/27").rendered_data
     line = ir56m["formSections"][0]["rows"][0]
     assert (line["payee"], line["nature"], line["amount"]) == ("Wong Design Ltd", "Fees", 48000.0)
-    assert ir56m["dueDate"] == "2027-05-03"
+    assert ir56m["dueDate"] == hong_kong_service.hk_bir56a_due_date(db, "2026/27").isoformat()
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    report = db.query(GeneratedReport).filter(GeneratedReport.report_type == "HK_IR56M",
+                                              GeneratedReport.status == "Generated").one()
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"
     assert any(w["code"] == "HK_FILE_YOURSELF" for w in ir56m["validation"])
 
     # MPF enrolment: joined 20 October 2026, so enrol by 18 December; overdue in the December report.

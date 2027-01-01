@@ -167,7 +167,7 @@ def test_seed_lands_draft_and_rerun_writes_nothing(db, capsys):
     assert seed.seed_united_arab_emirates in seed.SEED_COMING_SOON_COUNTRIES
     seed.seed_united_arab_emirates(db)
     rows = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "AE").all()
-    assert {r.template_key for r in rows} == AE_KEYS | AE_FORM_KEYS
+    assert {r.template_key for r in rows} == AE_FORM_KEYS        # P6: the superseded three are no longer seeded
     assert {r.status for r in rows} == {"Draft"}
     fields = db.query(ReportTemplateComponentField).count()
     capsys.readouterr()
@@ -237,9 +237,12 @@ def ae_run(db, organization):
 
 def _generate(db, ae_run, key):
     from app.modules.payroll import service
-    from scripts.seed_statutory_report_templates import seed_united_arab_emirates
+    from scripts.seed_statutory_report_templates import _ae_templates, _seed_country
 
-    templates = {t.template_key: t for t in seed_united_arab_emirates(db)}
+    # NZ / IE / HK / AE forms P6 (2027-01-01): the register / pension summary / gratuity are no longer seeded; their
+    # definitions still generate (reports already made from them keep opening).
+    templates = {t.template_key: t for t in _seed_country(db, "AE", "2026", "MOHRE / GPSSA / ADPF",
+                                                          "ZP-AE-ENG-001 v1.0", _ae_templates())}
     template = _activate(db, templates[key])
     return service.generate_report_from_template(db, ae_run.org.id, template.id, ae_run.run.id,
                                                  reporting_period=ae_run.run.period_label, actor_id=None)

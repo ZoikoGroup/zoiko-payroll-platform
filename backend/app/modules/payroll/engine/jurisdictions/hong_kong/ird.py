@@ -57,7 +57,7 @@ def due_date(form_type: str, timing: dict, event_date: date = None, ya: str = No
         return add_months(event_date, -timing_months(timing, "ird_ir56f_months_before"))
     if form_type == "IR56G":
         return add_months(event_date, -timing_months(timing, "ird_ir56g_months_before"))
-    if form_type in ("BIR56A", "IR56B"):
+    if form_type in ("BIR56A", "IR56B", "IR56M"):                  # IR56M is filed with the BIR56A (2027-01-01)
         issue = return_issue_date or date(
             int(ya[:4]) + 1, timing_day(timing, "ird_return_issue_month"), timing_day(timing, "ird_return_issue_day"))
         return add_months(issue, timing_months(timing, "ird_ir56b_due_months"))

@@ -166,10 +166,13 @@ def test_seeds_land_draft_and_rerun_writes_nothing(db, capsys):
     rows = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country.in_(NEW)).all()
     keys = {r.template_key for r in rows}
     for country, templates in _definitions().items():
-        if country != "BE":
+        if country not in ("BE", "NZ"):
             assert set(templates) <= keys
     # Belgium forms P6 (2026-12-31): Belgium seeds its ten Category A + B forms instead of the register / run summary.
     assert set(seed._be_form_templates()) <= keys
+    # NZ / IE / HK / AE forms P6 (2027-01-01): New Zealand likewise seeds its six forms, not the register / EI summary.
+    assert set(seed._nz_form_templates()) <= keys
+    assert not {"NZ-PAYROLL-REGISTER", "NZ-EI-SUMMARY"} & keys
     assert {r.status for r in rows} == {"Draft"}
     from app.modules.payroll import belgium_reports
 

@@ -5102,6 +5102,15 @@ def test_nz_specimen_forms_ei_ir348_kiwisaver_acc_ir349_and_ir346k(db, organizat
     assert details["started"] == "2026-11-02"
     assert {"NZ_TAX_PROFILE_MISSING", "NZ_KIWISAVER_MISSING"} <= {w["code"] for w in ir346k["validation"]}
 
+    # P6: the form-style PDF, in NZ$ and marked INCOMPLETE while the employer profile is missing.
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    report = db.query(GeneratedReport).filter(GeneratedReport.report_type == "NZ_IR348",
+                                              GeneratedReport.status == "Generated").one()
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
+    assert pdf[:4] == b"%PDF" and len(pdf) > 2000 and uk_ca_form_pdf._SYMBOLS["NZ"] == "NZ$"
+
 
 def test_ae_specimen_gpssa_pension_and_health_register(db, organization):
     """NZ / IE / HK / AE forms P5: Mariam (Decree-Law 57/2023, AED 18,000) and Khalid (Law 7/1999, AED 30,000) through the
@@ -5177,3 +5186,10 @@ def test_ae_specimen_gpssa_pension_and_health_register(db, organization):
     assert dubai["Mariam Al Nuaimi"]["status"] == "Covered" and dubai["Ravi Kumar"]["status"] == "Expired"
     codes = {w["code"] for w in register["validation"]}
     assert {"AE_HEALTH_MISSING", "AE_HEALTH_EXPIRED"} <= codes
+
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    report = db.query(GeneratedReport).filter(GeneratedReport.report_type == "AE_GPSSA_PENSION",
+                                              GeneratedReport.status == "Generated").one()
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"

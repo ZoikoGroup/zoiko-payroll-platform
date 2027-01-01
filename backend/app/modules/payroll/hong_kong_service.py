@@ -4172,12 +4172,17 @@ def _hk_employer_values(db: Session, organization_id: int) -> tuple:
 
 # NZ / IE / HK / AE forms P4 (2027-01-01): every HK form in the specimen layout - formDetails, formSections, the
 # checks as plain "Action needed" warnings (knownGaps retired) and the due date.
-def hk_bir56a_due_date(ya: str) -> date:
-    """BIR56A / IR56B / IR56M: IRD issues the return on the first working day of April after the year of assessment;
-    it is due within one month - 1 May, as on the seeded filing calendar (a weekend moving on)."""
+def hk_bir56a_due_date(db: Session, ya: str) -> date:
+    """BIR56A / IR56B / IR56M: the pack's IRD reporting-timing rule (the return is issued in April after the year of
+    assessment and due one month later), as the seeded filing calendar. With no HK pack in force: 1 May."""
+    from app.modules.payroll.engine.jurisdictions.hong_kong import ird as hk_ird
     from app.modules.payroll.engine.jurisdictions.hong_kong.common import year_of_assessment_bounds
 
-    return service.do_next_business_day(date(year_of_assessment_bounds(ya)[1].year, 5, 1))
+    end = year_of_assessment_bounds(ya)[1]
+    try:
+        return hk_ird.due_date("BIR56A", reporting_timing(db, end), ya=ya)
+    except Exception:                  # no pack / timing rows: the reports still generate (reports never block)
+        return date(end.year, 5, 1)
 
 
 def _hk_form(employer_values: dict, label: str, period: str, due, built: dict, id_keys=None) -> dict:
@@ -4212,7 +4217,7 @@ def _hk_bir56a_form(db: Session, organization_id: int, employer_values: dict, em
                          for x in e.get("validationErrors") or []]} for e in employees]
     built = am.hk_bir56a_sections(employer_values, lines, float(_hk_dec(outcome.get("reportedTotal"))),
                                   float(_hk_dec(outcome.get("committedPayrollGross"))), ya)
-    return _hk_form(employer_values, "BIR56A", ya, hk_bir56a_due_date(ya), built)
+    return _hk_form(employer_values, "BIR56A", ya, hk_bir56a_due_date(db, ya), built)
 
 
 def _hk_ir56b_built(employee, box_values: dict, reported: dict, mpf_employee, mpf_employer, relevant, ya: str) -> dict:
@@ -4421,7 +4426,7 @@ def generate_hong_kong_ir56b(
         "reportedIncome": reported,
         "caseId": case.id,
         "caseStatus": case.status,
-        **_hk_form(employer_values, "IR56B", ya, hk_bir56a_due_date(ya), _hk_ir56b_built(
+        **_hk_form(employer_values, "IR56B", ya, hk_bir56a_due_date(db, ya), _hk_ir56b_built(
             employee, box_values, reported, mpf_employee, mpf_employer, relevant_income, ya)),
     }
     report = _hk_write_report(db, organization_id, template, f"EMPLOYEE:{employee.id}:{ya}", rendered_data, ya, "ANNUAL",
@@ -5207,7 +5212,7 @@ def generate_hong_kong_ir56m(db: Session, organization_id: int, report_template_
     payees = statutory_records.active_records(db, organization_id, "HK_IR56M_PAYEE", ya.replace("/", "-"))
     _company, employer_values = _hk_employer_values(db, organization_id)
     built = am.hk_ir56m_sections(payees, ya)
-    form = _hk_form(employer_values, "IR56M", ya, hk_bir56a_due_date(ya), built)
+    form = _hk_form(employer_values, "IR56M", ya, hk_bir56a_due_date(db, ya), built)
     return _hk_simple_report(
         db, organization_id, template, employer_values,
         {"employer_ya": ya, "payee_count": built["totals"]["payees"], "total_amount": built["totals"]["amount"]},

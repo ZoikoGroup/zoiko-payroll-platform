@@ -469,7 +469,7 @@ def test_ie_reused_generic_columns_show_irish_labels():
 
 _IE_SEED_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "seed_statutory_report_templates.py"
 _SEED_CALL_RE = re.compile(
-    r'_seed_template\(\s*db,\s*template_key="([^"]+)".*?report_type="([A-Z_0-9]+)",\s*'
+    r'_seed(?:_ie)?_template\(\s*db,\s*template_key="([^"]+)".*?report_type="([A-Z_0-9]+)",\s*'
     r'country="([A-Z]{2})",\s*reporting_year="([\w-]+)",\s*'
     r'document_scope="([A-Z_]+)",\s*components=\[(.*?)\n {8,12}\],',   # seed_ireland (8) or run() (12)
     re.DOTALL,
@@ -752,6 +752,14 @@ def test_ie_specimen_forms_psr_statement_prsi_pension_and_eds(db, organization):
                                   aoife.id, "2026", actor_id=creator.id).rendered_data
     amounts = {r["key"]: r["value"] for r in eds["formSections"][1]["rows"]}
     assert amounts["gross"] == 4500.0 and amounts["pension"] == 225.0 and eds["dueDate"] == "2027-01-15"
+
+    # P6 (2027-01-01): the PSR as a form-style PDF; the PPSN prints in full only there.
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    report = db.query(GeneratedReport).filter(GeneratedReport.report_type == "IE_PAYROLL_SUBMISSION",
+                                              GeneratedReport.status == "Generated").one()
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"
 
 
 def _seed_ie_template_def(db, report_type, creator, approver):

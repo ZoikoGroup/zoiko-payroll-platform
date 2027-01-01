@@ -446,3 +446,34 @@ def test_caribbean_countries_seed_alone_and_reseed_adds_nothing(db):
         assert db.query(StatutoryFilingCalendar).filter(
             StatutoryFilingCalendar.jurisdiction_country == code).count() == dates
         assert f" {code}," in workflow
+
+
+def test_nz_ie_ae_seed_the_specimen_forms_and_their_due_dates_not_the_retired_ones(db):
+    """NZ / IE / HK / AE forms P6 (2027-01-01): the seeds create the Category A + B forms and their due dates (Draft;
+    they go live with the template), and no longer create the superseded templates. Re-seeding adds nothing."""
+    from app.modules.payroll.models import ReportTemplate, StatutoryFilingCalendar as Cal
+    from scripts import seed_statutory_report_templates as seed
+
+    for fn in (seed.seed_new_zealand, seed.seed_ireland, seed.seed_united_arab_emirates):
+        fn(db)
+    types = {c: {t.report_type for t in db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == c)}
+             for c in ("NZ", "IE", "AE")}
+    assert types["NZ"] == {"NZ_EMPLOYMENT_INFORMATION", "NZ_IR348", "NZ_IR349", "NZ_IR346K", "NZ_KIWISAVER_RECON",
+                           "NZ_ACC_EARNINGS"}
+    assert types["AE"] == {"AE_GPSSA_PENSION", "AE_HEALTH_REGISTER"}
+    assert {"IE_PAYROLL_SUBMISSION", "IE_REVENUE_STATEMENT_MONTHLY", "IE_PRSI_SCHEDULE", "IE_MFF_SCHEDULE",
+            "IE_EDS"} <= types["IE"]
+    assert not set(seed.IE_RETIRED_REPORT_TYPES) & types["IE"]
+
+    due = {(r.jurisdiction_country, r.report_type, r.period_key): r.due_date for r in db.query(Cal).all()}
+    assert due[("NZ", "NZ_IR348", "2026-11")] == date(2026, 12, 21)      # the 20th is a Sunday
+    assert due[("NZ", "NZ_IR348", "2026-12")] == date(2027, 1, 15)
+    assert due[("AE", "AE_GPSSA_PENSION", "2026-11")] == date(2026, 12, 15)
+    assert due[("IE", "IE_EDS", "2026")] == date(2027, 1, 15)
+    assert not any(k[0] == "IE" and k[1] in seed.IE_RETIRED_REPORT_TYPES for k in due)
+    assert {r.status for r in db.query(Cal).filter(Cal.jurisdiction_country.in_(("NZ", "AE")))} == {"Draft"}
+
+    count = db.query(Cal).count()
+    seed.seed_new_zealand(db)
+    seed.seed_united_arab_emirates(db)
+    assert db.query(Cal).count() == count
