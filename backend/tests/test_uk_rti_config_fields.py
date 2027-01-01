@@ -77,7 +77,7 @@ def test_uk_tax_identifiers_sync_to_paye_and_accounts_office_reference(db, organ
     assert updated.tax_identifiers["accounts_office_reference"] == "083PX00123456"
 
 
-def test_uk_payslip_pdf_header_refs_footer_and_no_employer_or_ytd(db, organization):
+def test_uk_payslip_pdf_paye_ref_and_employer_paid_panel(db, organization):
     import io
     from datetime import date
     from decimal import Decimal
@@ -125,17 +125,15 @@ def test_uk_payslip_pdf_header_refs_footer_and_no_employer_or_ytd(db, organizati
     pdf_bytes = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
     text = "".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf_bytes)).pages)
 
-    assert "Employer PAYE ref: 456/CD78910" in text
-    assert "Accounts Office ref: 456PA00098765" in text
-    assert "Net Salary in Words" in text
-    assert "Pounds Sterling" in text
-    assert "Payment Mode" in text
-    assert "Bank Transfer (BACS)" in text
-    assert "Salary Credit Date" in text
-    assert "Keep this payslip" in text
-    assert "This is a computer-generated payslip and does not require a signature." in text
-    for excluded in ("Year to date", "Employer contributions", "Employer National Insurance", "Employer pension"):
-        assert excluded not in text
+    # The UK layout (ZP-UK-PSL-001 wireframe, 2027-01-01): the employer PAYE reference from tax_identifiers; the
+    # Accounts Office reference is for the employer's payments to HMRC and is not on the employee's copy.
+    text = " ".join(text.split())                                 # where a line wraps depends on the font
+    assert "PAYE ref: 456/CD78910" in text
+    assert "456PA00098765" not in text
+    assert "BACS to account" in text and "Bank Transfer (BACS)" in text
+    assert "EMPLOYER PAID / PAYMENT" in text and "not deducted from your pay" in text
+    assert "Employer Class 1 NI" in text and "£350.00" in text and "£90.00" in text
+    assert "DRAFT" not in text                                     # the run is approved
 
 
 def test_edit_organization_paye_reference_reaches_company_compliance(db, organization):

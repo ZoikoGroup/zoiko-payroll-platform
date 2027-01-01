@@ -278,23 +278,19 @@ def test_06_each_payslip_pdf_is_in_its_own_currency(client, headers):
 
 
 def test_06b_uk_payslip_has_the_uk_layout(client, headers):
-    """A UK employee payslip carries NI number and category, tax code and
-    basis, tax period, employer references, net salary in words, payment
-    mode, salary credit date, and the complete two-line footer — while
-    omitting Year to date, Employer contributions, and India-only fields."""
+    """A UK employee payslip (ZP-UK-PSL-001 wireframe, 2027-01-01) carries the tax code, NI category, tax period,
+    employer PAYE reference, masked NI number and bank account, year to date and the employer-paid panel (marked not
+    deducted), and no India-only fields."""
     item = _STATE["items"]["UK"]
     r = client.get(f"/api/payroll/payslips/{item.id}/download", headers=headers)
     assert r.status_code == 200, r.text[:300]
     text = "".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(r.content)).pages)
-    for expected in ("NI number", "NI category", "Tax code", "Tax basis", "Tax period", "Pay date",
-                     "Employer PAYE ref", "Accounts Office ref", "Income tax (PAYE)", "National Insurance",
-                     "BACS", "NET PAY", "Net Salary in Words", "Payment Mode", "Bank Transfer (BACS)",
-                     "Salary Credit Date", "Keep this payslip",
-                     "This is a computer-generated payslip and does not require a signature."):
+    for expected in ("MONTHLY PAYSLIP", "LEGAL EMPLOYER", "NI:", "NI CATEGORY", "TAX CODE", "TAX PERIOD", "PAY DATE",
+                     "PAYE ref", "PAYE income tax", "Employee Class 1 NI", "GROSS PAY", "TOTAL DEDUCTIONS", "NET PAY",
+                     "TAX YEAR TO DATE NET", "CUMULATIVE / TAX BASIS", "EMPLOYER PAID / PAYMENT",
+                     "not deducted from your pay", "BACS to account", "Powered by"):
         assert expected in text, (expected, text[:800])
-    for excluded in ("House Rent Allowance", "NEFT", "Salary Month",
-                     "Year to date", "Employer contributions", "Employer National Insurance",
-                     "Employer pension"):
+    for excluded in ("House Rent Allowance", "NEFT", "Salary Month", "Accounts Office"):
         assert excluded not in text, (excluded, text[:800])
 
     r = client.get(f"/api/payroll/payslips/{item.id}", headers=headers)

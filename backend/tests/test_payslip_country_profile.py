@@ -124,9 +124,116 @@ def test_dedicated_payslips_do_not_use_the_generic_profile(module_name):
 def test_dedicated_uk_payslip_does_not_use_the_generic_profile():
     from app.modules.payroll import service
 
-    uk_src = inspect.getsource(service._render_uk_payslip_pdf_bytes)
-    assert "employee_detail_cells" not in uk_src
-    assert "earning_labels" not in uk_src
+    from app.modules.payroll import uk_payslip_pdf
+
+    for uk_src in (inspect.getsource(service._render_uk_payslip_pdf_bytes), inspect.getsource(uk_payslip_pdf)):
+        assert "employee_detail_cells" not in uk_src
+        assert "earning_labels" not in uk_src
+
+
+# ── UK payslip layout (ZP-UK-PSL-001 wireframe, 2027-01-01) ─────────────────────────────────────────────────────
+def _uk_data(**over):
+    data = {"id": 7, "employee": "Olivia Bennett", "employeeCode": "ZU-0004", "department": "Finance", "bankAccount": "12345678",
+            "basicPay": 3000, "hra": 0, "specialAllowance": 500, "allowanceItems": [{"label": "Car allowance", "amount": 250}],
+            "overtime": 120, "additionalCompensation": 0, "salary": 3870, "tds": 474.2, "niEmployee": 165.6, "employeePension": 96.75,
+            "studyLoanDeduction": 42, "attendanceDeduction": 0, "totalDeductions": 778.55, "netPay": 3091.45,
+            "employerPension": 116.1, "employerNi": 455.25, "payslipNumber": "PS-UK-7"}
+    data.update(over)
+    return data
+
+
+def _uk_details(**over):
+    uk = {"taxCode": "1257L", "taxBasis": "Cumulative", "niCategory": "A", "nino": "QQ123456C", "taxMonth": 9, "taxYear": "2026/27",
+          "payeReference": "123/AB45678",
+          "ytd": {"gross": 34830, "tax": 4267.8, "ni": 1490.4, "pension": 870.75, "net": 27823.05, "employerPension": 1044.9}}
+    uk.update(over)
+    return uk
+
+
+def _uk_render(data=None, uk=None, **kw):
+    import io
+    from datetime import date
+
+    from pypdf import PdfReader
+
+    from app.modules.payroll import uk_payslip_pdf
+    args = dict(period_start=date(2026, 12, 1), period_end=date(2026, 12, 31), pay_date=date(2026, 12, 31),
+                company_name="Zoiko Industries Ltd", company_address="1 King Street, London EC2V 8AU", logo_ref=None, approved=True)
+    args.update(kw)
+    pdf = uk_payslip_pdf.render(data or _uk_data(), uk or _uk_details(), **args)
+    reader = PdfReader(io.BytesIO(pdf))
+    return reader, " ".join("\n".join(page.extract_text() for page in reader.pages).split())
+
+
+def test_uk_pdf_has_every_wireframe_zone_in_order_with_masked_ids():
+    reader, text = _uk_render()
+    assert len(reader.pages) == 1
+    zones = ["ZI", "Zoiko Industries Ltd", "MONTHLY PAYSLIP", "UK / TAX YEAR 2026-27", "LEGAL EMPLOYER", "PAYE ref: 123/AB45678",
+             "EMPLOYEE", "Olivia Bennett", "Employee: ZU-0004 · NI: *** ** ** 56 *", "Department: Finance",
+             "PAY PERIOD", "01–31 Dec 2026", "PAY DATE", "31 Dec 2026", "TAX PERIOD", "MONTH 09",
+             "TAX CODE", "1257L", "NI CATEGORY", "REGIME", "ENGLAND", "PENSION",
+             "01 EARNINGS", "02 DEDUCTIONS", "Fixed monthly salary", "£3,500.00", "PAYE income tax", "£474.20", "Car allowance",
+             "Employee Class 1 NI", "Variable-time earnings", "Pension", "Student loan", "GROSS PAY", "£3,870.00",
+             "TOTAL DEDUCTIONS", "£778.55", "NET PAY", "THIS PERIOD", "£3,091.45", "TAX YEAR TO DATE NET", "£27,823.05",
+             "03 CUMULATIVE / TAX BASIS", "Gross pay YTD", "£34,830.00", "PAYE YTD", "Employee NI YTD", "Pension (employee) YTD",
+             "Taxable pay YTD", "—", "Tax basis", "Cumulative", "04 EMPLOYER PAID / PAYMENT", "Employer pension", "£116.10",
+             "Employer Class 1 NI", "£455.25", "Employer pension YTD", "£1,044.90", "BACS to account ****5678",
+             "Employer contributions are not deducted from your pay.", "CONDITIONAL FIELDS", "Student loan repayment deducted",
+             "Issued by Zoiko Industries Ltd · Powered by", "Payslip PS-UK-7 · Page 1 of 1"]
+    at = 0
+    for zone in zones:
+        found = text.find(zone, at)
+        assert found >= 0, (zone, text[at:at + 200])
+        at = found + len(zone)
+    for hidden in ("QQ123456C", "12345678 ", "Accounts Office", "DRAFT", "does not require a signature"):
+        assert hidden not in text, hidden
+
+
+def test_uk_pdf_draft_pill_regime_and_no_optional_lines():
+    _reader, text = _uk_render(_uk_data(studyLoanDeduction=0, overtime=0, salary=3750, totalDeductions=736.55, netPay=3013.45),
+                               _uk_details(taxCode="S1257L", taxBasis="Week 1/Month 1", nino=None), approved=False)
+    assert "DRAFT" in text and "SCOTLAND" in text and "NI: Not provided" in text
+    assert "Student loan" not in text and "Variable-time earnings" not in text
+    assert "Tax basis: Week 1/Month 1 (non-cumulative)" in text
+    _reader, text = _uk_render(_uk_data(studyLoanDeduction=0, overtime=0, salary=3750, totalDeductions=736.55, netPay=3013.45),
+                               _uk_details(taxCode="C1257L"))
+    assert "WALES" in text and "None this period" in text
+
+
+def test_uk_pdf_names_a_shortfall_and_refuses_lines_above_the_totals():
+    import pytest
+
+    from app.modules.payroll.uk_payslip_pdf import UKPayslipMismatch
+    _reader, text = _uk_render(_uk_data(salary=3900, totalDeductions=800, netPay=3100))
+    assert "Other pay £30.00" in text and "Other deductions £21.45" in text
+    with pytest.raises(UKPayslipMismatch, match="but the net pay is £3,000.00") as exc:
+        _uk_render(_uk_data(netPay=3000))
+    assert "Recalculate the payroll run" in str(exc.value)
+    with pytest.raises(UKPayslipMismatch, match="earnings on this payslip add up to £3,870.00, but the gross pay is £3,800.00"):
+        _uk_render(_uk_data(salary=3800, netPay=3021.45))
+
+
+def test_uk_pdf_draws_the_organisations_own_logo_or_its_initials(tmp_path):
+    from PIL import Image as PILImage
+
+    logo = tmp_path / "logo.jpg"
+    PILImage.new("RGB", (400, 120), (30, 60, 140)).save(logo, format="JPEG")
+    reader, text = _uk_render(logo_ref=str(logo))
+    assert len(reader.pages[0]["/Resources"].get("/XObject") or {}) == 2     # the organisation's logo + Powered-by logo
+    assert not text.startswith("ZI ")
+    broken = tmp_path / "broken.png"
+    broken.write_bytes(b"not an image")
+    reader, text = _uk_render(logo_ref=str(broken))
+    assert len(reader.pages[0]["/Resources"].get("/XObject") or {}) == 1     # initials badge instead, never fails
+    assert text.startswith("ZI Zoiko Industries Ltd")
+
+
+def test_uk_pdf_long_payslip_continues_with_page_n_of_m():
+    items = [{"label": f"Project allowance {i} with a long descriptive name", "amount": 10} for i in range(120)]
+    reader, text = _uk_render(_uk_data(allowanceItems=items, salary=4820, totalDeductions=778.55, netPay=4041.45))
+    assert len(reader.pages) > 1
+    assert "Project allowance 119" in text and f"Page 1 of {len(reader.pages)}" in text
+    assert all("01 EARNINGS" in page.extract_text() for page in reader.pages if "Project allowance" in page.extract_text())
 
 
 # ── QA BUG-004: every registration country's payslip uses its OWN currency ─────────────────────────────────────

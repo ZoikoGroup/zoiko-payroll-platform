@@ -200,8 +200,8 @@ def test_us_payslip_pdf_prints_only_the_last_four_ssn_digits(db, organization):
     assert "XXX-XX-6789" in text and "123-45-6789" not in text
 
 
-def test_unverified_identifiers_are_unchanged_on_the_pdf(db, organization):
-    """UK NINO (and AU/CA/DE/IN identifiers): no authoritative payslip-content
-    source could be verified in Phase 4A, so the output is deliberately unchanged."""
+def test_uk_ni_number_is_masked_on_the_pdf(db, organization):
+    """UK layout (ZP-UK-PSL-001 wireframe, 2027-01-01): the NI number is masked on the payslip, only its last pair of
+    digits printed; the tax code is shown as stored."""
     text = _pdf_text(db, organization, "UK", {"nino": "AB123456C", "paye_tax_code": "1257L", "sort_code": "40-12-34"})
-    assert "AB123456C" in text
+    assert "AB123456C" not in text and "*** ** ** 56 *" in text and "1257L" in text

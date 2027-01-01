@@ -30,7 +30,8 @@ import pytest
 # NL re-recorded 2026-12-09: the wage-tax line reads "Loonheffing (wage tax)" instead of India's "TDS".
 # Re-recorded 2026-12-10: the header company name falls back to the organization's registered name (was the literal "Company Name").
 PINNED = {
-    "UK": "a4ddc8f10aa241ba7a3697efc09760b03aea8658737d402925a8b29c1c849a6a",
+    # UK re-recorded 2027-01-01: its own layout (ZP-UK-PSL-001 wireframe, uk_payslip_pdf.py) with the organisation's logo.
+    "UK": "d8836fd52502c09aec0ed787c45ed02fb6bce888a53c94821534b672296d2131",
     # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
     # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
     # the golden-text countries and did not change.

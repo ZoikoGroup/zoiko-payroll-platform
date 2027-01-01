@@ -88,5 +88,29 @@ check("bank account masked to the last four", brand.maskedAccount("1234 5678 901
 const inView = readFileSync(resolve(SRC, "modules/payroll/PaySlips/IndiaPayslipView.jsx"), "utf-8");
 check("India screen uses the shared masthead and footer", inView.includes("<OrgIdentity ") && inView.includes("<PoweredBy "));
 
+// UK payslip (ZP-UK-PSL-001 wireframe, 2027-01-01): its own view, the same rows, masks and refusals as the UK PDF.
+const ukps = await import(pathToFileURL(resolve(SRC, "modules/payroll/PaySlips/ukPayslip.js")).href);
+const ukSpec = { basicPay: 3000, hra: 0, specialAllowance: 500, allowanceItems: [{ label: "Car allowance", amount: 250 }], overtime: 120,
+  additionalCompensation: 0, salary: 3870, tds: 474.2, niEmployee: 165.6, employeePension: 96.75, studyLoanDeduction: 42,
+  attendanceDeduction: 0, totalDeductions: 778.55, netPay: 3091.45 };
+const gbp = (n) => `£${Number(n).toFixed(2)}`;
+const ukAll = ukps.reconcile(ukps.earningRows(ukSpec), ukps.deductionRows(ukSpec), ukSpec, gbp);
+check("UK earnings in the PDF's order", eq(ukAll.earnings.map((r) => r.label), ["Fixed monthly salary", "Car allowance", "Variable-time earnings"])
+  && ukAll.earnings[0].amount === 3500);
+check("UK deductions: PAYE, Class 1 NI, Pension always, then the student loan",
+  eq(ukAll.deductions.map((r) => r.label), ["PAYE income tax", "Employee Class 1 NI", "Pension", "Student loan"]) && ukAll.problems.length === 0);
+const ukShort = ukps.reconcile(ukps.earningRows(ukSpec), ukps.deductionRows(ukSpec), { ...ukSpec, salary: 3900, totalDeductions: 800, netPay: 3100 }, gbp);
+check("UK shortfall named Other pay / Other deductions", ukShort.earnings.at(-1).label === "Other pay" && ukShort.earnings.at(-1).amount === 30
+  && ukShort.deductions.at(-1).label === "Other deductions" && Math.abs(ukShort.deductions.at(-1).amount - 21.45) < 1e-9);
+check("UK net that does not follow is refused", ukps.reconcile(ukps.earningRows(ukSpec), ukps.deductionRows(ukSpec), { ...ukSpec, netPay: 3000 }, gbp)
+  .problems.some((m) => m.includes("but the net pay is £3000.00")));
+check("UK NI masked", ukps.maskNino("QQ 12 34 56 C") === "*** ** ** 56 *" && ukps.maskNino("") === "Not provided");
+check("UK regime from the tax code", ukps.regime("S1257L") === "SCOTLAND" && ukps.regime("C1257L") === "WALES" && ukps.regime("1257L") === "ENGLAND");
+check("UK DRAFT only before approval", !ukps.isApproved("Draft") && !ukps.isApproved("Review") && ukps.isApproved("Approved") && ukps.isApproved("Paid"));
+const ukView = readFileSync(resolve(SRC, "modules/payroll/PaySlips/UKPayslipView.jsx"), "utf-8");
+check("UK view uses the organisation's logo and Powered by", ukView.includes("<OrgIdentity") && ukView.includes("<PoweredBy")
+  && ukView.includes("organisationLogo(org)"));
+check("UK payslip opens its own view", stub.includes("<UKPayslipView") && stub.includes('isUk && payslip.status !== "Failed"'));
+
 if (failures.length) { console.error(`payslip-profile validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("payslip-profile validation passed");
