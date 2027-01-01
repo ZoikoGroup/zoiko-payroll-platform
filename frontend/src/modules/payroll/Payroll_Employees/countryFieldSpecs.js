@@ -723,6 +723,21 @@ export const COUNTRY_FIELD_SPECS = {
       error: "Work pattern must be FULL_TIME or PART_TIME." },
     { key: "emirates_id", label: "Emirates ID", type: "text", placeholder: "784199012345671", strip: "- ",
       pattern: /^784\d{12}$/, error: "Emirates ID must be 15 digits starting with 784." },
+    // Report only (NZ / IE / HK / AE forms P1, 2027-01-01): the GPSSA pension report and the health insurance
+    // register read these; payroll does not.
+    { key: "gpssa_member_number", label: "GPSSA / pension member number", type: "text", pattern: /^[A-Za-z0-9/-]{3,30}$/,
+      showWhen: (cf) => Boolean(cf?.pension_scheme) && cf.pension_scheme !== "NONE",
+      error: "GPSSA member number looks incorrect." },
+    { key: "work_emirate", label: "Emirate of work", type: "select", upper: true,
+      choices: ["ABU_DHABI", "DUBAI", "SHARJAH", "AJMAN", "UMM_AL_QUWAIN", "RAS_AL_KHAIMAH", "FUJAIRAH"],
+      error: "Choose the emirate the employee works in." },
+    { key: "health_insurer", label: "Health insurer", type: "text", pattern: /^[^<>{}\r\n]{2,100}$/, error: "Health insurer must be 2 to 100 characters." },
+    { key: "health_policy_number", label: "Health policy number", type: "text", pattern: /^[A-Za-z0-9/-]{2,30}$/, error: "Health policy number looks incorrect." },
+    { key: "health_member_number", label: "Health insurance member / card number", type: "text", pattern: /^[A-Za-z0-9/-]{2,30}$/, error: "Health member number looks incorrect." },
+    { key: "health_effective_date", label: "Health cover start date", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "Health cover start date must be in YYYY-MM-DD format." },
+    { key: "health_expiry_date", label: "Health cover end date", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "Health cover end date must be in YYYY-MM-DD format." },
+    { key: "health_annual_premium", label: "Annual health premium (AED, paid by the employer)", type: "text", pattern: /^\d+(\.\d{1,2})?$/, error: "Annual health premium must be an amount." },
+    { key: "health_dependants", label: "Dependants covered", type: "text", pattern: /^\d{1,2}$/, error: "Dependants covered must be a number." },
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.AE).
     { key: "iban", label: "IBAN", type: "text", placeholder: "AE + 21 digits", upper: true, strip: " ", pattern: /^AE\d{21}$/, check: ibanPassesMod97, error: "UAE IBAN must be AE followed by 21 digits with a valid check digit." },
   ],

@@ -2284,6 +2284,27 @@ class AEEmployeeValidation(EmployeeValidationStrategy):
         "emirates_id": {"required": False, "strip_chars": "- ", "pattern": re.compile(r"^784\d{12}$"),
                         "error": "Emirates ID must be 15 digits starting with 784."},
         "iban": {"required": False, "upper": True, "strip_chars": " "},
+        # Report only (NZ / IE / HK / AE forms P1, 2027-01-01): the GPSSA pension report and the health insurance
+        # register read these; the calculator never does.
+        "gpssa_member_number": {"required": False, "pattern": re.compile(r"^[A-Za-z0-9/-]{3,30}$"),
+                                "error": "GPSSA member number looks incorrect."},
+        "work_emirate": {"required": False, "upper": True,
+                         "choices": ["ABU_DHABI", "DUBAI", "SHARJAH", "AJMAN", "UMM_AL_QUWAIN", "RAS_AL_KHAIMAH",
+                                     "FUJAIRAH"]},
+        "health_insurer": {"required": False, "pattern": re.compile(r"^[^<>{}\r\n]{2,100}$"),
+                           "error": "Health insurer must be 2 to 100 characters."},
+        "health_policy_number": {"required": False, "pattern": re.compile(r"^[A-Za-z0-9/-]{2,30}$"),
+                                 "error": "Health policy number looks incorrect."},
+        "health_member_number": {"required": False, "pattern": re.compile(r"^[A-Za-z0-9/-]{2,30}$"),
+                                 "error": "Health member number looks incorrect."},
+        "health_effective_date": {"required": False, "pattern": _DATE,
+                                  "error": "Health cover start date must be in YYYY-MM-DD format."},
+        "health_expiry_date": {"required": False, "pattern": _DATE,
+                               "error": "Health cover end date must be in YYYY-MM-DD format."},
+        "health_annual_premium": {"required": False, "pattern": _AMOUNT, "strip_chars": ", ",
+                                  "error": "Annual health premium must be an amount."},
+        "health_dependants": {"required": False, "pattern": re.compile(r"^\d{1,2}$"),
+                              "error": "Dependants covered must be a number."},
     }
     SENSITIVE_FIELDS = ("emirates_id",)
     duplicate_field = "emirates_id"

@@ -2155,6 +2155,30 @@ def test_caribbean_statutory_records_are_monthly_checked_and_reversible(db, orga
     assert reversed_view["active"] == []
 
 
+def test_ie_hk_ae_payment_records_are_monthly_and_ir56m_payees_are_per_year_of_assessment(db, organization):
+    """NZ / IE / HK / AE forms P1 (2027-01-01): Revenue, MPF and GPSSA payments are kept per calendar month; an IR56M
+    payee is kept per Hong Kong year of assessment (2026-27), once per payee and kind of payment."""
+    from app.modules.payroll import statutory_records as records
+
+    for record_type in ("IE_REVENUE_PAYMENT", "HK_MPF_PAYMENT", "AE_GPSSA_PAYMENT"):
+        view = records.record(db, organization.id, record_type=record_type, period_key="2026-11",
+                              data={"amount": "7042.14", "paidDate": "2026-12-10", "reference": "R1"})
+        assert view["active"][0]["data"] == {"amount": 7042.14, "paidDate": "2026-12-10", "reference": "R1"}
+        assert record_type in records.PAYMENT_RECORD_TYPES and records.CARIBBEAN_PAYEES[record_type]
+    with pytest.raises(BadRequestException, match="written like 2026-27"):
+        records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-11",
+                       data={"payeeName": "Lee", "nature": "COMMISSION", "amount": 1})
+    with pytest.raises(BadRequestException, match="commission, fees, royalties or other"):
+        records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-27",
+                       data={"payeeName": "Lee", "nature": "SALARY", "amount": 1})
+    payee = {"payeeName": "Lee Siu Ming", "idNumber": "A123456(7)", "nature": "commission", "amount": "48000"}
+    view = records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-27", data=payee)
+    assert view["active"][0]["data"]["nature"] == "COMMISSION" and view["active"][0]["data"]["amount"] == 48000.0
+    assert "hkIr56mNatures" in view["options"]
+    with pytest.raises(BadRequestException, match="already has a payment of that kind"):
+        records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-27", data=payee)
+
+
 def test_pr_tt_jm_gy_payment_records_are_monthly_and_the_irs_deposit_names_its_return(db, organization):
     """Caribbean reports 2 P1 (2026-12-28): Hacienda / IRS / BIR / NIBTT / TAJ / GRA / NIS payments are kept per
     calendar month; an IRS deposit says whether it pays Form 941 or Form 940."""

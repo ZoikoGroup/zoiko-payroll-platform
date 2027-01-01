@@ -471,7 +471,7 @@ _IE_SEED_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "seed_sta
 _SEED_CALL_RE = re.compile(
     r'_seed_template\(\s*db,\s*template_key="([^"]+)".*?report_type="([A-Z_0-9]+)",\s*'
     r'country="([A-Z]{2})",\s*reporting_year="([\w-]+)",\s*'
-    r'document_scope="([A-Z_]+)",\s*components=\[(.*?)\n            \],',
+    r'document_scope="([A-Z_]+)",\s*components=\[(.*?)\n {8,12}\],',   # seed_ireland (8) or run() (12)
     re.DOTALL,
 )
 _FIELD_TUPLE_RE = re.compile(
@@ -485,8 +485,7 @@ _COMPONENT_RE = re.compile(r'\("([a-z_]+)", "[^"]*", \[')
 def _ireland_seed_calls():
     source = _IE_SEED_SCRIPT.read_text(encoding="utf-8")
     start = source.index("Ireland (ZP-IE-ENG-001) — Revenue Online System (ROS) templates.")
-    # Only run(), which holds the Ireland block: the Caribbean seeds (their own functions since Caribbean reports
-    # P1, 2026-12-27) follow it in the file.
+    # Only seed_ireland (its own function since NZ / IE / HK / AE forms P1, 2027-01-01): the next function follows it.
     end = source.find("\ndef ", start)
     return _SEED_CALL_RE.findall(source[start:end if end != -1 else None])
 

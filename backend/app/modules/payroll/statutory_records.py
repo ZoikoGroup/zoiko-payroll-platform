@@ -86,25 +86,34 @@ RECORD_TYPES = {
     "JM_SO1_PAYMENT": ("JM", False, "month withheld, e.g. 2026-11"),
     "GY_GRA_PAYMENT": ("GY", False, "month withheld, e.g. 2026-11"),
     "GY_NIS_PAYMENT": ("GY", False, "contribution month, e.g. 2026-11"),
+    # NZ / IE / HK / AE forms P1 (2027-01-01): Revenue, MPF and GPSSA payments, and Hong Kong IR56M payees.
+    "IE_REVENUE_PAYMENT": ("IE", False, "month of the liability, e.g. 2026-11"),
+    "HK_MPF_PAYMENT": ("HK", False, "contribution month, e.g. 2026-11"),
+    "HK_IR56M_PAYEE": ("HK", False, "year of assessment, e.g. 2026-27"),
+    "AE_GPSSA_PAYMENT": ("AE", False, "contribution month, e.g. 2026-11"),
 }
+# Hong Kong IR56M: what the payment to a person who is not an employee was for.
+HK_IR56M_NATURES = {"COMMISSION": "Commission", "FEES": "Fees for services", "ROYALTY": "Royalties",
+                    "OTHER": "Other payment"}
 # Records typed per calendar month (period key 2026-11).
 MONTH_RECORD_TYPES = ("DO_DGII_PAYMENT", "DO_TSS_PAYMENT_RECORD", "DO_IR17_ITEM", "BB_PAYE_PAYMENT", "BB_NIS_PAYMENT",
                       "BS_NIB_PAYMENT", "BS_NIB_ARREARS_ITEM", "KY_PENSION_REMITTANCE", "KY_HEALTH_PREMIUM_PAYMENT",
                       "PR_HACIENDA_DEPOSIT", "PR_IRS_DEPOSIT", "TT_BIR_PAYMENT", "TT_NIB_PAYMENT", "JM_SO1_PAYMENT",
-                      "GY_GRA_PAYMENT", "GY_NIS_PAYMENT")
+                      "GY_GRA_PAYMENT", "GY_NIS_PAYMENT", "IE_REVENUE_PAYMENT", "HK_MPF_PAYMENT", "AE_GPSSA_PAYMENT")
 PAYMENT_RECORD_TYPES = ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT", "CA_RQ_REMITTANCE_PAYMENT", "AU_BAS_PAYMENT",
                         "US_FEDERAL_DEPOSIT", "US_STATE_WH_DEPOSIT", "US_LOCAL_TAX_PAYMENT",
                         "DO_DGII_PAYMENT", "DO_TSS_PAYMENT_RECORD", "BB_PAYE_PAYMENT", "BB_NIS_PAYMENT",
                         "BS_NIB_PAYMENT", "KY_PENSION_REMITTANCE", "KY_HEALTH_PREMIUM_PAYMENT",
                         "PR_HACIENDA_DEPOSIT", "PR_IRS_DEPOSIT", "TT_BIR_PAYMENT", "TT_NIB_PAYMENT", "JM_SO1_PAYMENT",
-                        "GY_GRA_PAYMENT", "GY_NIS_PAYMENT")
+                        "GY_GRA_PAYMENT", "GY_NIS_PAYMENT", "IE_REVENUE_PAYMENT", "HK_MPF_PAYMENT", "AE_GPSSA_PAYMENT")
 # Who each Caribbean payment is made to (the form's label for "Amount paid to ...").
 CARIBBEAN_PAYEES = {"DO_DGII_PAYMENT": "DGII", "DO_TSS_PAYMENT_RECORD": "TSS", "BB_PAYE_PAYMENT": "the BRA",
                     "BB_NIS_PAYMENT": "the NIS", "BS_NIB_PAYMENT": "the NIB",
                     "KY_PENSION_REMITTANCE": "the pension provider", "KY_HEALTH_PREMIUM_PAYMENT": "the health insurer",
                     "PR_HACIENDA_DEPOSIT": "Hacienda", "PR_IRS_DEPOSIT": "the IRS", "TT_BIR_PAYMENT": "the BIR",
                     "TT_NIB_PAYMENT": "the NIBTT", "JM_SO1_PAYMENT": "TAJ", "GY_GRA_PAYMENT": "the GRA",
-                    "GY_NIS_PAYMENT": "the NIS"}
+                    "GY_NIS_PAYMENT": "the NIS", "IE_REVENUE_PAYMENT": "Revenue", "HK_MPF_PAYMENT": "the MPF trustee",
+                    "AE_GPSSA_PAYMENT": "GPSSA"}
 # Which federal return a Puerto Rico IRS deposit pays.
 PR_IRS_DEPOSIT_FORMS = {"941": "Form 941 (Social Security and Medicare)", "940": "Form 940 (FUTA)"}
 # US reports P1 (2026-12-24): which return a federal deposit pays, and which local tax a local payment covers.
@@ -242,6 +251,11 @@ def _check_period(record_type: str, period_key: str) -> str:
     elif record_type == "CA_T4A_PAYMENT":
         if not re.fullmatch(r"20\d{2}", key):
             raise BadRequestException("The year must be written like 2026.")
+    elif record_type == "HK_IR56M_PAYEE":
+        match = UK_TAX_YEAR.fullmatch(key)
+        if not match or (int(match.group(1)) + 1) % 100 != int(match.group(2)):
+            raise BadRequestException("The year of assessment must be written like 2026-27 (1 April 2026 to 31 March "
+                                      "2027).")
     else:
         key = _iso_date(key, "The last day for which paid")
     return key
@@ -320,6 +334,19 @@ def _clean_data(record_type: str, data: dict) -> dict:
             raise BadRequestException("Choose the tax paid: EIT, LST or BOTH.")
         return {"psdCode": psd, "taxType": tax, "amount": _amount(data, "amount", "Amount paid", positive=True),
                 "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40)}
+    if record_type == "HK_IR56M_PAYEE":
+        name = _text(data, "payeeName", 120)
+        if not name:
+            raise BadRequestException("The payee's name is required.")
+        nature = str(data.get("nature") or "").strip().upper()
+        if nature not in HK_IR56M_NATURES:
+            raise BadRequestException("Choose what the payment was for: commission, fees, royalties or other.")
+        return {"payeeName": name, "idNumber": _text(data, "idNumber", 30),
+                "businessRegistration": _text(data, "businessRegistration", 30),
+                "address": _text(data, "address", 300), "nature": nature,
+                "periodFrom": _iso_date(data.get("periodFrom"), "Paid from", required=False),
+                "periodTo": _iso_date(data.get("periodTo"), "Paid to", required=False),
+                "amount": _amount(data, "amount", "Amount paid in the year", positive=True)}
     if record_type == "CA_T4A_PAYMENT":
         province = str(data.get("province") or "").strip().upper() or None
         if province and province not in CA_PROVINCES:
@@ -423,7 +450,7 @@ def list_records(db: Session, organization_id: int, record_type: str, period_key
             "options": {"roeReasonCodes": ROE_REASON_CODES, "p11dSections": P11D_SECTIONS, "ukTaxMonths": UK_TAX_MONTHS,
                         "t4aBoxes": T4A_BOXES, "caProvinces": CA_PROVINCES, "superFundOutcomes": SUPER_FUND_OUTCOMES,
                         "usFederalDepositForms": US_FEDERAL_DEPOSIT_FORMS, "usLocalTaxTypes": US_LOCAL_TAX_TYPES,
-                        "prIrsDepositForms": PR_IRS_DEPOSIT_FORMS,
+                        "prIrsDepositForms": PR_IRS_DEPOSIT_FORMS, "hkIr56mNatures": HK_IR56M_NATURES,
                         "usStates": US_STATES},
             "notes": ["Recorded from your own documents - Zoiko does not file these. A wrong entry is "
                       "corrected by reversing it; nothing is deleted. Payroll never depends on these records."]}
@@ -458,6 +485,12 @@ def record(db: Session, organization_id: int, *, record_type: str, period_key: s
             for r in active_records(db, organization_id, record_type, period_key)):
         raise BadRequestException("A T4A payment is already recorded for this recipient and year. Reverse it first, "
                                   "then record the corrected total.")
+    if record_type == "HK_IR56M_PAYEE" and any(
+            (r.data.get("payeeName") or "").lower() == clean["payeeName"].lower()
+            and r.data.get("nature") == clean["nature"]
+            for r in active_records(db, organization_id, record_type, period_key)):
+        raise BadRequestException("This payee already has a payment of that kind recorded for the year of assessment. "
+                                  "Reverse it first, then record the corrected total.")
     if record_type in PAYMENT_RECORD_TYPES and date.fromisoformat(clean["paidDate"]) > date.today():
         raise BadRequestException("The payment date cannot be in the future.")
     db.add(PayrollStatutoryRecord(organization_id=organization_id, employee_id=employee_id, country=country,

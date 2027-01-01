@@ -433,7 +433,8 @@ def test_caribbean_countries_seed_alone_and_reseed_adds_nothing(db):
 
     workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "seed-report-templates.yml").read_text()
     # Caribbean reports 2 P1 (2026-12-28): Puerto Rico, Trinidad and Tobago, Jamaica and Guyana too.
-    for code in ("DO", "BB", "BS", "KY", "PR", "TT", "JM", "GY"):
+    # NZ / IE / HK / AE forms P1 (2027-01-01): Ireland has its own seed and button too.
+    for code in ("DO", "BB", "BS", "KY", "PR", "TT", "JM", "GY", "IE"):
         COUNTRY_SEEDERS[code](db)
         templates = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == code).count()
         dates = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country == code).count()

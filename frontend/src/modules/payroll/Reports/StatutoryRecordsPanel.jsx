@@ -208,7 +208,37 @@ const TYPES = {
     monthPayment("GY_NIS_PAYMENT", "NIS payment", "Contribution month",
       "A payment you made to the National Insurance Scheme for a month's contributions. The NIS schedules and summary are matched against it."),
   ],
+  // NZ / IE / HK / AE forms P1 (2027-01-01): Revenue, MPF and GPSSA payments, and Hong Kong IR56M payees.
+  IE: [
+    monthPayment("IE_REVENUE_PAYMENT", "Revenue payment (PAYE, USC, PRSI, LPT)", "Month of the liability",
+      "A payment you made to Revenue for a month's PAYE, USC, PRSI and LPT. The Revenue monthly statement is matched against it."),
+  ],
+  HK: [
+    monthPayment("HK_MPF_PAYMENT", "MPF contribution payment", "Contribution month",
+      "A payment you made to the MPF trustee (eMPF) for a month's employee and employer contributions. The MPF remittance statement is matched against it."),
+    {
+      type: "HK_IR56M_PAYEE", label: "Payment to a non-employee (IR56M)", employee: false,
+      period: ["Year of assessment", currentHkYearOfAssessment, "2026-27"],
+      help: "Commission, fees or royalties you paid in the year of assessment (1 April to 31 March) to a person who is not your employee. One entry per payee and kind of payment, with the year's total. Used by the IR56M.",
+      fields: [["payeeName", "Payee name", "text"], ["idNumber", "HKID or passport number", "text"],
+               ["businessRegistration", "Business registration number", "text"], ["address", "Address", "text"],
+               ["nature", "Paid for", "select:hkIr56mNatures"], ["periodFrom", "Paid from", "date"],
+               ["periodTo", "Paid to", "date"], ["amount", "Amount paid in the year", "money"]],
+      summary: (d) => `${d.payeeName} — ${d.nature} ${d.amount}`,
+    },
+  ],
+  AE: [
+    monthPayment("AE_GPSSA_PAYMENT", "GPSSA pension payment", "Contribution month",
+      "A payment you made to GPSSA (or ADPF) for a month's pension contributions. The GPSSA pension report is matched against it."),
+  ],
 };
+
+// Hong Kong year of assessment: 1 April to 31 March, written 2026-27.
+function currentHkYearOfAssessment() {
+  const now = new Date();
+  const startYear = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+  return `${startYear}-${String(startYear + 1).slice(-2)}`;
+}
 
 // A month's payment: amount, date paid, reference (plus any extra fields).
 function monthPayment(type, label, periodLabel, help, extra = []) {
@@ -246,11 +276,12 @@ export default function StatutoryRecordsPanel({ country }) {
   const [reversing, setReversing] = useState(null);
   const specType = spec?.type;
   // A half-typed tax year ("2026-2") is not fetched; the list waits for a whole one.
-  const queryPeriod = spec?.period[0] === "Tax year" && periodKey && !TAX_YEAR.test(periodKey) ? null : periodKey;
+  const yearLike = ["Tax year", "Year of assessment"].includes(spec?.period[0]);
+  const queryPeriod = yearLike && periodKey && !TAX_YEAR.test(periodKey) ? null : periodKey;
   const recordsState = useLoadState(recordsFetcher(specType, queryPeriod));
 
   if (!spec) return null;
-  const isTaxYear = spec.period[0] === "Tax year";
+  const isTaxYear = yearLike;
   const periodInvalid = isTaxYear && periodKey && !TAX_YEAR.test(periodKey);
 
   function changeType(next) {
