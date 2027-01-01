@@ -234,6 +234,7 @@ def preview_attendance(db: Session, data, organization_id: int) -> dict:
 
     rows: List[dict] = []
     summary: List[dict] = []
+    warnings: List[dict] = []          # never block the save (Bug 2: a missing clock time is saved as Incomplete)
     totals = calc.empty_totals()
     if by_employee:
         all_days = [d for plans in by_employee.values() for d in plans]
@@ -274,6 +275,11 @@ def preview_attendance(db: Session, data, organization_id: int) -> dict:
                 cell["overtimeMinutes"] = extra.get("minutes", 0)
                 calc.add_cell(emp_totals, cell)
                 calc.add_cell(totals, cell)
+                if cell.get("missingClock"):
+                    warnings.append({"row": plan["row"], "employeeId": emp.id, "date": day.isoformat(), "field": cell["missingClock"],
+                                     "reason": f"{emp.name}, {day.isoformat()}: {calc.MISSING_CLOCK_TEXT[cell['missingClock']].lower()}. Saved as "
+                                               "Incomplete: enter the time, or decide the day in Attendance > Day overrides. Payroll won't "
+                                               "generate until then."})
                 rows.append({"row": plan["row"], "employeeId": emp.id, "date": day.isoformat(), "action": plan["action"], "hours": record.hours,
                              "hoursFromClock": plan["hoursFromClock"], "overtimeOverrideMinutes": record.overtime_minutes,
                              "overtimeUnits": _with_decisions(extra.get("units", []), emp.id, approvals, needs_approval),
@@ -284,8 +290,9 @@ def preview_attendance(db: Session, data, organization_id: int) -> dict:
                             "totals": emp_totals, "rule": rule})
         rows.sort(key=lambda r: r["row"])
     errors.sort(key=lambda e: e["row"])
+    warnings.sort(key=lambda w: w["row"])
     return {"rows": rows, "employees": summary, "totals": {**totals, "employees": len(summary), "days": len(rows)}, "errors": errors,
-            "canSave": bool(rows) and not any(e["blocking"] for e in errors)}
+            "warnings": warnings, "canSave": bool(rows) and not any(e["blocking"] for e in errors)}
 
 
 # ── Summary grid ─────────────────────────────────────────────────────────
@@ -420,7 +427,7 @@ def attendance_grid(db: Session, organization_id: int, start: date, end: date, *
 
 # ── PDF ──────────────────────────────────────────────────────────────────
 
-_PDF_LEGEND = ("P full day, HD half day (half-day hours to under expected hours), A absent or under the half-day hours, L leave not deducted, UL unpaid leave, H holiday, WO weekly off, "
+_PDF_LEGEND = ("P full day, HD half day (half-day hours to under expected hours), A absent or under the half-day hours, IN incomplete (a clock time missing), L leave not deducted, UL unpaid leave, H holiday, WO weekly off, "
                "NR not recorded, + overtime that day")
 
 

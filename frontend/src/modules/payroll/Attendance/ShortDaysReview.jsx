@@ -7,6 +7,10 @@ import { DAY_RESULT_LABELS } from "./attendancePreview";
 // Day overrides (half-day rule, 2026-12-31): payroll deducts automatically from the hours worked (minimum to under the expected hours =
 // half a day unpaid; under the minimum = the whole day unpaid). This list shows those days; an admin can change one to full day, half
 // day or unpaid leave. Clearing the override brings the rule back. Days in an approved run are locked.
+// Missing clock time (Bug 2, 2027-01-01): a day with only a check-in or only a check-out is Incomplete. It is listed here waiting for a
+// decision (or the time entered in the Summary); payroll won't generate while one is undecided, unless an admin overrides with a reason.
+const MISSING_TEXT = { check_out: "check-out missing", check_in: "check-in missing" };
+const isWaiting = (i) => i.result === "incomplete" && !i.choice;
 export const SHORT_DAY_CHOICES = [
   { value: "full", label: "Full day", hint: "Paid in full" },
   { value: "half", label: "Half day", hint: "Half of the day's salary deducted" },
@@ -69,6 +73,7 @@ export default function ShortDaysReview({ addToast, startMonth, onClose }) {
     }
   }
   const chosen = data.items.filter((i) => selected.has(keyOf(i)));
+  const waiting = open.filter(isWaiting);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Day overrides">
@@ -94,10 +99,19 @@ export default function ShortDaysReview({ addToast, startMonth, onClose }) {
         <input type="month" aria-label="Month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)}
           className="rounded-[12px] border border-border bg-background px-3 py-2 text-[13px]" />
       </div>
+      {waiting.length > 0 && (
+        <div role="status" data-testid="short-days-missing-clock" className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-foreground">
+          <span>
+            <strong className="text-warning">Missing clock time ({waiting.length}):</strong> {waiting.length === 1 ? "this day has" : "these days have"} only a check-in or only a
+            check-out. Choose how to pay {waiting.length === 1 ? "it" : "them"}, or enter the missing time in the Summary. Payroll won{"'"}t generate until then.
+          </span>
+          <button type="button" disabled={busy} onClick={() => setSelected(new Set(waiting.map(keyOf)))} className="font-semibold text-primary disabled:opacity-50">Select {waiting.length === 1 ? "it" : "them"}</button>
+        </div>
+      )}
       <input type="text" maxLength={500} aria-label="Reason (optional)" placeholder="Reason (optional, kept with the override)" value={reason}
         onChange={(e) => setReason(e.target.value)} className="w-full rounded-[12px] border border-border bg-background px-3 py-2 text-[13px]" />
       {loading ? <p className="text-[13px] text-foreground-muted">Loading days…</p> : data.items.length === 0 ? (
-        <p className="text-[13px] text-foreground-muted">No half days or absent days from hours worked in this month. (The hours come from Policy → Employee Categories → Working hours come from.)</p>
+        <p className="text-[13px] text-foreground-muted">No half days, absent days or missing clock times from hours worked in this month. (The hours come from Policy → Employee Categories → Working hours come from.)</p>
       ) : (
         <div className="overflow-auto rounded-[12px] border border-border">
           <table className="w-full text-[13px]">
@@ -106,12 +120,15 @@ export default function ShortDaysReview({ addToast, startMonth, onClose }) {
             </thead>
             <tbody className="divide-y divide-border">
               {data.items.map((i) => (
-                <tr key={keyOf(i)} data-testid="short-day-row">
+                <tr key={keyOf(i)} data-testid="short-day-row" className={isWaiting(i) ? "bg-warning/5" : undefined}>
                   <td className="p-2"><input type="checkbox" aria-label={`Select ${i.employeeName} ${i.date}`} disabled={i.locked} checked={selected.has(keyOf(i))} onChange={() => toggle(i)} /></td>
                   <td className="p-2 font-medium text-foreground">{i.employeeName}<span className="text-foreground-muted"> {i.employeeCode}</span></td>
                   <td className="p-2">{i.date}</td>
-                  <td className="p-2 font-semibold">{formatMinutes(i.workedMinutes)}</td>
-                  <td className="p-2" title={i.rule || undefined}>{DAY_RESULT_LABELS[i.result] || "—"}<span className="block text-[11px] text-foreground-muted">{i.unpaidDays ? `${i.unpaidDays} day unpaid` : "Paid"}</span></td>
+                  <td className="p-2 font-semibold">{i.result === "incomplete" ? <span className="font-normal text-foreground-muted">In {i.checkIn || "–"} · Out {i.checkOut || "–"}</span> : formatMinutes(i.workedMinutes)}</td>
+                  <td className="p-2" title={i.rule || undefined}>
+                    {i.result === "incomplete" ? <span className="font-semibold text-warning">Incomplete: {MISSING_TEXT[i.missingClock] || "clock time missing"}</span> : DAY_RESULT_LABELS[i.result] || "—"}
+                    <span className="block text-[11px] text-foreground-muted">{i.result === "incomplete" ? (i.choice ? "Decided" : "Waiting for a decision") : i.unpaidDays ? `${i.unpaidDays} day unpaid` : "Paid"}</span>
+                  </td>
                   <td className="p-2">
                     {i.locked ? (
                       <span className="text-foreground-muted" title="This day is in an approved run">{SHORT_DAY_CHOICES.find((c) => c.value === i.choice)?.label || "As the rule"} · locked</span>
@@ -119,7 +136,7 @@ export default function ShortDaysReview({ addToast, startMonth, onClose }) {
                       <select aria-label={`Paid as for ${i.employeeName} ${i.date}`} disabled={busy} value={i.choice || ""}
                         onChange={(e) => choose([i], e.target.value || null)}
                         className={`rounded-[10px] border px-2 py-1 text-[12px] ${i.choice ? "border-primary text-primary" : "border-border"}`}>
-                        <option value="">As the rule ({DAY_RESULT_LABELS[i.result]?.toLowerCase() || "rule"})</option>
+                        <option value="">{i.result === "incomplete" ? "Not decided (payroll waits)" : `As the rule (${DAY_RESULT_LABELS[i.result]?.toLowerCase() || "rule"})`}</option>
                         {SHORT_DAY_CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label} – {c.hint}</option>)}
                       </select>
                     )}

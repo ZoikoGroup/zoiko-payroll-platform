@@ -132,4 +132,28 @@ assert.ok(page.includes("Clock in is missing or not a valid time") && page.inclu
   assert.ok(!body.includes("visibleRecords") && !body.includes("totalDays: 1"), "no fallback to today's unsaved grid");
   assert.ok(page.includes("No attendance saved for {formatDisplayDate(periodRange.start)}"), "empty message names the period");
 }
+// Bug 2 (2027-01-01): a day with only a check-in or only a check-out is IN (Incomplete): its own code, card, list line, export column,
+// popup text, preview warning and Day overrides / run-panel notice.
+{
+  const inc = mk("IN", { missingClock: "check_out", record: { status: "present", checkIn: "09:00", checkOut: null, hours: null } });
+  const t = V.sumCells([inc, mk("P", { workedMinutes: 480 })]);
+  assert.equal(t.IN, 1); assert.equal(V.recordedDays(t), 2, "an incomplete day is a recorded day");
+  assert.ok(V.CODES.some((c) => c.code === "IN" && c.label === "Incomplete (clock time missing)"));
+  const ids = (totals) => V.kpiCards({ totals, total: 1, chosen: 0, active: 1, periodDays: 2, start: dates[0], end: dates[1] }).map((c) => c.id);
+  assert.ok(ids(t).includes("incomplete") && !ids(V.sumCells([mk("P")])).includes("incomplete"), "the Incomplete card shows only when there is one");
+  assert.equal(Object.fromEntries(V.summaryList(t))["Incomplete (clock time missing)"], 1);
+  assert.ok(V.cellTitle({ name: "Ravi" }, { date: "2026-10-22" }, inc).includes("Check-out missing"));
+  const rows = V.gridExportRows({ days: [{ date: "2026-10-22", totals: t }], items: [{ employeeCode: "E1", name: "Ravi", cells: [inc], totals: t }], totals: t });
+  assert.ok(rows[0].includes("IN") && rows[1].includes("IN") && rows.slice(0, 2).every((r) => r.length === rows[0].length), "export has an IN column");
+  const { mergePreviews } = await import("../src/modules/payroll/Attendance/attendancePreview.js");
+  const merged = mergePreviews([[4, 7]], [{ rows: [], employees: [], totals: {}, errors: [], warnings: [{ row: 1, date: "2026-10-22", reason: "x" }] }]);
+  assert.deepEqual(merged.warnings.map((w) => w.row), [7], "preview warnings keep the caller's row positions");
+  const read = (f) => readFileSync(new URL(`../src/modules/payroll/${f}`, import.meta.url), "utf-8");
+  assert.ok(read("Attendance/PreviewTables.jsx").includes("export function MissingClockNote") && read("Attendance/BulkPreview.jsx").includes("<MissingClockNote")
+    && read("Attendance/UploadSheet.jsx").includes("<MissingClockNote"), "bulk and upload previews warn about a missing clock time");
+  assert.ok(read("Attendance/ShortDaysReview.jsx").includes('data-testid="short-days-missing-clock"') && read("Attendance/ShortDaysReview.jsx").includes("Not decided (payroll waits)"));
+  const panel = read("PayRollRuns/AttendanceReadinessPanel.jsx");
+  assert.ok(panel.includes("Missing clock times — payroll can't run") && panel.includes('data-testid="readiness-clock-table"') && panel.includes("clockDays > 0"),
+    "the run panel blocks and lists days with a missing clock time");
+}
 console.log("attendance period validation passed");

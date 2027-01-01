@@ -5,7 +5,10 @@ switch: standard day or the category's expected / minimum hours and grace):
 
   * full day      - expected hours (less grace) or more: paid in full;
   * half day      - minimum to under that, or the admin's "Half day" tick: half a day unpaid;
-  * below minimum - under the minimum hours: the whole day unpaid.
+  * below minimum - under the half-day hours: the whole day unpaid;
+  * incomplete    - only a check-in or only a check-out (2027-01-01): nothing deducted by itself; the admin decides it (full / half /
+                    unpaid) or enters the missing time. An UNDECIDED incomplete day blocks payroll generation
+                    (service.check_attendance_readiness) unless an admin overrides with a reason; then it is paid in full.
 
 Those deductions are AUTOMATIC: payroll counts them in service._count_unpaid_leave_days (unpaid_halves below), and the Summary and
 every preview show the same marks. The admin may OVERRIDE any deducted day ("full" = pay in full, "half", "unpaid"), with a reason;
@@ -102,13 +105,24 @@ def deducted_days(db: Session, organization_id: int, employee, records: Iterable
         return []
     hours = employee_hours(db, organization_id, policy, employee)
     is_off = _calendar(db, organization_id, employee, start, end)
+    today = _today(db, organization_id)
     out = []
     for r in sorted(present, key=lambda x: x.date):
         worked = worked_minutes(r)
-        result = calc.classify_day(worked, hours, half_day_tick=bool(getattr(r, "is_half_day", False)), off_day=is_off(r.date))
+        incomplete = r.date < today and calc.missing_clock(r) is not None
+        result = calc.classify_day(worked, hours, half_day_tick=bool(getattr(r, "is_half_day", False)), off_day=is_off(r.date),
+                                   incomplete=incomplete)
         if result != calc.FULL:
             out.append((r, result, worked, hours))
     return out
+
+
+def _today(db: Session, organization_id: int) -> date:
+    cache = db.info.setdefault("_short_day_today", {})
+    if organization_id not in cache:
+        from app.modules.payroll import service
+        cache[organization_id] = service._org_today(db, organization_id)
+    return cache[organization_id]
 
 
 def short_records(records: Iterable, minimum: Optional[int]) -> list:
@@ -185,22 +199,27 @@ def prefetch_decisions(db: Session, organization_id: int, employee_ids, start: d
 
 def pending_count(db: Session, organization_id: int, employee, records: Iterable, start: date, end: date,
                   decisions: Optional[dict] = None) -> tuple:
-    """(half days, days below the minimum, overridden days) for one employee in [start, end]. Kept under its old name for callers."""
+    """(half days, days below the minimum, overridden days, incomplete days left undecided) for one employee in [start, end]. Kept under
+    its old name for callers."""
     from app.modules.payroll import attendance_calc as calc
     days = deducted_days(db, organization_id, employee, records, start, end)
     if not days:
-        return 0, 0, 0
+        return 0, 0, 0, 0
     if decisions is None:
         decisions = _decisions(db, organization_id, [employee.id], start, end)
     half = sum(1 for _r, res, _w, _h in days if res == calc.HALF)
+    below = sum(1 for _r, res, _w, _h in days if res == calc.BELOW_MINIMUM)
     overridden = sum(1 for r, _res, _w, _h in days if (employee.id, r.date) in decisions)
-    return half, len(days) - half, overridden
+    incomplete = sum(1 for r, res, _w, _h in days if res == calc.INCOMPLETE and (employee.id, r.date) not in decisions)
+    return half, below, overridden, incomplete
 
 
-def run_note(half: int, below: int, overridden: int = 0) -> Optional[str]:
+def run_note(half: int, below: int, overridden: int = 0, incomplete: int = 0) -> Optional[str]:
     """The run review's line for one employee: the days deducted from the hours worked, or None when there are none."""
+    paid_in_full = (f"{incomplete} day{'s' if incomplete != 1 else ''} with a missing clock time not deducted: decide "
+                    f"{'them' if incomplete != 1 else 'it'} in Attendance > Day overrides." if incomplete else "")
     if not half and not below:
-        return None
+        return paid_in_full or None
     parts = []
     if half:
         parts.append(f"{half} half day{'s' if half != 1 else ''}")
@@ -209,6 +228,8 @@ def run_note(half: int, below: int, overridden: int = 0) -> Optional[str]:
     text = "Deducted from hours worked: " + " and ".join(parts) + "."
     if overridden:
         text += f" {overridden} changed by an admin in Attendance > Day overrides."
+    if paid_in_full:
+        text += " " + paid_in_full
     return text
 
 
@@ -259,13 +280,16 @@ def list_short_days(db: Session, organization_id: int, start: date, end: date, e
                           "date": r.date.isoformat(), "workedMinutes": worked, "minimumMinutes": int(hours.get("minimumMinutes") or 0),
                           "expectedMinutes": int(hours.get("expectedMinutes") or 0), "graceMinutes": int(hours.get("graceMinutes") or 0),
                           "halfDayTick": bool(getattr(r, "is_half_day", False)), "result": result,
+                          "missingClock": calc.missing_clock(r) if result == calc.INCOMPLETE else None,
+                          "checkIn": getattr(r, "check_in", None), "checkOut": getattr(r, "check_out", None),
                           "unpaidDays": calc.RESULT_UNPAID_HALVES[result] / 2, "rule": calc.day_rule_text(hours),
                           "choice": row.choice if row else None, "reason": row.reason if row else None, "locked": False})
             ids.add(emp.id)
     locked = _locked_days(db, organization_id, ids, start, end) if ids else set()
     for it in items:
         it["locked"] = (it["employeeId"], date.fromisoformat(it["date"])) in locked
-    return {"items": items, "pending": 0, "choiceRequired": False}
+    incomplete = sum(1 for it in items if it["result"] == calc.INCOMPLETE and not it["choice"])
+    return {"items": items, "pending": incomplete, "incomplete": incomplete, "choiceRequired": incomplete > 0}
 
 
 def decide_short_days(db: Session, organization_id: int, actor_id: Optional[int], decisions: list, reason: Optional[str] = None) -> dict:

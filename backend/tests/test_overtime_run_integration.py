@@ -676,6 +676,43 @@ def test_hours_worked_decide_the_day_and_an_admin_override_wins(db, organization
         S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": "quarter"}])
 
 
+def test_missing_clock_time_is_incomplete_until_decided(db, organization):
+    """Bug 2 (2027-01-01): a present day with only a check-in (or only a check-out) and no hours is Incomplete: not paid or deducted by
+    itself, listed in Day overrides as waiting for a decision, and deducted as the admin decides (or by the rule once the time is
+    entered). Both times, hours typed in, or plain "present" are never incomplete; today's open clock-in is not incomplete yet."""
+    from app.modules.payroll import attendance_calc as calc
+    from app.modules.payroll import short_days as S
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    e = _employee(db, organization)
+    for d, cin, cout in ((date(2026, 1, 7), "09:00", None), (date(2026, 1, 8), None, "18:00"), (date(2026, 1, 9), None, None)):
+        db.add(PayrollAttendanceRecord(organization_id=organization.id, employee_id=e.id, date=d, status="present", check_in=cin, check_out=cout))
+    db.commit()
+    listed = S.list_short_days(db, organization.id, PS, PE)
+    assert [(i["date"], i["result"], i["missingClock"], i["unpaidDays"]) for i in listed["items"]] == [
+        ("2026-01-07", "incomplete", "check_out", 0.0), ("2026-01-08", "incomplete", "check_in", 0.0)]
+    assert listed["incomplete"] == 2 and listed["choiceRequired"] is True
+    row = _preview(db, organization, e)
+    assert row["unpaidLeaveDays"] == 0
+    assert row["shortDaysNote"] == "2 days with a missing clock time not deducted: decide them in Attendance > Day overrides."
+    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-07", "choice": "half"},
+                                                    {"employeeId": e.id, "date": "2026-01-08", "choice": "unpaid"}], "no check-out")
+    assert _preview(db, organization, e)["unpaidLeaveDays"] == D("1.5")
+    assert S.list_short_days(db, organization.id, PS, PE)["incomplete"] == 0
+    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-07", "choice": None},
+                                                    {"employeeId": e.id, "date": "2026-01-08", "choice": None}])
+    db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 7)).one().hours = "5"; db.commit()
+    assert [(i["date"], i["result"]) for i in S.list_short_days(db, organization.id, PS, PE)["items"]] == [
+        ("2026-01-07", "half"), ("2026-01-08", "incomplete")]
+    rec = lambda **kw: PayrollAttendanceRecord(status="present", **kw)
+    assert calc.missing_clock(rec(check_in="09:00", check_out="17:00")) is None
+    assert calc.missing_clock(rec(check_in="09:00", hours="8")) is None
+    assert calc.missing_clock(rec()) is None
+    assert calc.missing_clock(PayrollAttendanceRecord(status="absent", check_in="09:00")) is None
+    day = date(2026, 1, 7)
+    assert calc.day_cell(rec(check_in="09:00"), day, today=date(2026, 1, 20))["code"] == "IN"
+    assert calc.day_cell(rec(check_in="09:00"), day, today=day)["code"] == "P", "today's open clock-in is not incomplete yet"
+
+
 def test_half_day_tick_and_off_days_follow_the_rule(db, organization):
     """The admin's Half day tick is half a day unpaid whatever the hours; a short day worked on a weekly off is never deducted."""
     from app.modules.payroll import short_days as S

@@ -1468,6 +1468,15 @@ class AttendanceReadinessMissing(BaseModel):
     missingDates:  List[str] = Field(default_factory=list)
 
 
+class AttendanceReadinessClockDay(BaseModel):
+    employeeId:    int
+    employeeName:  Optional[str] = None
+    employeeCode:  Optional[str] = None
+    date:          str
+    missing:       str                      # "check_out" | "check_in"
+    text:          str
+
+
 class AttendanceReadinessResponse(BaseModel):
     """Per-employee attendance coverage for a pay period (see
     service.check_attendance_readiness)."""
@@ -1483,6 +1492,9 @@ class AttendanceReadinessResponse(BaseModel):
     incompleteEmployees: int = 0
     missing:             List[AttendanceReadinessMissing] = Field(default_factory=list)
     missingTruncated:    bool = False
+    # Bug 2 (2027-01-01): undecided days with only a check-in or only a check-out. They block payroll (with the same override).
+    clockIncompleteDays: int = 0
+    clockIncomplete:     List[AttendanceReadinessClockDay] = Field(default_factory=list)
 
 
 class AttendanceReadinessRequest(BaseModel):

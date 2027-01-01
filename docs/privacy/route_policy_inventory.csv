@@ -191,7 +191,7 @@ GET,/api/payroll/attendance/grid,worker,read,grid,org_admin|payroll_admin|suppor
 GET,/api/payroll/attendance/grid/pdf,worker,export,pdf,org_admin|payroll_admin,tenant,,,payroll_attendance_records|payroll_employees|payroll_overtime_approvals,no,
 GET,/api/payroll/attendance/page,worker,read,page,org_admin|payroll_admin|support_temp,tenant,,,payroll_attendance_records|payroll_employees,no,
 POST,/api/payroll/attendance/preview,worker,create,preview,org_admin|payroll_admin,tenant,,,payroll_attendance_records|payroll_employees|payroll_overtime_approvals|payslip_items,no,
-POST,/api/payroll/attendance/readiness,worker,create,readiness,org_admin|payroll_admin,tenant,,,payroll_attendance_records|payroll_employees,no,
+POST,/api/payroll/attendance/readiness,worker,create,readiness,org_admin|payroll_admin,tenant,,,payroll_attendance_records|payroll_employees|payroll_short_day_decisions,no,
 GET,/api/payroll/attendance/short-days,worker,read,short-days,org_admin|payroll_admin,tenant,,,payroll_attendance_records|payroll_employees|payroll_short_day_decisions|payslip_items,no,
 POST,/api/payroll/attendance/short-days/decisions,worker,create,decisions,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_short_day_decisions|payslip_items,no,
 GET,/api/payroll/attendance/summary,worker,read,summary,org_admin|payroll_admin|support_temp,tenant,,,payroll_attendance_records,no,

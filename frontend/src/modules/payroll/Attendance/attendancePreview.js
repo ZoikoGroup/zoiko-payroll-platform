@@ -37,16 +37,18 @@ export function previewBatches(records, size = PREVIEW_BATCH_SIZE) {
 
 // Joins the answers of several requests back into one, with the caller's own row positions.
 export function mergePreviews(batches, answers) {
-  const out = { rows: [], employees: [], totals: {}, errors: [] };
+  const out = { rows: [], employees: [], totals: {}, errors: [], warnings: [] };
   answers.forEach((answer, b) => {
     const at = (i) => batches[b][i];
     out.rows.push(...answer.rows.map((r) => ({ ...r, row: at(r.row) })));
     out.errors.push(...answer.errors.map((e) => ({ ...e, row: at(e.row) })));
+    out.warnings.push(...(answer.warnings || []).map((w) => ({ ...w, row: at(w.row) })));
     out.employees.push(...answer.employees);
     for (const [key, n] of Object.entries(answer.totals)) out.totals[key] = (out.totals[key] || 0) + n;
   });
   out.rows.sort((a, b) => a.row - b.row);
   out.errors.sort((a, b) => a.row - b.row);
+  out.warnings.sort((a, b) => a.row - b.row);
   out.employees.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
   return out;
 }
@@ -114,7 +116,7 @@ export function overtimeRateText(o) {
 
 // The half-day rule, the same as attendance_calc.classify_day: from the expected hours (less the grace time) = full day; from the
 // half-day hours to under that = half day (half a day unpaid); under the half-day hours = absent (the whole day unpaid).
-export const DAY_RESULT_LABELS = { full: "Full day", half: "Half day", below_minimum: "Absent (under the half-day hours)" };
+export const DAY_RESULT_LABELS = { full: "Full day", half: "Half day", below_minimum: "Absent (under the half-day hours)", incomplete: "Incomplete (clock time missing)" };
 export function classifyDay(workedMinutes, { expectedMinutes = 0, minimumMinutes = 0, graceMinutes = 0 } = {}) {
   if (workedMinutes == null || !(expectedMinutes > 0)) return "full";
   if (workedMinutes >= expectedMinutes - (graceMinutes || 0)) return "full";

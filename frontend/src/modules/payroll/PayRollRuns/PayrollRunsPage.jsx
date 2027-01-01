@@ -784,7 +784,11 @@ export default function PayrollRunsPage() {
             </div>
             {attendanceBlocked ? (
               <p className="text-[13px] text-error mb-4">
-                <strong>Attendance override:</strong> {attendanceReadiness?.incompleteEmployees} employee(s) have missing attendance and will be paid as present for those days.
+                <strong>Attendance override:</strong>{" "}
+                {[
+                  attendanceReadiness?.incompleteEmployees ? `${attendanceReadiness.incompleteEmployees} employee(s) have missing attendance and will be paid as present for those days.` : "",
+                  attendanceReadiness?.clockIncompleteDays ? `${attendanceReadiness.clockIncompleteDays} day(s) with a missing clock time will be paid in full.` : "",
+                ].filter(Boolean).join(" ")}
                 Reason recorded: <em>{overrideReason.trim()}</em>
               </p>
             ) : (

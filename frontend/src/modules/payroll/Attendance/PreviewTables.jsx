@@ -50,7 +50,7 @@ export function PreviewEmployees({ employees }) {
         <table className="w-full">
           <thead className="sticky top-0 bg-background">
             <tr>
-              {["Employee", "Working days", "Hours per day", "Expected hours", "Days to save", "Hours entered", "Overtime", "Full days", "Half days", "Absent"].map((h) => <th key={h} className={th}>{h}</th>)}
+              {["Employee", "Working days", "Hours per day", "Expected hours", "Days to save", "Hours entered", "Overtime", "Full days", "Half days", "Absent", "Incomplete"].map((h) => <th key={h} className={th}>{h}</th>)}
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -68,6 +68,7 @@ export function PreviewEmployees({ employees }) {
                 <td className={td}>{e.totals.P || 0}</td>
                 <td className={td} title={e.rule.expectedMinutes ? dayRuleText(e.rule) : undefined}>{e.totals.HD || 0}</td>
                 <td className={td}>{e.totals.A || 0}</td>
+                <td className={`${td} ${e.totals.IN ? "font-bold !text-warning" : ""}`}>{e.totals.IN || 0}</td>
               </tr>
             ))}
           </tbody>
@@ -76,6 +77,25 @@ export function PreviewEmployees({ employees }) {
       {employees.length > shown && (
         <button type="button" onClick={() => setShown((n) => n + PAGE)} className="mt-2 text-[12px] font-semibold text-primary">Show more ({employees.length - shown} left)</button>
       )}
+    </div>
+  );
+}
+
+// Bug 2 (2027-01-01): the server's warnings for days with only a check-in or only a check-out. They never stop the save: the day is
+// saved as Incomplete (IN) and payroll waits for the time or a Day overrides decision.
+export function MissingClockNote({ warnings }) {
+  const list = warnings || [];
+  if (!list.length) return null;
+  return (
+    <div role="status" data-testid="missing-clock-note" className="rounded-[12px] border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-[12px] text-foreground">
+      <p className="font-bold text-warning">
+        {list.length} day{list.length === 1 ? " has" : "s have"} a missing clock time. {list.length === 1 ? "It" : "They"} will be saved as Incomplete (IN):
+        not paid or deducted until the time is entered or the day is decided in Attendance › Summary › Day overrides. Payroll won{"'"}t generate until then.
+      </p>
+      <ul className="mt-1 list-disc pl-5 text-foreground-muted">
+        {list.slice(0, 10).map((w) => <li key={`${w.row}-${w.date}`}>{w.reason}</li>)}
+        {list.length > 10 && <li>and {list.length - 10} more</li>}
+      </ul>
     </div>
   );
 }

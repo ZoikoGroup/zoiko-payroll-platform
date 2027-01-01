@@ -3405,7 +3405,8 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_attendance_records",
-    "payroll_employees"
+    "payroll_employees",
+    "payroll_short_day_decisions"
    ],
    "overridden": false
   },

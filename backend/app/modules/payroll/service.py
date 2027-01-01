@@ -42481,6 +42481,10 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
         "incompleteEmployees": 0,
         "missing": [],
         "missingTruncated": False,
+        # Bug 2 (2027-01-01): present days with only a check-in or only a check-out that no admin has decided yet (Day overrides).
+        # They block payroll whatever the attendance-required setting, because a time WAS entered and half of it is missing.
+        "clockIncompleteDays": 0,
+        "clockIncomplete": [],
     }
     if period_start and period_end and period_end < period_start:
         raise BadRequestException(
@@ -42542,8 +42546,46 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
     report["incompleteEmployees"] = len(missing_rows)
     report["missing"] = missing_rows[:_ATTENDANCE_REPORT_MAX_EMPLOYEES]
     report["missingTruncated"] = len(missing_rows) > _ATTENDANCE_REPORT_MAX_EMPLOYEES
-    report["ready"] = not (settings["required"] and missing_rows)
+    clock_rows = _undecided_clock_incomplete(db, organization_id, employees, period_start, period_end)
+    report["clockIncompleteDays"] = len(clock_rows)
+    report["clockIncomplete"] = clock_rows[:_ATTENDANCE_REPORT_MAX_EMPLOYEES]
+    report["ready"] = not ((settings["required"] and missing_rows) or clock_rows)
     return report
+
+
+def _undecided_clock_incomplete(db: Session, organization_id: int, employees, period_start, period_end) -> List[dict]:
+    """[{employeeId, employeeName, employeeCode, date, missing, text}] for present days in the period with only one clock time and no
+    hours (attendance_calc.missing_clock), before today, that have no Day overrides decision. Weekly offs and holidays are left out:
+    work on those days is never deducted. JSON-safe."""
+    from app.modules.payroll import attendance_calc
+    from app.modules.payroll import short_days as _short_days
+    from app.modules.payroll.policy.models import PayrollShortDayDecision
+    today = _org_today(db, organization_id)
+    by_id = {e.id: e for e in employees}
+    candidates = [r for r in db.query(PayrollAttendanceRecord).filter(
+        PayrollAttendanceRecord.organization_id == organization_id,
+        PayrollAttendanceRecord.employee_id.in_(list(by_id)),
+        PayrollAttendanceRecord.date >= period_start,
+        PayrollAttendanceRecord.date <= min(period_end, today - timedelta(days=1)),
+        PayrollAttendanceRecord.status == "present",
+    ).all() if attendance_calc.missing_clock(r)]
+    if not candidates:
+        return []
+    decided = {(emp_id, d) for emp_id, d in db.query(PayrollShortDayDecision.employee_id, PayrollShortDayDecision.work_date).filter(
+        PayrollShortDayDecision.organization_id == organization_id,
+        PayrollShortDayDecision.employee_id.in_(list({r.employee_id for r in candidates})),
+        PayrollShortDayDecision.work_date >= period_start, PayrollShortDayDecision.work_date <= period_end).all()}
+    rows = []
+    for r in sorted(candidates, key=lambda x: ((by_id[x.employee_id].name or ""), x.date)):
+        if (r.employee_id, r.date) in decided:
+            continue
+        if _short_days._calendar(db, organization_id, by_id[r.employee_id], period_start, period_end)(r.date):
+            continue
+        missing = attendance_calc.missing_clock(r)
+        emp = by_id[r.employee_id]
+        rows.append({"employeeId": emp.id, "employeeName": emp.name, "employeeCode": emp.employee_code, "date": r.date.isoformat(),
+                     "missing": missing, "text": attendance_calc.MISSING_CLOCK_TEXT[missing]})
+    return rows
 
 
 def enforce_attendance_readiness(db: Session, organization_id: int, period_start, period_end,
@@ -42570,10 +42612,17 @@ def enforce_attendance_readiness(db: Session, organization_id: int, period_start
                 f"An attendance override reason must be at least {_ATTENDANCE_OVERRIDE_MIN_REASON} characters."
             )
         return reason
-    count = report["incompleteEmployees"]
+    parts = []
+    if report["required"] and report["incompleteEmployees"]:
+        parts.append(f"Attendance is incomplete for {report['incompleteEmployees']} employee(s) in this pay period.")
+    clock = report.get("clockIncomplete") or []
+    if clock:
+        shown = "; ".join(f"{c['employeeName']}, {c['date']} {c['text'].lower()}" for c in clock[:3])
+        more = f" and {report['clockIncompleteDays'] - 3} more" if report["clockIncompleteDays"] > 3 else ""
+        parts.append(f"{report['clockIncompleteDays']} day(s) have a missing clock time ({shown}{more}). "
+                     "Enter the time in Attendance or decide the day in Attendance > Day overrides.")
     raise AttendanceIncompleteException(
-        f"Attendance is incomplete for {count} employee(s) in this pay period. Payroll can't run until "
-        "attendance is recorded for every working day, or an admin overrides with a reason.",
+        " ".join(parts) + " Payroll can't run until this is fixed, or an admin overrides with a reason.",
         trace=report,
     )
 

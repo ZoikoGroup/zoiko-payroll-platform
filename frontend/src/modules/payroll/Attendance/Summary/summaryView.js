@@ -13,6 +13,8 @@ export const CODES = [
   { code: "P", label: "Present", tone: "bg-success/15 text-success" },
   { code: "HD", label: "Half day", tone: "bg-success/5 text-success ring-1 ring-inset ring-success/50" },
   { code: "A", label: "Absent", tone: "bg-error/15 text-error" },
+  // Bug 2 (2027-01-01): only a check-in or only a check-out. Not paid or deducted until the time is entered or Day overrides decides it.
+  { code: "IN", label: "Incomplete (clock time missing)", tone: "bg-warning/20 text-warning ring-1 ring-inset ring-warning/60" },
   { code: "L", label: "Leave (not deducted)", tone: "bg-info/15 text-info" },
   { code: "UL", label: "Unpaid leave", tone: "bg-warning/15 text-warning" },
   { code: "H", label: "Holiday", tone: "bg-category-teal/10 text-category-teal" },
@@ -31,7 +33,7 @@ export const matchesFilter = (cell, filter) => !filter || (filter === "OT" ? cel
 
 export const presentDays = (t) => t.P + t.HD;
 export const leaveDays = (t) => t.L + t.UL;
-export const recordedDays = (t) => presentDays(t) + t.A + leaveDays(t);
+export const recordedDays = (t) => presentDays(t) + t.A + (t.IN || 0) + leaveDays(t);
 export const attendancePercent = (t) => (recordedDays(t) ? Math.round((presentDays(t) / recordedDays(t)) * 100) : null);
 
 // Same sums as the server's row totals, for part of a row (one week or month).
@@ -75,11 +77,14 @@ export const holidayNames = (day, country) => (day.holidays || []).filter((h) =>
 export function cellTitle(item, day, cell) {
   const code = codeOf(cell);
   const parts = [`${item.name}, ${longDate(day.date)}`, day.future ? "not reached yet" : BY_CODE.get(code)?.label || "not employed on this day"];
+  if (cell.missingClock) parts.push(MISSING_CLOCK_TEXT[cell.missingClock]);
   if (cell.workedMinutes) parts.push(`${formatMinutes(cell.workedMinutes)} worked`);
   if (cell.overtimeMinutes) parts.push(`${formatMinutes(cell.overtimeMinutes)} overtime`);
   if (code === "H" || cell.onHoliday) parts.push(holidayNames(day, item.country));
   return parts.filter(Boolean).join(", ");
 }
+
+export const MISSING_CLOCK_TEXT = { check_out: "Check-out missing", check_in: "Check-in missing" };
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -91,6 +96,7 @@ export function kpiCards({ totals: t, total, chosen, active, periodDays, start, 
     { id: "employees", label: "Employees", value: total, note: chosen ? `Selected employees: ${chosen} of ${active}` : `Total active employees: ${active}` },
     { id: "present", label: "Present", value: presentDays(t), filter: "PRESENT", tone: "text-success", note: pct === null ? "No days recorded" : `${pct}% of recorded days` },
     { id: "absent", label: "Absent", value: t.A, filter: "A", tone: "text-error", note: "days" },
+    ...(t.IN ? [{ id: "incomplete", label: "Incomplete", value: t.IN, filter: "IN", tone: "text-warning", note: "clock time missing: see Day overrides" }] : []),
     { id: "leave", label: "Leave", value: leaveDays(t), filter: "LEAVE", tone: "text-info", note: t.UL ? `${t.UL} unpaid` : "days" },
     { id: "hours", label: "Hours worked", value: formatMinutes(t.workedMinutes), note: `of ${formatMinutes(t.expectedMinutes || 0)} expected` },
     { id: "overtime", label: "Overtime", value: formatMinutes(t.overtimeMinutes), filter: "OT", tone: "text-foreground", note: "extra pay, own line" },
@@ -103,6 +109,7 @@ export const summaryList = (t) => [
   ["Present", presentDays(t)],
   ["of which half day", t.HD],
   ["Absent", t.A],
+  ["Incomplete (clock time missing)", t.IN || 0],
   ["Leave (not deducted)", t.L],
   ["Unpaid leave", t.UL],
   ["Holidays", t.H],
@@ -128,7 +135,7 @@ export async function fetchWholeGrid(getGrid, params) {
 }
 
 const hours = (minutes) => Math.round((minutes / 60) * 100) / 100;
-const COUNT_HEADERS = ["P", "HD", "A", "L", "UL", "H", "WO", "NR", "Worked Hours", "Overtime Hours"];
+const COUNT_HEADERS = [...CODES.map((c) => c.code), "Worked Hours", "Overtime Hours"];
 const countsRow = (t) => [...CODES.map((c) => t[c.code]), hours(t.workedMinutes), hours(t.overtimeMinutes)];
 
 // Rows for Excel and CSV: employees x dates, then the per-day totals.

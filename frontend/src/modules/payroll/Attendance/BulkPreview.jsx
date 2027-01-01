@@ -1,6 +1,6 @@
 // Bulk Attendance: live working-day totals under the form, and the server's preview before saving.
 import { useMemo } from "react";
-import { PreviewEmployees, PreviewTotals, ProblemList, Stat } from "./PreviewTables";
+import { MissingClockNote, PreviewEmployees, PreviewTotals, ProblemList, Stat } from "./PreviewTables";
 import { formatMinutes } from "./overtimeView";
 import { groupLockedProblems, isLockedProblem } from "./overwriteGuard";
 
@@ -51,6 +51,7 @@ export default function BulkPreview({ preview, records }) {
         Preview: {days.length} working day{days.length === 1 ? "" : "s"}, {preview.rows.length} record{preview.rows.length === 1 ? "" : "s"}. Nothing is saved yet.
       </h4>
       <PreviewTotals preview={preview} />
+      <MissingClockNote warnings={preview.warnings} />
       <ProblemList problems={problems} fileName="bulk_attendance_errors.xlsx"
         title={blockingOther ? "These days can't be saved, and the save is refused until they are left out"
           : lockedOnly ? "These employees are in an approved payroll run. Their days can't be changed: on Generate, choose \"Skip locked employees and save the rest\""
@@ -78,7 +79,7 @@ export default function BulkPreview({ preview, records }) {
           </tbody>
         </table>
       </div>
-      <p className="text-[11px] text-foreground-muted">P = full day. HD = half day (from the half-day hours to under the expected hours: half a day unpaid). A = under the half-day hours (the whole day unpaid).</p>
+      <p className="text-[11px] text-foreground-muted">P = full day. HD = half day (from the half-day hours to under the expected hours: half a day unpaid). A = under the half-day hours (the whole day unpaid). IN = a clock time is missing (decide it in Day overrides).</p>
     </div>
   );
 }
