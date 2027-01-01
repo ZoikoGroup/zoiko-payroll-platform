@@ -4027,6 +4027,97 @@ def generate_ie_rpn_record(
 
 
 # NZ / IE / HK / AE forms P2 (2027-01-01): Ireland payroll submissions, PRSI reconciliation, pension record, EDS.
+# NZ / IE / HK / AE forms P3 (2027-01-01): New Zealand Category A + B forms.
+@payroll_router.post(
+    "/new-zealand/reports/employment-information", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand Employment Information for the paydays in a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_employment_information(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_employment_information(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/ir348", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand IR348 employer monthly schedule and employer deductions",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_ir348(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_ir348(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/ir349", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand IR349 amended Employment Information for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_ir349(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_ir349(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/kiwisaver-reconciliation", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand KiwiSaver and ESCT reconciliation for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_kiwisaver_recon(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_kiwisaver_recon(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/acc-earnings", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand ACC liable earnings for a tax year (1 April to 31 March)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_acc_earnings(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_acc_earnings(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/ir346k", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand IR346K new employee details and KiwiSaver for one employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_ir346k(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_ir346k(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
 @payroll_router.post(
     "/ireland/reports/payroll-submission", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate the Ireland payroll submissions (PSR) for a month - every pay date's figures",

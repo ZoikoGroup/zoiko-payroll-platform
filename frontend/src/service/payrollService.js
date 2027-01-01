@@ -2375,6 +2375,23 @@ export const generateIeEds = async ({ reportTemplateId, employeeId, taxYear }) =
   await api.post("/api/payroll/ireland/reports/eds", {
     report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
   });
+// NZ / IE / HK / AE forms P3 (2027-01-01): New Zealand forms per month, ACC earnings per tax year, IR346K per employee.
+const nzMonth = (path) => async (payload) =>
+  await api.post(`/api/payroll/new-zealand/reports/${path}`, {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateNzEmploymentInformation = nzMonth("employment-information");
+export const generateNzIr348 = nzMonth("ir348");
+export const generateNzIr349 = nzMonth("ir349");
+export const generateNzKiwiSaverReconciliation = nzMonth("kiwisaver-reconciliation");
+export const generateNzAccEarnings = async (payload) =>
+  await api.post("/api/payroll/new-zealand/reports/acc-earnings", {
+    report_template_id: payload.reportTemplateId, year: payload.year,
+  });
+export const generateNzIr346k = async ({ reportTemplateId, employeeId }) =>
+  await api.post("/api/payroll/new-zealand/reports/ir346k", {
+    report_template_id: reportTemplateId, employee_id: employeeId,
+  });
 export const generateIeRpnRecord = async (payload) => {
   return await api.post("/api/payroll/ireland/reports/rpn-record", {
     report_template_id: payload.reportTemplateId,

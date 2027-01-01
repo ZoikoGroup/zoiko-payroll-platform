@@ -12658,6 +12658,17 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # NZ / IE / HK / AE forms P2 (2027-01-01): Employment Detail Summary, per employee and tax year.
     "IE_EDS": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
                ("eds", "Pay and Deductions for the Year")],
+    # NZ / IE / HK / AE forms P3 (2027-01-01): New Zealand.
+    "NZ_EMPLOYMENT_INFORMATION": [("employer_info", "Employer Information"), ("ei", "Employment Information"),
+                                  ("totals", "Month Totals")],
+    "NZ_IR348": [("employer_info", "Employer Information"), ("employees", "Employees"),
+                 ("deductions", "Employer Deductions")],
+    "NZ_IR349": [("employer_info", "Employer Information"), ("amendments", "Amended Employment Information")],
+    "NZ_IR346K": [("employer_info", "Employer Information"), ("employee_info", "New Employee"),
+                  ("kiwisaver", "KiwiSaver")],
+    "NZ_KIWISAVER_RECON": [("employer_info", "Employer Information"), ("kiwisaver", "KiwiSaver and ESCT"),
+                           ("totals", "Month Totals")],
+    "NZ_ACC_EARNINGS": [("employer_info", "Employer Information"), ("acc", "Liable Earnings")],
     "IE_PRSI_SCHEDULE": [
         ("employer_info", "Employer Information"),
         ("prsi", "PRSI by Sub-Class and Band"), ("totals", "PRSI Totals"),
@@ -14083,6 +14094,11 @@ _CATALOG_GENERATORS = {
     **{("IE", t): "ie_month" for t in ("IE_PAYROLL_SUBMISSION", "IE_PRSI_SCHEDULE", "IE_MFF_SCHEDULE")},
     ("IE", "IE_EDS"): "ie_employee_year",
     ("IE", "IE_RPN_RECORD"): "ie_employee",
+    # NZ / IE / HK / AE forms P3 (2027-01-01): New Zealand payday / monthly forms per month, ACC earnings per tax
+    # year, the IR346K per employee.
+    **{("NZ", t): "nz_month" for t in ("NZ_EMPLOYMENT_INFORMATION", "NZ_IR348", "NZ_IR349", "NZ_KIWISAVER_RECON")},
+    ("NZ", "NZ_ACC_EARNINGS"): "nz_year",
+    ("NZ", "NZ_IR346K"): "nz_employee",
     # Sweden (Bug 34, 2026-12-16): AGI main statement and pension premiums per month, SLP reconciliation per year.
     **{("SE", t): "se_month" for t in ("SE_AGI_MAIN", "SE_PENSION_PREMIUM")},
     ("SE", "SE_SLP_ANNUAL"): "se_year",
@@ -56829,7 +56845,7 @@ def _ie_form_rows(db: Session, organization_id: int, items: list) -> list:
         employee = people.get(i.employee_id)
         cf = (employee.compliance_fields if employee else None) or {}
         row = rows.setdefault(i.employee_id, {
-            "employeeId": i.employee_id, "employeeName": getattr(employee, "name", None) or i.employee_name,
+            "employeeId": i.employee_id, "employeeName": getattr(employee, "name", None) or getattr(i, "employee_name", None) or f"Employee {i.employee_id}",
             "ppsn": cf.get("ppsn"), "employmentId": cf.get("revenue_employment_id"),
             "schemeReference": cf.get("pension_scheme_reference"), "declaredClass": cf.get("prsi_class"),
             "gross": 0.0, "paye": 0.0, "usc": 0.0, "prsiEmployee": 0.0, "prsiEmployer": 0.0, "lpt": 0.0,
@@ -56983,3 +56999,290 @@ def generate_ie_eds(db: Session, organization_id: int, report_template_id: int, 
         "formSections": built["formSections"], "validation": am.ie_missing_registration(reg) + built["warnings"],
     }
     return _save_employee_form(db, organization_id, template, employee, str(y), rendered, actor_id)
+
+
+# New Zealand (NZ / IE / HK / AE forms P3) ──────────────────────────────────────────────────────────────────────────
+def _nz_form_latest(db: Session, model, organization_id: int, on: date, **filters):
+    """The ACTIVE NZ record in force on `on` (the latest effective_from), or None."""
+    query = db.query(model).filter(model.organization_id == organization_id, model.status == "ACTIVE",
+                                   model.effective_from <= on)
+    for column, value in filters.items():
+        query = query.filter(getattr(model, column) == value)
+    rows = [r for r in query.order_by(model.effective_from.desc(), model.id.desc()).all()
+            if r.effective_to is None or r.effective_to >= on]
+    return rows[0] if rows else None
+
+
+def _nz_form_employer(db: Session, organization_id: int, on: date) -> dict:
+    from app.modules.payroll import new_zealand_service as nzs
+
+    m = nzs._nz_models()
+    profile = _nz_form_latest(db, m.PayrollNzEmployerProfile, organization_id, on)
+    name, _ids = _apme_employer(db, organization_id)
+    if profile is None:
+        return {"profile": False, "legalName": name, "irdOnFile": False, "irdMasked": None, "cu": None,
+                "channel": "ELECTRONIC"}
+    vault = db.get(m.PayrollNzIrdVault, profile.employer_ird_vault_id) if profile.employer_ird_vault_id else None
+    view = nzs.nz_ird_view(vault) if vault is not None else {}
+    return {"profile": True, "legalName": profile.legal_name or name, "irdOnFile": bool(view.get("onFile")),
+            "irdMasked": view.get("masked"), "cu": profile.acc_classification_unit,
+            "channel": "PAPER" if (profile.filing_method or "").upper() == "PAPER" else "ELECTRONIC"}
+
+
+def _nz_employer_ids(employer: dict) -> list:
+    return [("ird", "Employer IRD number", employer.get("irdMasked"))]
+
+
+def _nz_form_rows(db: Session, organization_id: int, items: list) -> list:
+    """Per employee: the Employment Information figures, KiwiSaver / ESCT and ACC from the frozen NZ snapshot."""
+    from app.modules.payroll import nz_filing
+
+    people = _apme_people(db, organization_id, [i.employee_id for i in items])
+    rows: dict = {}
+    for i in items:
+        s = i.nz_calculation_snapshot or {}
+        ob, acc, ks = s.get("obligations") or {}, s.get("acc") or {}, s.get("kiwisaver") or {}
+        employee = people.get(i.employee_id)
+        row = rows.get(i.employee_id)
+        if row is None:
+            row = rows[i.employee_id] = {
+                "employeeId": i.employee_id, "employeeName": getattr(employee, "name", None) or getattr(i, "employee_name", None) or f"Employee {i.employee_id}",
+                "irdMasked": nz_filing._ird(db, organization_id, i.employee_id).get("irdMasked"),
+                "taxCode": None, "ksStatus": None, "ksEmployeeRate": None, "ksEmployerRate": None, "esctRate": None,
+                "accCap": 0.0, "accCapped": False, **{k: 0.0 for k in (
+                    "grossEarnings", "lumpSum", "payeIncludingAcc", "childSupport", "studentLoan", "ksEmployee",
+                    "ksEmployerNet", "ksEmployerGross", "esct", "ksBase", "accLiable", "accLevy")}}
+        row["grossEarnings"] += _apme_num((s.get("accumulatorDeltas") or {}).get("PAYE_GROSS"))
+        row["lumpSum"] += _apme_num(((s.get("extraPay") or {}).get("bases") or {}).get("PAYE"))
+        row["payeIncludingAcc"] += _apme_num(ob.get("payeTotal"))
+        row["childSupport"] += _apme_num(ob.get("childSupport"))
+        row["studentLoan"] += _apme_num(ob.get("studentLoan"))
+        row["ksEmployee"] += _apme_num(ob.get("ksEmployee"))
+        row["ksEmployerNet"] += _apme_num(ob.get("ksEmployerNet"))
+        row["ksEmployerGross"] += _apme_num(ob.get("ksEmployerGross"))
+        row["esct"] += _apme_num(ob.get("esct"))
+        row["ksBase"] += _apme_num((s.get("bases") or {}).get("KIWISAVER"))
+        row["accLiable"] += _apme_num(acc.get("liable"))
+        row["accLevy"] += _apme_num(ob.get("accLevy"))
+        row["accCap"] = max(row["accCap"], _apme_num(acc.get("cap")))
+        row["accCapped"] = row["accCapped"] or bool(acc.get("capCrossed") or acc.get("capReachedBefore"))
+        row["taxCode"] = s.get("taxCode") or row["taxCode"]
+        row["ksStatus"] = ks.get("status") or row["ksStatus"]
+        row["ksEmployeeRate"] = ks.get("employeeRate") or row["ksEmployeeRate"]
+        row["ksEmployerRate"] = ks.get("employerRate") or row["ksEmployerRate"]
+        row["esctRate"] = ks.get("esctRate") or row["esctRate"]
+    return sorted(rows.values(), key=lambda r: (r["employeeName"] or "", r["employeeId"]))
+
+
+def nz_ir348_due_date(year: int, month: int) -> date:
+    """IR348 / employer deductions for month M: the 20th of M+1; December's by 15 January (a weekend moves on)."""
+    return do_next_business_day(date(year + 1, 1, 15) if month == 12 else date(year, month + 1, 20))
+
+
+def _nz_ei_due(db: Session, pay_date: date, channel: str) -> tuple:
+    """(due date, sourced): the signed payday-filing rule when the pack has it; otherwise 2 weekdays after payday
+    (10 for paper filers)."""
+    from app.modules.payroll import nz_filing
+
+    try:
+        due = nz_filing.filing_due_on(db, pay_date, channel)
+    except Exception:   # no NZ pack in force: fall back to the rule date
+        due = None
+    if due is not None:
+        return due, True
+    day, added, days = pay_date, 0, (10 if channel == "PAPER" else 2)
+    while added < days:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            added += 1
+    return day, False
+
+
+def _nz_month_form(db: Session, organization_id: int, report_template_id: int, report_type: str, generator: str,
+                   year: int, month: int) -> tuple:
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    start, end, key, label = _apme_month(year, month)
+    return template, start, end, key, label, _apme_items(db, organization_id, "NZ", start, end), \
+        _nz_form_employer(db, organization_id, end)
+
+
+def _nz_save_month(db: Session, organization_id: int, template, year: int, month: int, start: date, end: date,
+                   employer: dict, label: str, due, built: dict, boxes: dict, actor_id, extra_checks=()) -> GeneratedReport:
+    from app.modules.payroll import apac_me_reports as am
+
+    rendered = _apme_rendered(db, template, {"employer_name": employer.get("legalName"), **boxes},
+                              {"year": year, "month": month, "periodStart": start.isoformat(),
+                               "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat() if hasattr(due, "isoformat") else end.isoformat(),
+        "formDetails": _apme_details(employer.get("legalName"), _nz_employer_ids(employer), label, due),
+        "formSections": built["formSections"],
+        "validation": am.nz_employer_checks(employer) + list(extra_checks) + built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_nz_employment_information(db: Session, organization_id: int, report_template_id: int, year: int,
+                                       month: int, actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand Employment Information (payday filing, Category A) for the paydays in a month, with each payday
+    filing's status and due date."""
+    from app.modules.payroll import apac_me_reports as am, new_zealand_service as nzs
+
+    template, start, end, key, label, items, employer = _nz_month_form(
+        db, organization_id, report_template_id, "NZ_EMPLOYMENT_INFORMATION", "generate_nz_employment_information",
+        year, month)
+    F = nzs._nz_models().PayrollNzFiling
+    by_date: dict = {}
+    for i in items:
+        by_date.setdefault(i.payroll_run.pay_date, []).append(i)
+    paydays = []
+    for pay_date, rows in sorted(by_date.items()):
+        filing = (db.query(F).filter(F.organization_id == organization_id, F.pay_date == pay_date,
+                                     F.filing_type == "EMPLOYMENT_INFORMATION")
+                  .order_by(F.version.desc(), F.id.desc()).first())
+        due, sourced = _nz_ei_due(db, pay_date, employer["channel"])
+        paydays.append({"payDate": pay_date.isoformat(), "dueDate": due.isoformat(), "dueSourced": sourced,
+                        "filingStatus": filing.status if filing else None,
+                        "rows": _nz_form_rows(db, organization_id, rows)})
+    built = am.nz_ei_sections(paydays, label)
+    due = max((date.fromisoformat(p["dueDate"]) for p in paydays), default=end)
+    t = built["totals"]
+    return _nz_save_month(db, organization_id, template, year, month, start, end, employer, label,
+                          due if paydays else "2 working days after each payday", built,
+                          {"total_gross": t["grossEarnings"], "total_paye": t["payeIncludingAcc"]}, actor_id)
+
+
+def generate_nz_ir348(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                      actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand IR348 employer monthly schedule and the month's employer deductions (Category A)."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, employer = _nz_month_form(
+        db, organization_id, report_template_id, "NZ_IR348", "generate_nz_ir348", year, month)
+    built = am.nz_ir348_sections(_nz_form_rows(db, organization_id, items), label)
+    t = built["totals"]
+    report = _nz_save_month(db, organization_id, template, year, month, start, end, employer, label,
+                            nz_ir348_due_date(year, month), built,
+                            {"total_gross": t["grossEarnings"], "total_paye": t["payeIncludingAcc"],
+                             "total_deductions": t["deductions"]}, actor_id)
+    report.rendered_data = {**report.rendered_data, "amountDue": t["deductions"]}
+    db.commit()
+    return report
+
+
+def generate_nz_ir349(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                      actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand IR349 amended Employment Information (Category A): every amended payday filing in the month,
+    figure by figure against the filing it corrects."""
+    from app.modules.payroll import apac_me_reports as am, new_zealand_service as nzs
+    from app.modules.payroll.nz_filing import EI_FIELDS
+
+    template, start, end, key, label, _items, employer = _nz_month_form(
+        db, organization_id, report_template_id, "NZ_IR349", "generate_nz_ir349", year, month)
+    F = nzs._nz_models().PayrollNzFiling
+    filings = (db.query(F).filter(F.organization_id == organization_id, F.pay_date >= start, F.pay_date <= end,
+                                  F.filing_type == "EMPLOYMENT_INFORMATION", F.kind == "AMENDMENT")
+               .order_by(F.pay_date, F.version, F.id).all())
+    people = _apme_people(db, organization_id, [e.get("employeeId") for f in filings
+                                                for e in (f.payload or {}).get("employees", [])])
+    amendments = []
+    for f in filings:
+        original = db.get(F, f.amends_id) if f.amends_id else None
+        before = {e.get("employeeId"): e for e in ((original.payload or {}).get("employees", []) if original else [])}
+        changes = []
+        for e in (f.payload or {}).get("employees", []):
+            old = before.get(e.get("employeeId"), {})
+            person = people.get(e.get("employeeId"))
+            for field, _part, _key in EI_FIELDS:
+                a, b = _apme_num(old.get(field)), _apme_num(e.get(field))
+                if abs(a - b) > 0.005:
+                    changes.append({"employee": getattr(person, "name", None) or f"Employee {e.get('employeeId')}",
+                                    "field": field, "before": a, "after": b})
+        amendments.append({"payDate": f.pay_date.isoformat(), "version": f.version, "status": f.status,
+                           "changes": changes})
+    built = am.nz_ir349_sections(amendments, label)
+    return _nz_save_month(db, organization_id, template, year, month, start, end, employer, label,
+                          nz_ir348_due_date(year, month), built, {"total_amendments": len(amendments)}, actor_id)
+
+
+def generate_nz_kiwisaver_recon(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand KiwiSaver deduction, employer contribution and ESCT reconciliation (Category B) for one month."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, employer = _nz_month_form(
+        db, organization_id, report_template_id, "NZ_KIWISAVER_RECON", "generate_nz_kiwisaver_recon", year, month)
+    built = am.nz_kiwisaver_sections(_nz_form_rows(db, organization_id, items), label)
+    t = built["totals"]
+    return _nz_save_month(db, organization_id, template, year, month, start, end, employer, label,
+                          nz_ir348_due_date(year, month), built,
+                          {"total_ks_employee": t["ksEmployee"], "total_ks_employer": t["ksEmployerGross"],
+                           "total_esct": t["esct"]}, actor_id)
+
+
+def nz_tax_year_bounds(year: int) -> tuple:
+    """NZ tax year Y: 1 April Y-1 to 31 March Y (the template year)."""
+    return date(year - 1, 4, 1), date(year, 3, 31)
+
+
+def generate_nz_acc_earnings(db: Session, organization_id: int, report_template_id: int, year: int,
+                             actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand ACC earners' levy earnings support (Category B) for one tax year (1 April to 31 March)."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template = _do_month_template(db, report_template_id, "NZ_ACC_EARNINGS", "generate_nz_acc_earnings")
+    start, end = nz_tax_year_bounds(year)
+    employer = _nz_form_employer(db, organization_id, end)
+    rows = _nz_form_rows(db, organization_id, _apme_items(db, organization_id, "NZ", start, end))
+    year_label = f"tax year 1 April {year - 1} to 31 March {year}"
+    built = am.nz_acc_sections(rows, max((r["accCap"] for r in rows), default=0.0), year_label, employer.get("cu"))
+    due = date(year, 5, 31)   # liable earnings reach ACC through the year's Employment Information; checked by then
+    rendered = _apme_rendered(db, template, {"employer_name": employer.get("legalName"),
+                                             "total_acc_liable": built["totals"]["liable"]},
+                              {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": _apme_details(employer.get("legalName"), _nz_employer_ids(employer), year_label, due),
+        "formSections": built["formSections"],
+        "validation": am.nz_employer_checks(employer) + built["warnings"]})
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+def generate_nz_ir346k(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                       actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand IR346K new employee details and KiwiSaver (Category A) for one employee."""
+    from app.modules.payroll import apac_me_reports as am, new_zealand_service as nzs, nz_filing
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "NZ_IR346K")
+    if (employee.country_code or "").upper() != "NZ":
+        raise BadRequestException("The IR346K is only for employees whose country is New Zealand.")
+    m = nzs._nz_models()
+    on = max(employee.date_of_joining, date.today()) if employee.date_of_joining else date.today()
+    tax_row = _nz_form_latest(db, m.PayrollNzEmployeeTaxProfile, organization_id, on, employee_id=employee.id)
+    ks_row = _nz_form_latest(db, m.PayrollNzKiwiSaverElection, organization_id, on, employee_id=employee.id)
+    started = employee.date_of_joining
+    tax = {"taxCode": tax_row.tax_code if tax_row else None,
+           "declaredOn": tax_row.declaration_received_on.isoformat() if tax_row and tax_row.declaration_received_on
+           else None, "irdMasked": nz_filing._ird(db, organization_id, employee.id).get("irdMasked")}
+    auto = ks_row is not None and (ks_row.enrolment_route or "").upper().startswith("AUTO")
+    kiwisaver = {"membership": ks_row.membership_state if ks_row else None,
+                 "route": ks_row.enrolment_route if ks_row else None,
+                 "employeeRate": str(ks_row.employee_rate_pct) if ks_row and ks_row.employee_rate_pct is not None
+                 else None,
+                 "employerRate": str(ks_row.employer_rate_pct) if ks_row and ks_row.employer_rate_pct is not None
+                 else None,
+                 "optOutWindow": (f"{(started + timedelta(days=13)).isoformat()} to "
+                                  f"{(started + timedelta(days=55)).isoformat()}") if auto and started else None}
+    built = am.nz_ir346k_sections({"id": employee.id, "name": employee.name,
+                                   "started": started.isoformat() if started else None}, tax, kiwisaver)
+    employer = _nz_form_employer(db, organization_id, on)
+    due = started or date.today()
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": component_snapshots},
+        "employer": values, "dueDate": due.isoformat(),
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code},
+        "formDetails": _apme_details(employer.get("legalName"), _nz_employer_ids(employer), "New employee",
+                                     "With the first payday's Employee Details")
+                       + [{"key": "employee", "label": "Employee", "value": employee.name}],
+        "formSections": built["formSections"], "validation": am.nz_employer_checks(employer) + built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered, actor_id)

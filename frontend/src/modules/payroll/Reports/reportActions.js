@@ -11,14 +11,21 @@ export const ORGANIZATION_EDIT_PATH = "/organization-admin/organization?edit=tax
 // Belgium forms (2026-12-31): the employer registration and the filings are in the Belgium Compliance Centre.
 export const BELGIUM_COMPLIANCE_PATH = "/payroll/compliances?tab=be";
 // Countries whose generated forms show cents and can be generated again from the preview.
-export const FORM_COUNTRIES = new Set([...CARIBBEAN_COUNTRIES, "BE"]);
+// NZ / IE / HK / AE forms (2027-01-01) too.
+export const FORM_COUNTRIES = new Set([...CARIBBEAN_COUNTRIES, "BE", "NZ", "IE", "HK", "AE"]);
+// A country's own Compliance Centre tab (NZ / IE / HK / AE forms, 2027-01-01: New Zealand and Hong Kong keep their
+// employer and employee registrations there).
+export const compliancePath = (country) => `/payroll/compliances?tab=${String(country || "").toLowerCase()}`;
 export const recordsPath = (country) =>
   `/payroll/reports?country=${country}&tab=${String(country).toLowerCase()}-statutory-records`;
 
 function linksFor(warning, report) {
   if (warning.fix === "organization") return [{ label: "Edit organization", to: ORGANIZATION_EDIT_PATH }];
-  if (warning.fix === "compliance") return [{ label: "Open Belgium employer registration", to: BELGIUM_COMPLIANCE_PATH }];
-  if (warning.fix === "filings") return [{ label: "Open Filings & settlement", to: BELGIUM_COMPLIANCE_PATH }];
+  const belgium = (report?.jurisdictionCountry || "BE") === "BE";
+  if (warning.fix === "compliance") return [belgium ? { label: "Open Belgium employer registration", to: BELGIUM_COMPLIANCE_PATH }
+    : { label: "Open the Compliance Centre", to: compliancePath(report.jurisdictionCountry) }];
+  if (warning.fix === "filings") return [{ label: "Open Filings & settlement",
+    to: belgium ? BELGIUM_COMPLIANCE_PATH : compliancePath(report.jurisdictionCountry) }];
   if (warning.fix === "records") return [{ label: "Open Statutory records", to: recordsPath(report.jurisdictionCountry) }];
   const people = warning.employees || [];
   if (people.length) return people.map((p) => ({ label: p.name, to: employeeEditPath(p.id) }));

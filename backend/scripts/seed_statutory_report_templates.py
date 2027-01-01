@@ -4697,9 +4697,62 @@ def _nz_templates():
     }
 
 
+def _nz_form_templates():
+    """NZ / IE / HK / AE forms P3 (2027-01-01): the New Zealand Category A + B forms of the 2026 specimen pack, each
+    with its own generator (generate_nz_*). Employer-level boxes only (the Belgium pattern): the per-employee rows
+    and checks are built by the generators from the frozen NZ snapshot."""
+    employer = _BE_FORM_EMPLOYER
+
+    def total(key, label, column="gross_pay", field_type="currency"):
+        return (key, label, field_type, "PAYSLIP_ITEM", column, None)
+
+    gross = total("total_gross", "Gross Earnings")
+    paye = total("total_paye", "PAYE incl. ACC Earners' Levy", "tds")
+    ks = [total("total_ks_employee", "KiwiSaver (Employee)"), total("total_ks_employer", "KiwiSaver Gross (Employer)"),
+          total("total_esct", "ESCT")]
+    return {
+        "NZ-EMPLOYMENT-INFORMATION": dict(
+            name="Employment Information (payday filing)", report_type="NZ_EMPLOYMENT_INFORMATION", scope="AGGREGATE",
+            description="Monthly view of the payday filings: every employee paid on each payday, gross earnings and "
+                        "each deduction, the filing status and the due date (2 working days after payday, electronic).",
+            components=[employer, ("totals", "Month Totals", [gross, paye])]),
+        "NZ-IR348": dict(
+            name="IR348 Employer monthly schedule", report_type="NZ_IR348", scope="AGGREGATE",
+            description="The month's Employment Information per employee and the employer deductions (IR345) due to "
+                        "Inland Revenue by the 20th of the next month (15 January for December).",
+            components=[employer, ("deductions", "Employer Deductions", [
+                gross, paye, total("total_deductions", "Total Employer Deductions")])]),
+        "NZ-IR349": dict(
+            name="IR349 Amended Employment Information", report_type="NZ_IR349", scope="AGGREGATE",
+            description="Every amended payday filing in the month, figure by figure against the filing it corrects.",
+            components=[employer, ("amendments", "Amended Employment Information", [
+                total("total_amendments", "Amendments", field_type="number")])]),
+        "NZ-IR346K": dict(
+            name="IR346K New employee details and KiwiSaver", report_type="NZ_IR346K", scope="PER_EMPLOYEE",
+            description="Per new employee: start date, IRD number, tax code and KiwiSaver status, rates and opt-out "
+                        "window, reported with the first payday's Employee Details.",
+            components=[employer, ("employee_info", "New Employee", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None)])]),
+        "NZ-KIWISAVER-RECON": dict(
+            name="KiwiSaver and ESCT reconciliation", report_type="NZ_KIWISAVER_RECON", scope="AGGREGATE",
+            description="Monthly, per employee: KiwiSaver pay, employee deduction, employer gross contribution, ESCT "
+                        "and the employer net, checked gross = net + ESCT.",
+            components=[employer, ("totals", "Month Totals", ks)]),
+        "NZ-ACC-EARNINGS": dict(
+            name="ACC liable earnings", report_type="NZ_ACC_EARNINGS", scope="AGGREGATE",
+            description="Tax year (1 April to 31 March): each employee's ACC liable earnings up to the maximum, the "
+                        "earners' levy deducted and the employer's classification unit.",
+            components=[employer, ("acc", "Liable Earnings", [
+                total("total_acc_liable", "Total Liable Earnings")])]),
+    }
+
+
 def seed_new_zealand(db):
     print("Seeding New Zealand report templates (ZP-NZ-ENG-001, Draft)...")
-    return _seed_country(db, "NZ", "2027", "Inland Revenue", "ZP-NZ-ENG-001 v1.0", _nz_templates())
+    seeded = _seed_country(db, "NZ", "2027", "Inland Revenue", "ZP-NZ-ENG-001 v1.0", _nz_templates())
+    print("Seeding New Zealand statutory forms (2026 specimen pack, Categories A and B; Draft)...")
+    return seeded + _seed_country(db, "NZ", "2027", "Inland Revenue", "New Zealand specimen pack 2026, Categories A "
+                                  "and B", _nz_form_templates())
 
 
 # Poland ──────────────────────────────────────────────────────────────────────

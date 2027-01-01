@@ -54,6 +54,10 @@ def _fix_target(message: str):
         return "filings"
     if "Compliance Centre -> Employer registration" in message:
         return "compliance"
+    # NZ / IE / HK / AE forms (2027-01-01): New Zealand and Hong Kong keep employer and employee registrations in
+    # their own Compliance Centre ("Payroll -> Compliance Centre -> New Zealand -> Employer profile").
+    if "Payroll -> Compliance Centre -> " in message:
+        return "compliance"
     if EMPLOYER_FIX in message:
         return "organization"
     if EMPLOYEE_FIX in message:

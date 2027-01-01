@@ -86,6 +86,12 @@ import {
   generateIePrsiReconciliation,
   generateIePensionRecord,
   generateIeEds,
+  generateNzEmploymentInformation,
+  generateNzIr348,
+  generateNzIr349,
+  generateNzKiwiSaverReconciliation,
+  generateNzAccEarnings,
+  generateNzIr346k,
   generateSeAgiMain,
   generateSePensionPremium,
   generateSeSlpAnnual,
@@ -171,6 +177,8 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   bb_month / bb_year / bb_employee / bb_a47  Barbados A47:004 PAYE remittance, NIS schedule, NIS payment per month /
 //                             PAYE annual reconciliation per year / NIS termination certificate per employee who has left /
 //                             A47:001 Employee Declaration per employee
+//   nz_month / nz_year / nz_employee  New Zealand EI, IR348, IR349, KiwiSaver per month / ACC earnings per tax year
+//                              (the year it ends) / IR346K per employee
 //   ie_month / ie_employee    Ireland Revenue monthly statement, monthly return, payment record per month / RPN record
 //   se_month / se_year        Sweden AGI main statement and pension premiums per month / SLP reconciliation per year
 //   sg_year                   Singapore IR8A Appendix 8A (benefits-in-kind) per income year
@@ -363,7 +371,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       const byEmployee = {
         ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
         fr_employee: generateFrCertificatTravail, nl_employee: generateNlModelOpgaaf,
-        bb_employee: generateBbNisTerminationCertificate, bb_a47: generateBbA47001, ie_employee: generateIeRpnRecord,
+        bb_employee: generateBbNisTerminationCertificate, bb_a47: generateBbA47001, ie_employee: generateIeRpnRecord, nz_employee: generateNzIr346k,
         sa_employee: generateSaFinalSettlementStatement, au_employee: generateAuTfnDeclaration,
       };
       // UK (Bug 19): a P60 covers the tax year to 5 April; a P45 runs to the employee's leaving date.
@@ -529,6 +537,11 @@ export const PERIOD_GENERATORS = {
   BB_ANNUAL_PAYE_RETURN: ["year", generateBbAnnualPayeReturn],
   IE_REVENUE_STATEMENT_MONTHLY: ["month", generateIeRevenueStatement],
   IE_PAYROLL_SUBMISSION: ["month", generateIePayrollSubmission],
+  NZ_EMPLOYMENT_INFORMATION: ["month", generateNzEmploymentInformation],
+  NZ_IR348: ["month", generateNzIr348],
+  NZ_IR349: ["month", generateNzIr349],
+  NZ_KIWISAVER_RECON: ["month", generateNzKiwiSaverReconciliation],
+  NZ_ACC_EARNINGS: ["year", generateNzAccEarnings],
   IE_PRSI_SCHEDULE: ["month", generateIePrsiReconciliation],
   IE_MFF_SCHEDULE: ["month", generateIePensionRecord],
   IE_MONTHLY_RETURN: ["month", generateIeMonthlyReturn],
@@ -780,7 +793,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
-    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "jp_employee", "sa_employee",
+    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "nz_employee", "jp_employee", "sa_employee",
     "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year", "jm_employee_year",
     "za_employee_year", "be_employee_year", "ie_employee_year",
   ].includes(form.generator);
@@ -820,7 +833,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year", "be_month", "be_quarter", "be_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "nz_month", "nz_year", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year", "be_month", "be_quarter", "be_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

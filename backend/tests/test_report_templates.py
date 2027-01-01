@@ -4995,3 +4995,109 @@ def test_employer_level_report_without_employee_rows_reconciles_on_totals_only()
     off_by_a_penny = _compute_report_reconciliation(
         run, {"employees": [], "totals": {**totals, "net_pay": 43710.99}}, None)
     assert off_by_a_penny["status"] == "MISMATCH"
+
+
+def _aroha_payslip(db, organization_id, employee, pay_date, **acc):
+    """The NZ specimen's worked example: Aroha, NZ$6,500 a month, tax code M SL, KiwiSaver 3% / 3%, ESCT 30%."""
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status="Approved")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization_id,
+                       employee_name=employee.name, country_code="NZ", gross_pay=6500, tds=1415.46, net_pay=4318.32,
+                       total_deductions=2181.68, nz_calculation_snapshot={
+                           "taxCode": "M SL", "bases": {"PAYE": 6500, "KIWISAVER": 6500},
+                           "accumulatorDeltas": {"PAYE_GROSS": 6500, "ACC_LEVY": 113.75},
+                           "obligations": {"paye": 1301.71, "accLevy": 113.75, "payeTotal": 1415.46,
+                                           "studentLoan": 538.72, "ksEmployee": 195.0, "ksEmployerGross": 227.5,
+                                           "esct": 68.25, "ksEmployerNet": 159.25, "childSupport": 0},
+                           "kiwisaver": {"status": "CONTRIBUTING", "employeeRate": "3", "employerRate": "3.5",
+                                         "esctRate": "30"},
+                           "acc": {"liable": 6500, "cap": 156641, **acc}}))
+    db.commit()
+    return run
+
+
+def test_nz_specimen_forms_ei_ir348_kiwisaver_acc_ir349_and_ir346k(db, organization):
+    """NZ / IE / HK / AE forms P3: Aroha's November pay through each New Zealand form, from the frozen snapshot."""
+    from app.modules.payroll import new_zealand_service as nzs, service
+    from app.modules.payroll.models import PayrollEmployee
+
+    creator = _make_user(db, "creator_nzp3@test.example.com")
+    approver = _make_user(db, "approver_nzp3@test.example.com")
+    _make_company(db, organization.id, country="NZ")
+    aroha = PayrollEmployee(organization_id=organization.id, employee_code="NZ1", name="Aroha Ngata",
+                            country_code="NZ", date_of_joining=date(2026, 11, 2))
+    db.add(aroha)
+    db.commit()
+    run = _aroha_payslip(db, organization.id, aroha, date(2026, 11, 27))
+
+    def active(report_type, scope="AGGREGATE"):
+        from scripts.seed_statutory_report_templates import _seed_template
+
+        template = _seed_template(db, template_key=report_type.replace("_", "-"), name=report_type,
+                                  report_type=report_type, country="NZ", reporting_year="2027", document_scope=scope,
+                                  components=[("employer_info", "Employer Information", [
+                                      ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None)])])
+        service.set_report_template_approver(db, template.id, actor_id=approver.id)
+        service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+        service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+        return template.id
+
+    ei = service.generate_nz_employment_information(db, organization.id, active("NZ_EMPLOYMENT_INFORMATION"), 2026, 11,
+                                                    actor_id=creator.id).rendered_data
+    (section,) = ei["formSections"]
+    row = section["rows"][0]
+    assert section["title"] == "Employment Information - payday 2026-11-27"
+    assert (row["grossEarnings"], row["payeIncludingAcc"], row["studentLoan"], row["ksEmployee"], row["esct"]) == (
+        6500.0, 1415.46, 538.72, 195.0, 68.25)
+    assert ei["dueDate"] == "2026-12-01"                         # 2 working days after Friday 27 November
+    codes = {w["code"]: w for w in ei["validation"]}
+    assert codes["NZ_EMPLOYER_PROFILE_MISSING"]["fix"] == "compliance"
+    assert codes["NZ_IRD_MISSING"]["fix"] == "compliance" and "NZ_EI_NOT_FILED" in codes
+
+    ir348 = service.generate_nz_ir348(db, organization.id, active("NZ_IR348"), 2026, 11,
+                                      actor_id=creator.id).rendered_data
+    deductions = {r["key"]: r["value"] for r in ir348["formSections"][1]["rows"]}
+    assert deductions["total"] == ir348["amountDue"] == 2376.68     # 1,415.46 + 538.72 + 195 + 159.25 + 68.25
+    assert ir348["dueDate"] == "2026-12-21"                          # the 20th is a Sunday
+    assert service.nz_ir348_due_date(2026, 12) == date(2027, 1, 15)
+
+    ks = service.generate_nz_kiwisaver_recon(db, organization.id, active("NZ_KIWISAVER_RECON"), 2026, 11,
+                                             actor_id=creator.id).rendered_data
+    line = ks["formSections"][0]["rows"][0]
+    assert (line["ksEmployerGross"], line["ksEmployerNet"], line["esct"]) == (227.5, 159.25, 68.25)
+    assert not any(w["code"] == "NZ_KS_GROSS_MISMATCH" for w in ks["validation"])
+
+    acc = service.generate_nz_acc_earnings(db, organization.id, active("NZ_ACC_EARNINGS"), 2027,
+                                           actor_id=creator.id).rendered_data
+    employer = {r["key"]: r["value"] for r in acc["formSections"][0]["rows"]}
+    assert employer["cap"] == 156641.0 and employer["liable"] == 6500.0
+    assert acc["formSections"][1]["rows"][0]["levy"] == 113.75
+
+    # An amendment of the payday filing: IR349 shows each corrected figure against the filing it replaces.
+    F = nzs._nz_models().PayrollNzFiling
+    payload = {"employees": [{"employeeId": aroha.id, "grossEarnings": "6500.00", "payeIncludingAcc": "1415.46"}]}
+    original = F(organization_id=organization.id, pay_date=date(2026, 11, 27), filing_type="EMPLOYMENT_INFORMATION",
+                 kind="ORIGINAL", version=1, run_ids=[run.id], payload=payload, payload_hash="a" * 64,
+                 channel="PAYDAY_GATEWAY", status="ACCEPTED")
+    db.add(original)
+    db.commit()
+    amended = {"employees": [{"employeeId": aroha.id, "grossEarnings": "6800.00", "payeIncludingAcc": "1415.46"}]}
+    db.add(F(organization_id=organization.id, pay_date=date(2026, 11, 27), filing_type="EMPLOYMENT_INFORMATION",
+             kind="AMENDMENT", version=2, run_ids=[run.id], payload=amended, payload_hash="b" * 64,
+             channel="PAYDAY_GATEWAY", status="SUBMITTED", amends_id=original.id))
+    db.commit()
+    ir349 = service.generate_nz_ir349(db, organization.id, active("NZ_IR349"), 2026, 11,
+                                      actor_id=creator.id).rendered_data
+    (change,) = ir349["formSections"][0]["rows"]
+    assert (change["field"], change["before"], change["after"], change["change"]) == (
+        "Gross earnings", 6500.0, 6800.0, 300.0)
+
+    ir346k = service.generate_nz_ir346k(db, organization.id, active("NZ_IR346K", "PER_EMPLOYEE"), aroha.id,
+                                        actor_id=creator.id).rendered_data
+    details = {r["key"]: r["value"] for r in ir346k["formSections"][0]["rows"]}
+    assert details["started"] == "2026-11-02"
+    assert {"NZ_TAX_PROFILE_MISSING", "NZ_KIWISAVER_MISSING"} <= {w["code"] for w in ir346k["validation"]}

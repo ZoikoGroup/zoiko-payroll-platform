@@ -230,3 +230,227 @@ def ie_pension_sections(rows: list, period_label: str) -> dict:
         "note": "Auto-enrolment (MyFutureFund) contributions are paid to NAERSA, not to Revenue; the State top-up is "
                 "shown for information and is never deducted from pay."}],
         "warnings": warnings, "totals": totals}
+
+
+# ── New Zealand (NZ / IE / HK / AE forms P3) ───────────────────────────────────────────────────────────────────────
+NZ_EMPLOYER_FIX = "Payroll -> Compliance Centre -> New Zealand -> Employer profile"
+NZ_EMPLOYEE_FIX = "Payroll -> Compliance Centre -> New Zealand -> the employee's tax profile"
+NZ_KIWISAVER_FIX = "Payroll -> Compliance Centre -> New Zealand -> the employee's KiwiSaver election"
+NZ_DEDUCTIONS = (("payeIncludingAcc", "PAYE (incl. ACC earners' levy)"), ("childSupport", "Child support"),
+                 ("studentLoan", "Student loan"), ("ksEmployee", "KiwiSaver - employee"),
+                 ("ksEmployerNet", "KiwiSaver - employer (net of ESCT)"), ("esct", "ESCT"))
+NZ_SUMS = ("grossEarnings", "lumpSum", "payeIncludingAcc", "childSupport", "studentLoan", "ksEmployee",
+           "ksEmployerNet", "esct")
+NZ_EI_COLUMNS = [["employee", "Employee", "text"], ["ird", "IRD number", "text"], ["taxCode", "Tax code", "text"],
+                 ["grossEarnings", "Gross earnings", "currency"], ["lumpSum", "of which lump sum", "currency"],
+                 ["payeIncludingAcc", "PAYE incl. ACC", "currency"], ["childSupport", "Child support", "currency"],
+                 ["studentLoan", "Student loan", "currency"], ["ksEmployee", "KiwiSaver - employee", "currency"],
+                 ["ksEmployerNet", "KiwiSaver - employer net", "currency"], ["esct", "ESCT", "currency"]]
+
+
+def nz_employer_checks(employer: dict) -> list:
+    out = []
+    if not employer.get("profile"):
+        out.append(warning("WARNING", "NZ_EMPLOYER_PROFILE_MISSING",
+                           f"No active New Zealand employer profile is held. Add it under {NZ_EMPLOYER_FIX}."))
+    elif not employer.get("irdOnFile"):
+        out.append(warning("WARNING", "NZ_EMPLOYER_IRD_MISSING",
+                           f"Your employer IRD number isn't on file. Add it under {NZ_EMPLOYER_FIX}."))
+    return out
+
+
+def _nz_line(r: dict) -> dict:
+    return {"employeeId": r.get("employeeId"), "employee": r["employeeName"],
+            "ird": r.get("irdMasked") or NOT_RECORDED, "taxCode": r.get("taxCode") or NOT_RECORDED,
+            **{k: money(r.get(k)) for k in NZ_SUMS}}
+
+
+def _nz_employee_checks(rows: list) -> list:
+    out = []
+    no_ird = [r for r in rows if not r.get("irdMasked")]
+    if no_ird:
+        out.append(warning("WARNING", "NZ_IRD_MISSING", f"No IRD number is on file for {names(no_ird)}. Add it under "
+                           f"{NZ_EMPLOYEE_FIX}.", no_ird))
+    nd = [r for r in rows if str(r.get("taxCode") or "").upper() == "ND"]
+    if nd:
+        out.append(warning("INFO", "NZ_NON_DECLARATION", f"{names(nd)} are taxed at the non-declaration rate (ND) until "
+                           "they give you an IR330."))
+    return out
+
+
+def nz_ei_sections(paydays: list, period_label: str) -> dict:
+    """Employment Information for a month: one table per payday (every employee paid, the gross earnings and each
+    deduction), with the payday filing's status. paydays: [{payDate, dueDate, dueSourced, filingStatus, rows}]."""
+    sections, everyone = [], []
+    for pay in paydays:
+        table = [_nz_line(r) for r in pay["rows"]]
+        everyone.extend(pay["rows"])
+        if table:
+            table.append(_total_row(table, NZ_SUMS, blanks=("ird", "taxCode")))
+        due_text = pay["dueDate"] + ("" if pay.get("dueSourced") else " (working days counted without public "
+                                                                        "holidays - check them)")
+        sections.append({"key": f"ei-{pay['payDate']}", "title": f"Employment Information - payday {pay['payDate']}",
+                         "kind": "table", "columns": NZ_EI_COLUMNS, "rows": table,
+                         "note": f"Filing status: {pay.get('filingStatus') or 'Not prepared'}. File by {due_text}."})
+    totals = {k: money(sum(float(r.get(k) or 0) for r in everyone)) for k in NZ_SUMS}
+    warnings = _nz_employee_checks(list({r["employeeId"]: r for r in everyone}.values()))
+    not_filed = [p for p in paydays if (p.get("filingStatus") or "").upper() not in ("SUBMITTED", "ACCEPTED")]
+    if not_filed:
+        warnings.append(warning("INFO", "NZ_EI_NOT_FILED", "Payday filing is not yet recorded as submitted for "
+                                + ", ".join(p["payDate"] for p in not_filed) + ". File it in myIR and record the "
+                                "response under Payroll -> Compliance Centre -> New Zealand -> Payday filing."))
+    if not paydays:
+        warnings.append(no_pay("New Zealand", period_label))
+    return {"formSections": sections, "warnings": warnings, "totals": totals}
+
+
+def nz_ir348_sections(rows: list, period_label: str) -> dict:
+    """IR348 employer monthly schedule: the month's Employment Information per employee, and the employer deductions
+    (IR345) total to pay Inland Revenue."""
+    table = [_nz_line(r) for r in rows]
+    totals = {k: money(sum(float(r.get(k) or 0) for r in rows)) for k in NZ_SUMS}
+    if table:
+        table.append(_total_row(table, NZ_SUMS, blanks=("ird", "taxCode")))
+    deductions = [{"key": k, "label": label, "value": totals[k], "type": "currency"} for k, label in NZ_DEDUCTIONS]
+    due = money(sum(totals[k] for k, _label in NZ_DEDUCTIONS))
+    deductions.append({"key": "total", "label": "Total employer deductions", "value": due, "type": "currency",
+                       "total": True})
+    warnings = _nz_employee_checks(rows) + ([] if rows else [no_pay("New Zealand", period_label)])
+    totals["deductions"] = due
+    return {"formSections": [
+        {"key": "employees", "title": f"IR348 employees - {period_label}", "kind": "table", "columns": NZ_EI_COLUMNS,
+         "rows": table},
+        {"key": "deductions", "title": "Employer deductions (IR345)", "kind": "fields", "rows": deductions,
+         "note": "Paid to Inland Revenue by the 20th of the next month (15 January for December); payments are "
+                 "recorded under Payroll -> Compliance Centre -> New Zealand -> Remittances."}],
+        "warnings": warnings, "totals": totals}
+
+
+IR349_COLUMNS = [["payDate", "Payday", "text"], ["version", "Amendment", "text"], ["status", "Status", "text"],
+                 ["employee", "Employee", "text"], ["field", "Figure", "text"], ["before", "Filed", "currency"],
+                 ["after", "Corrected", "currency"], ["change", "Change", "currency"]]
+NZ_EI_LABELS = {"grossEarnings": "Gross earnings", "payeIncludingAcc": "PAYE incl. ACC", "studentLoan": "Student loan",
+                "ksEmployee": "KiwiSaver - employee", "ksEmployerNet": "KiwiSaver - employer net", "esct": "ESCT",
+                "childSupport": "Child support"}
+
+
+def nz_ir349_sections(amendments: list, period_label: str) -> dict:
+    """IR349 amended Employment Information for the month's paydays: each amendment filing compared with the filing it
+    corrects, figure by figure. amendments: [{payDate, version, status, changes: [{employee, field, before, after}]}]."""
+    rows = []
+    for a in amendments:
+        for c in a["changes"]:
+            rows.append({"payDate": a["payDate"], "version": f"v{a['version']}", "status": a["status"],
+                         "employee": c["employee"], "field": NZ_EI_LABELS.get(c["field"], c["field"]),
+                         "before": money(c["before"]), "after": money(c["after"]),
+                         "change": money(c["after"] - c["before"])})
+    warnings = [] if amendments else [warning("INFO", "NZ_NO_AMENDMENTS",
+                                              f"No payday filing was amended for {period_label}: no IR349 is needed.")]
+    return {"formSections": [{"key": "amendments", "title": f"Amended Employment Information - {period_label}",
+                              "kind": "table", "columns": IR349_COLUMNS, "rows": rows,
+                              "note": "An amendment replaces the figures filed for that payday; file it in myIR."}],
+            "warnings": warnings, "totals": {"amendments": len(amendments), "changes": len(rows)}}
+
+
+def nz_ir346k_sections(employee: dict, tax: dict, kiwisaver: dict) -> dict:
+    """IR346K new employee details and KiwiSaver: start date, tax code and the KiwiSaver position on the first pay."""
+    rows = [
+        {"key": "employee", "label": "Employee", "value": employee["name"]},
+        {"key": "ird", "label": "IRD number", "value": tax.get("irdMasked") or NOT_RECORDED},
+        {"key": "started", "label": "Start date", "value": employee.get("started") or NOT_RECORDED},
+        {"key": "taxCode", "label": "Tax code", "value": tax.get("taxCode") or NOT_RECORDED},
+        {"key": "declaration", "label": "IR330 received", "value": tax.get("declaredOn") or NOT_RECORDED},
+    ]
+    ks_rows = [
+        {"key": "membership", "label": "KiwiSaver status", "value": kiwisaver.get("membership") or NOT_RECORDED},
+        {"key": "route", "label": "How they joined", "value": kiwisaver.get("route") or NOT_RECORDED},
+        {"key": "employeeRate", "label": "Employee rate %", "value": kiwisaver.get("employeeRate") or NOT_RECORDED},
+        {"key": "employerRate", "label": "Employer rate %", "value": kiwisaver.get("employerRate") or NOT_RECORDED},
+        {"key": "optOut", "label": "Opt-out window", "value": kiwisaver.get("optOutWindow") or "Not applicable"},
+    ]
+    who = [{"employeeId": employee.get("id"), "employeeName": employee["name"]}]
+    warnings = []
+    if not tax.get("taxCode"):
+        warnings.append(warning("WARNING", "NZ_TAX_PROFILE_MISSING", f"No tax profile (tax code) is held for "
+                                f"{employee['name']}. Add it under {NZ_EMPLOYEE_FIX}.", who))
+    elif not tax.get("irdMasked"):
+        warnings.append(warning("WARNING", "NZ_IRD_MISSING", f"No IRD number is on file for {employee['name']}. Add it "
+                                f"under {NZ_EMPLOYEE_FIX}.", who))
+    if not kiwisaver.get("membership"):
+        warnings.append(warning("WARNING", "NZ_KIWISAVER_MISSING", f"No KiwiSaver election is held for "
+                                f"{employee['name']}. Add it under {NZ_KIWISAVER_FIX}.", who))
+    return {"formSections": [
+        {"key": "employee", "title": "New employee", "kind": "fields", "rows": rows,
+         "note": "Reported to Inland Revenue in the Employee Details filed with the first payday."},
+        {"key": "kiwisaver", "title": "KiwiSaver", "kind": "fields", "rows": ks_rows,
+         "note": "An automatically enrolled employee may opt out from day 14 to day 56 of employment (IR: KS10)."}],
+        "warnings": warnings}
+
+
+KS_COLUMNS = [["employee", "Employee", "text"], ["status", "Status", "text"], ["ksBase", "KiwiSaver pay", "currency"],
+              ["employeeRate", "Employee %", "text"], ["ksEmployee", "Employee", "currency"],
+              ["employerRate", "Employer %", "text"], ["ksEmployerGross", "Employer gross", "currency"],
+              ["esctRate", "ESCT %", "text"], ["esct", "ESCT", "currency"], ["ksEmployerNet", "Employer net", "currency"]]
+_KS_SUMS = ("ksBase", "ksEmployee", "ksEmployerGross", "esct", "ksEmployerNet")
+
+
+def nz_kiwisaver_sections(rows: list, period_label: str) -> dict:
+    """KiwiSaver deduction, employer contribution and ESCT reconciliation for a month: employer gross = net + ESCT."""
+    table, mismatch, no_rate = [], [], []
+    for r in rows:
+        line = {"employeeId": r["employeeId"], "employee": r["employeeName"], "status": r.get("ksStatus") or NOT_RECORDED,
+                "ksBase": money(r.get("ksBase")), "employeeRate": r.get("ksEmployeeRate") or "-",
+                "ksEmployee": money(r.get("ksEmployee")), "employerRate": r.get("ksEmployerRate") or "-",
+                "ksEmployerGross": money(r.get("ksEmployerGross")), "esctRate": r.get("esctRate") or "-",
+                "esct": money(r.get("esct")), "ksEmployerNet": money(r.get("ksEmployerNet"))}
+        table.append(line)
+        if abs(line["ksEmployerGross"] - line["ksEmployerNet"] - line["esct"]) > 0.01:
+            mismatch.append(r)
+        if line["ksEmployerGross"] and not r.get("esctRate"):
+            no_rate.append(r)
+    totals = {k: money(sum(r[k] for r in table)) for k in _KS_SUMS}
+    if table:
+        table.append(_total_row(table, _KS_SUMS, blanks=("status", "employeeRate", "employerRate", "esctRate")))
+    warnings = []
+    if mismatch:
+        warnings.append(warning("WARNING", "NZ_KS_GROSS_MISMATCH", f"Employer KiwiSaver gross is not net + ESCT for "
+                                f"{names(mismatch)}; check the payslips before filing."))
+    if no_rate:
+        warnings.append(warning("WARNING", "NZ_ESCT_RATE_MISSING", f"No ESCT rate is recorded for {names(no_rate)}. Add "
+                                f"it under {NZ_KIWISAVER_FIX}.", no_rate))
+    if not rows:
+        warnings.append(no_pay("New Zealand", period_label))
+    return {"formSections": [{"key": "employees", "title": f"KiwiSaver and ESCT - {period_label}", "kind": "table",
+                              "columns": KS_COLUMNS, "rows": table,
+                              "note": "Employee deductions, employer contributions and ESCT are paid to Inland "
+                                      "Revenue with the month's employer deductions."}],
+            "warnings": warnings, "totals": totals}
+
+
+ACC_COLUMNS = [["employee", "Employee", "text"], ["ird", "IRD number", "text"],
+               ["liable", "Liable earnings", "currency"], ["levy", "Earners' levy deducted", "currency"],
+               ["capped", "Reached the maximum", "text"]]
+
+
+def nz_acc_sections(rows: list, cap: float, year_label: str, classification_unit) -> dict:
+    """ACC earners' levy earnings support for the tax year: liable earnings per employee (up to the maximum), the
+    levy deducted through PAYE, and the employer's classification unit for the employer levy."""
+    table = [{"employeeId": r["employeeId"], "employee": r["employeeName"], "ird": r.get("irdMasked") or NOT_RECORDED,
+              "liable": money(r.get("accLiable")), "levy": money(r.get("accLevy")),
+              "capped": "Yes" if r.get("accCapped") else "No"} for r in rows]
+    totals = {k: money(sum(r[k] for r in table)) for k in ("liable", "levy")}
+    if table:
+        table.append(_total_row(table, ("liable", "levy"), blanks=("ird", "capped")))
+    warnings = [] if classification_unit else [warning(
+        "WARNING", "NZ_ACC_CU_MISSING", f"Your ACC classification unit isn't recorded. Add it under {NZ_EMPLOYER_FIX}.")]
+    if not rows:
+        warnings.append(no_pay("New Zealand", year_label))
+    return {"formSections": [
+        {"key": "employer", "title": "Employer", "kind": "fields", "rows": [
+            {"key": "cu", "label": "ACC classification unit", "value": classification_unit or NOT_RECORDED},
+            {"key": "cap", "label": "Maximum liable earnings per employee", "value": money(cap), "type": "currency"},
+            {"key": "liable", "label": "Total liable earnings", "value": totals["liable"], "type": "currency"}]},
+        {"key": "employees", "title": f"Liable earnings - {year_label}", "kind": "table", "columns": ACC_COLUMNS,
+         "rows": table, "note": "Inland Revenue passes these earnings to ACC, which invoices the employer levy; the "
+                                "earners' levy is deducted through PAYE."}],
+        "warnings": warnings, "totals": totals}
