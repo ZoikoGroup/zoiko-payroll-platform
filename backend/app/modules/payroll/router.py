@@ -2414,6 +2414,8 @@ def get_payslip(
     data, item, run = service.get_payslip_by_id(db, payslip_id, current_user.organization_id)
     if _normalize_payslip_country(data.get("country")) == "UK":
         data["ukPayslip"] = service.uk_payslip_details(db, item, run)
+    elif _normalize_payslip_country(data.get("country")) == "US":
+        data["usPayslip"] = service.us_payslip_details(db, item, run)
     _payslip_audit(db, current_user, "viewed", [item.id])
     return data
 

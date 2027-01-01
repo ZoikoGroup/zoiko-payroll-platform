@@ -302,6 +302,11 @@ def test_06b_uk_payslip_has_the_uk_layout(client, headers):
     # Other countries' payslips carry no UK block.
     r = client.get(f"/api/payroll/payslips/{_STATE['items']['IN'].id}", headers=headers)
     assert r.json().get("ukPayslip") is None
+    # A US payslip carries its own block (ZP-US-PSL-001): work state, pay frequency, year to date; never the SSN.
+    r = client.get(f"/api/payroll/payslips/{_STATE['items']['US'].id}", headers=headers)
+    us = r.json()["usPayslip"]
+    assert r.json().get("ukPayslip") is None and set(us["ytd"]) == {"gross", "taxes", "deductions", "net"}
+    assert "ssn" not in str(us).lower()
 
 
 def test_07_bank_files_are_one_per_country_in_its_own_currency(client, headers):

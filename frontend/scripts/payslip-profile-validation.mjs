@@ -112,5 +112,31 @@ check("UK view uses the organisation's logo and Powered by", ukView.includes("<O
   && ukView.includes("organisationLogo(org)"));
 check("UK payslip opens its own view", stub.includes("<UKPayslipView") && stub.includes('isUk && payslip.status !== "Failed"'));
 
+// US payslip (ZP-US-PSL-001 wireframe, 2027-01-01): its own view, the same rows, disclosures and refusals as the US PDF; never the SSN.
+const usps = await import(pathToFileURL(resolve(SRC, "modules/payroll/PaySlips/usPayslip.js")).href);
+const usSpec = { basicPay: 6000, hra: 0, specialAllowance: 250, allowanceItems: [{ label: "Remote work stipend", amount: 100 }], overtime: 337.5,
+  overtimeCalculation: { hourlyRate: "37.50", lines: [{ hours: "6.00", multiplier: "1.5", amount: "337.50" }] }, additionalCompensation: 0,
+  salary: 6687.5, federalIncomeTax: 812.4, socialSecurity: 414.63, medicare: 96.97, stateIncomeTax: 401.25, localTax: 0,
+  stateDisabilityInsurance: 80.25, stateProgramDeductions: 0, employeePension: 200, totalDeductions: 2005.5, netPay: 4682, ssn: "123-45-6789" };
+const usd = (n) => `$${Number(n).toFixed(2)}`;
+const usTax = usps.taxRows(usSpec, { workState: "CA" });
+const usAll = usps.reconcile(usps.earningRows(usSpec), usTax, usps.deductionRows(usSpec), usSpec, usd);
+check("US earnings with overtime hours and rate", eq(usAll.earnings.map((r) => r.label), ["Regular salary", "Remote work stipend", "Overtime (1.5×)"])
+  && usAll.earnings[2].hours === 6 && usAll.earnings[2].rate === 56.25 && usAll.earnings[0].amount === 6250);
+check("US taxes named with the work state", eq(usTax.map((r) => r.label),
+  ["Federal income tax", "Social Security", "Medicare", "State income tax — CA", "State disability insurance — CA"]) && usAll.problems.length === 0);
+check("US deductions", eq(usAll.deductions.map((r) => r.label), ["Retirement plan (employee)"]));
+const usShort = usps.reconcile(usps.earningRows(usSpec), usTax, usps.deductionRows(usSpec), { ...usSpec, salary: 6700, totalDeductions: 2010, netPay: 4690 }, usd);
+check("US shortfall named Other pay / Other deductions", usShort.earnings.at(-1).label === "Other pay" && usShort.deductions.at(-1).label === "Other deductions");
+check("US net that does not follow is refused", usps.reconcile(usps.earningRows(usSpec), usTax, usps.deductionRows(usSpec), { ...usSpec, netPay: 4000 }, usd)
+  .problems.some((m) => m.includes("but the net pay is $4000.00")));
+check("US old combined withholding shows as federal", usps.taxRows({ tds: 900 }, {})[0].amount === 900);
+check("US disclosures follow the data", usps.disclosures(usSpec, { workState: "CA" }).length === 1
+  && usps.disclosures({}, { workState: "TX" })[0] === "Texas has no state income tax on wages." && usps.disclosures({}, { workState: "NY" }).length === 0);
+const usView = readFileSync(resolve(SRC, "modules/payroll/PaySlips/USPayslipView.jsx"), "utf-8");
+check("US view: organisation logo, Powered by, no SSN", usView.includes("<OrgIdentity") && usView.includes("<PoweredBy")
+  && !/ssn|SSN/.test(usView.replace(/SSN is never shown/g, "")));
+check("US payslip opens its own view", stub.includes("<USPayslipView"));
+
 if (failures.length) { console.error(`payslip-profile validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("payslip-profile validation passed");

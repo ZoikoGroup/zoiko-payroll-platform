@@ -35,7 +35,8 @@ PINNED = {
     # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
     # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
     # the golden-text countries and did not change.
-    "US": "8f0334352399843c359993dedfd789611eb162bc0a1bd630961b7291bac47b7f",
+    # US re-recorded 2027-01-01: its own layout (ZP-US-PSL-001 wireframe, us_payslip_pdf.py, US Letter) with the organisation's logo.
+    "US": "d6f9f16fd70845e8b55fb9f4632858ffe2be83f259d31bb1a179275735a068af",
     "DE": "a6544cae28be9b15703c3c490de275920c1c6d51d085f9379aeee52434c8237c",
     # HK / SG re-recorded 2026-12-03 (venu merge): Payment Mode names their rail
     # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".

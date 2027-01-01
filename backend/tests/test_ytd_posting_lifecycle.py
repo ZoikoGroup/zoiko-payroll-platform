@@ -193,11 +193,13 @@ def _pdf_text(db, org, country, compliance_fields):
     return "".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf)).pages)
 
 
-def test_us_payslip_pdf_prints_only_the_last_four_ssn_digits(db, organization):
-    """California Labor Code §226(a)(7): "only the last four digits of their
-    social security number"."""
+def test_us_payslip_pdf_prints_the_employee_id_and_never_the_ssn(db, organization):
+    """California Labor Code §226(a)(7) allows "only the last four digits of their social security number or an employee
+    identification number other than a social security number". The US layout (ZP-US-PSL-001, 2027-01-01) prints the
+    employee ID and no part of the SSN."""
     text = _pdf_text(db, organization, "US", {"ssn": "123-45-6789", "w4_filing_status": "SINGLE"})
-    assert "XXX-XX-6789" in text and "123-45-6789" not in text
+    assert "Employee ID:" in text
+    assert "123-45-6789" not in text and "XXX-XX-6789" not in text and "SSN" not in text
 
 
 def test_uk_ni_number_is_masked_on_the_pdf(db, organization):

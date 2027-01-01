@@ -13,6 +13,7 @@ import { getPayslipById } from "../../../service/payrollService";
 import MexicoRecibo from "./MexicoRecibo";
 import IndiaPayslipView from "./IndiaPayslipView";
 import UKPayslipView from "./UKPayslipView";
+import USPayslipView from "./USPayslipView";
 
 const printStyles = `
 @media print {
@@ -118,6 +119,10 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
   // United Kingdom (ZP-UK-PSL-001): its own payslip, the same zones and figures as the UK PDF. A blocked payslip keeps the view below.
   if (isUk && payslip.status !== "Failed") {
     return <UKPayslipView payslip={payslip} onClose={onClose} company={company} />;
+  }
+  // United States (ZP-US-PSL-001): its own earnings statement, the same zones and figures as the US PDF. A blocked payslip keeps the view below.
+  if (String(payslip.country || payslip.countryCode || "").toUpperCase() === "US" && payslip.status !== "Failed") {
+    return <USPayslipView payslip={payslip} onClose={onClose} company={company} />;
   }
 
   const companyName = company?.name?.trim() || "Company name not set";

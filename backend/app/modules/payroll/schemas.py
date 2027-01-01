@@ -1705,6 +1705,9 @@ class PayslipItemResponse(BaseModel):
     # category, tax period/year, employer PAYE/Accounts Office refs and
     # tax-year-to-date totals — see service.uk_payslip_details.
     ukPayslip: Optional[dict] = None
+    # US payslips only (ZP-US-PSL-001): work state, pay frequency, employer phone and calendar-year-to-date totals —
+    # see service.us_payslip_details. Never the SSN.
+    usPayslip: Optional[dict] = None
     netPay:             Decimal
     bankName:           Optional[str] = None
     bankAccount:        Optional[str] = None

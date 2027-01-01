@@ -46828,6 +46828,8 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     country = _normalize_country(data.get("country"))
     if country == "UK":
         return _render_uk_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
+    if country == "US":
+        return _render_us_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
     # Mexico (Recibo de nómina v2.0): its own document — the default layout
     # below is India's (HRA, LOP, NEFT) and has no CFDI / payment states.
     if country == "MX" or (item.country_code or "").upper() == "MX":
@@ -47424,6 +47426,55 @@ def uk_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
     }
 
 
+_US_TAX_COLUMNS = ("tds", "social_security", "medicare", "state_disability_insurance", "state_program_deductions")
+
+
+def us_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
+    """What a US payslip shows beyond the generic figures (ZP-US-PSL-001, 2027-01-01) — shared by the PDF and the
+    single-payslip API: work state and locality, pay frequency, the employer's support phone, and this employee's totals
+    for the calendar year of the pay date (approved-or-later US runs paid earlier that year, plus this payslip). Taxes are
+    federal / state / local income tax, Social Security, Medicare and state disability / programme contributions; the
+    other deductions are the rest of total deductions. The SSN is never included."""
+    from app.modules.organizations.models import Organization
+
+    employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == item.employee_id).first()
+    org = db.query(Organization).filter(Organization.id == item.organization_id).first()
+    year_start = date(run.pay_date.year, 1, 1)
+    earlier = (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(
+            PayslipItem.employee_id == item.employee_id,
+            PayslipItem.organization_id == item.organization_id,
+            PayslipItem.id != item.id,
+            PayslipItem.status != PayslipStatus.FAILED.value,
+            PayrollRun.status.in_(_UK_YTD_RUN_STATUSES),
+            PayrollRun.pay_date >= year_start,
+            PayrollRun.pay_date <= run.pay_date,
+            sa_func.upper(sa_func.coalesce(PayslipItem.country_code, "")) == "US",
+        )
+        .all()
+    )
+    rows = [*earlier, item]
+
+    def total(column):
+        return round(sum(float(getattr(p, column, None) or 0) for p in rows), 2)
+
+    taxes = round(sum(total(c) for c in _US_TAX_COLUMNS), 2)
+    deductions = round(total("total_deductions") - taxes, 2)
+    return {
+        "workState": (getattr(item, "work_state", None) or getattr(employee, "work_state", None) or "").strip() or None,
+        "workLocality": (getattr(item, "work_locality", None) or getattr(employee, "work_locality", None) or "").strip() or None,
+        "payFrequency": (getattr(employee, "pay_frequency", None) or "").strip() or None if employee else None,
+        "employerPhone": (getattr(org, "phone", None) or "").strip() or None if org else None,
+        "calendarYear": run.pay_date.year,
+        "periodStart": run.period_start.isoformat(),
+        "periodEnd": run.period_end.isoformat(),
+        "payDate": run.pay_date.isoformat(),
+        "ytd": {"gross": total("gross_pay"), "taxes": taxes, "deductions": max(0.0, deductions), "net": total("net_pay")},
+    }
+
+
 def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run: PayrollRun,
                                  company_name: str, company_address: str) -> bytes:
     """The UK payslip (uk_payslip_pdf.py, ZP-UK-PSL-001 wireframe, 2027-01-01): the organisation's own logo, tax code /
@@ -47441,6 +47492,28 @@ def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run
             logo_ref=organisation_logo_ref(db, item.organization_id), approved=approved)
     except uk_payslip_pdf.UKPayslipMismatch as exc:
         __import__("logging").getLogger("zoiko").warning("[payslip-pdf] UK payslip %s (organisation %s) refused: its lines do not add up to its totals",
+                       item.id, item.organization_id)
+        raise PayslipTotalsMismatch(str(exc), exc.short) from exc
+
+
+def _render_us_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run: PayrollRun,
+                                 company_name: str, company_address: str) -> bytes:
+    """The US payslip (us_payslip_pdf.py, ZP-US-PSL-001 wireframe, 2027-01-01), US Letter: the organisation's own logo,
+    employer of record and support phone, work state, pay frequency, earnings with hours / rate, employee taxes,
+    deductions, net pay, calendar-year-to-date and the disclosures this payslip's data calls for. Never the SSN. Lines that
+    do not add up refuse the PDF (PayslipTotalsMismatch), as India and the UK."""
+    from app.modules.payroll import us_payslip_pdf
+    from app.modules.payroll.payslip_branding import organisation_logo_ref
+
+    us = us_payslip_details(db, item, run)
+    approved = _status_value(getattr(run, "status", None)) in _UK_YTD_RUN_STATUSES
+    try:
+        return us_payslip_pdf.render(
+            data, us, period_start=run.period_start, period_end=run.period_end, pay_date=run.pay_date,
+            company_name=company_name, company_address=company_address,
+            logo_ref=organisation_logo_ref(db, item.organization_id), approved=approved)
+    except us_payslip_pdf.USPayslipMismatch as exc:
+        __import__("logging").getLogger("zoiko").warning("[payslip-pdf] US payslip %s (organisation %s) refused: its lines do not add up to its totals",
                        item.id, item.organization_id)
         raise PayslipTotalsMismatch(str(exc), exc.short) from exc
 

@@ -236,12 +236,142 @@ def test_uk_pdf_long_payslip_continues_with_page_n_of_m():
     assert all("01 EARNINGS" in page.extract_text() for page in reader.pages if "Project allowance" in page.extract_text())
 
 
+# ── US payslip layout (ZP-US-PSL-001 wireframe, 2027-01-01) ─────────────────────────────────────────────────────
+def _us_data(**over):
+    data = {"id": 9, "employee": "Jordan Rivera", "employeeCode": "ZUS-0012", "bankAccount": "000123456789",
+            "basicPay": 6000, "hra": 0, "specialAllowance": 250, "allowanceItems": [{"label": "Remote work stipend", "amount": 100}],
+            "overtime": 337.5, "overtimeCalculation": {"hourlyRate": "37.50",
+                                                       "lines": [{"band": "OT", "hours": "6.00", "multiplier": "1.5", "amount": "337.50"}]},
+            "additionalCompensation": 0, "salary": 6687.5, "federalIncomeTax": 812.4, "socialSecurity": 414.63, "medicare": 96.97,
+            "stateIncomeTax": 401.25, "localTax": 0, "stateDisabilityInsurance": 80.25, "stateProgramDeductions": 0,
+            "employeePension": 200, "attendanceDeduction": 0, "totalDeductions": 2005.5, "netPay": 4682, "payslipNumber": "PS-US-9",
+            "ssn": "123-45-6789"}
+    data.update(over)
+    return data
+
+
+def _us_details(**over):
+    us = {"workState": "CA", "payFrequency": "Monthly", "employerPhone": "+1 (415) 555-0142", "calendarYear": 2026,
+          "ytd": {"gross": 78250, "taxes": 21042.6, "deductions": 2400, "net": 54807.4}}
+    us.update(over)
+    return us
+
+
+def _us_render(data=None, us=None, **kw):
+    import io
+    from datetime import date
+
+    from pypdf import PdfReader
+
+    from app.modules.payroll import us_payslip_pdf
+    args = dict(period_start=date(2026, 12, 1), period_end=date(2026, 12, 31), pay_date=date(2026, 12, 31),
+                company_name="Zoiko Industries Inc", company_address="500 Market Street, San Francisco, CA 94105", logo_ref=None,
+                approved=True)
+    args.update(kw)
+    pdf = us_payslip_pdf.render(data or _us_data(), us or _us_details(), **args)
+    reader = PdfReader(io.BytesIO(pdf))
+    return reader, pdf, " ".join("\n".join(page.extract_text() for page in reader.pages).split())
+
+
+def test_us_pdf_is_letter_size_with_every_wireframe_zone_and_no_ssn():
+    reader, _pdf, text = _us_render()
+    assert len(reader.pages) == 1
+    box = reader.pages[0].mediabox
+    assert (round(float(box.width)), round(float(box.height))) == (612, 792)      # US Letter
+    for zone in ["ZI", "Zoiko Industries Inc", "EARNINGS STATEMENT", "UNITED STATES / STATE-AWARE PAYSLIP", "EMPLOYER OF RECORD",
+                 "Employer support: +1 (415) 555-0142", "EMPLOYEE", "Jordan Rivera", "Employee ID: ZUS-0012", "Work state: CA",
+                 "PAY PERIOD", "Dec 01 – Dec 31, 2026", "PAY DATE", "Dec 31, 2026", "PAY FREQUENCY", "Monthly",
+                 "01 EARNINGS", "Hours", "Rate", "Regular salary", "$6,250.00", "Remote work stipend", "Overtime (1.5×)", "6.00",
+                 "$56.25", "$337.50", "GROSS PAY", "$6,687.50", "04 NET PAY", "Employee taxes", "($1,805.50)", "($200.00)",
+                 "NET PAY", "$4,682.00 USD", "02 EMPLOYEE TAXES", "Federal income tax", "$812.40", "Social Security", "Medicare",
+                 "05 PAYMENT / YTD", "Direct deposit ****6789", "YTD gross (2026)", "$78,250.00", "YTD employee taxes",
+                 "YTD net pay", "$54,807.40", "State income tax — CA", "State disability insurance — CA",
+                 "TOTAL EMPLOYEE TAXES", "06 DYNAMIC LEGAL DISCLOSURES", "State disability insurance is withheld for CA",
+                 "03 DEDUCTIONS", "Retirement plan (employee)", "TOTAL DEDUCTIONS", "Issued by Zoiko Industries Inc · Powered by",
+                 "Payslip PS-US-9 · Page 1 of 1"]:
+        assert zone in text, zone
+    for hidden in ("123-45-6789", "000123456789", "DRAFT", "SSN", "NEFT", "Rupee"):
+        assert hidden not in text, hidden
+
+
+def test_us_pdf_draft_no_state_tax_disclosure_and_old_combined_withholding():
+    # Texas: no state income tax on wages; a payslip from before the federal / state / local split shows tds as federal.
+    _r, _pdf, text = _us_render(_us_data(federalIncomeTax=0, stateIncomeTax=0, stateDisabilityInsurance=0, tds=1213.65,
+                                         employeePension=0, overtime=0, overtimeCalculation=None, salary=6350,
+                                         totalDeductions=1725.25, netPay=4624.75),
+                                _us_details(workState="TX", employerPhone=None), approved=False)
+    assert "DRAFT" in text and "Texas has no state income tax on wages." in text and "Federal income tax $1,213.65" in text
+    assert "State income tax" not in text and "Overtime" not in text and "Employer support: —" in text
+    assert "03 DEDUCTIONS None this period" in text
+
+
+def test_us_pdf_names_a_shortfall_and_refuses_lines_above_the_totals():
+    import pytest
+
+    from app.modules.payroll.us_payslip_pdf import USPayslipMismatch
+    _r, _pdf, text = _us_render(_us_data(salary=6700, totalDeductions=2010, netPay=4690))
+    assert "Other pay — — $12.50" in text and "Other deductions $4.50" in text
+    with pytest.raises(USPayslipMismatch, match=r"but the net pay is \$4,000.00") as exc:
+        _us_render(_us_data(netPay=4000))
+    assert "Recalculate the payroll run" in str(exc.value)
+    with pytest.raises(USPayslipMismatch, match=r"taxes and deductions on this payslip add up to \$2,005.50, but its total "
+                                                r"deductions are \$1,900.00"):
+        _us_render(_us_data(totalDeductions=1900, netPay=4787.5))
+
+
+def test_us_pdf_draws_the_organisations_own_logo_and_a_long_payslip_runs_on(tmp_path):
+    from PIL import Image as PILImage
+
+    logo = tmp_path / "logo.jpg"
+    PILImage.new("RGB", (400, 120), (30, 60, 140)).save(logo, format="JPEG")
+    reader, _pdf, text = _us_render(logo_ref=str(logo))
+    assert len(reader.pages[0]["/Resources"].get("/XObject") or {}) == 2     # the organisation's logo + Powered-by logo
+    items = [{"label": f"Project stipend {i} with a long descriptive name", "amount": 10} for i in range(80)]
+    reader, _pdf, text = _us_render(_us_data(allowanceItems=items, salary=7387.5, netPay=5382))
+    assert len(reader.pages) > 1 and "Project stipend 79" in text and f"Page 1 of {len(reader.pages)}" in text
+    assert "$5,382.00 USD" in text
+
+
+def test_us_payslip_details_year_to_date_resets_in_january(db, organization):
+    """Calendar-year-to-date from approved US runs paid earlier the same year plus this payslip; January starts again."""
+    from datetime import date
+    from decimal import Decimal as D
+
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    emp = PayrollEmployee(organization_id=organization.id, name="Year Employee", employee_code="YTD-US", country_code="US",
+                          work_state="NY", pay_frequency="Bi-Weekly")
+    db.add(emp)
+    db.flush()
+    items = {}
+    for key, pay_date, status in (("nov", date(2026, 11, 30), "Approved"), ("dec", date(2026, 12, 31), "Draft"),
+                                  ("jan", date(2027, 1, 31), "Draft"), ("draft_oct", date(2026, 10, 31), "Draft")):
+        run = PayrollRun(organization_id=organization.id, period_label=key, period_start=pay_date.replace(day=1),
+                         period_end=pay_date, pay_date=pay_date, status=status)
+        db.add(run)
+        db.flush()
+        item = PayslipItem(payroll_run_id=run.id, employee_id=emp.id, organization_id=organization.id, employee_name=emp.name,
+                           country_code="US", gross_pay=D("1000"), tds=D("100"), social_security=D("62"), medicare=D("14.5"),
+                           total_deductions=D("226.5"), net_pay=D("773.5"))
+        db.add(item)
+        db.flush()
+        items[key] = (item, run)
+    db.commit()
+    dec = service.us_payslip_details(db, *items["dec"])
+    assert dec["ytd"] == {"gross": 2000.0, "taxes": 353.0, "deductions": 100.0, "net": 1547.0}   # Nov (approved) + this Dec
+    assert dec["workState"] == "NY" and dec["payFrequency"] == "Bi-Weekly" and dec["calendarYear"] == 2026
+    assert "ssn" not in str(dec).lower()
+    jan = service.us_payslip_details(db, *items["jan"])
+    assert jan["ytd"]["gross"] == 1000.0 and jan["calendarYear"] == 2027
+
+
 # ── QA BUG-004: every registration country's payslip uses its OWN currency ─────────────────────────────────────
 
 @pytest.mark.parametrize("country", ["TT", "DE", "SE", "HK", "SG", "JP", "NZ", "PL", "MY", "AE", "ES", "IT", "ZA", "CH", "SA", "BR",
-                                     "FR", "IE", "NL", "CA", "AU", "US", "PR", "BB", "KY", "DO", "GY", "JM", "BS"])
+                                     "FR", "IE", "NL", "CA", "AU", "PR", "BB", "KY", "DO", "GY", "JM", "BS"])
 def test_generic_payslip_pdf_uses_the_countrys_own_currency(db, organization, country):
-    """The shared PDF (every country except UK / BE / MX, which have their own documents) prints the country's own
+    """The shared PDF (every country except UK / US / BE / MX, which have their own documents) prints the country's own
     currency symbol on its amounts and its own currency name in the amount in words."""
     from datetime import date
     from decimal import Decimal
