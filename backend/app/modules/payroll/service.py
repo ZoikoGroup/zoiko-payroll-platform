@@ -12671,6 +12671,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "NZ_ACC_EARNINGS": [("employer_info", "Employer Information"), ("acc", "Liable Earnings")],
     # NZ / IE / HK / AE forms P4 (2027-01-01): Hong Kong.
     "HK_IR56M": [("employer_info", "Employer Information"), ("payees", "Payments to Non-Employees")],
+    # NZ / IE / HK / AE forms P5 (2027-01-01): United Arab Emirates.
+    "AE_GPSSA_PENSION": [("employer_info", "Employer Information"), ("totals", "Pension Contributions")],
+    "AE_HEALTH_REGISTER": [("employer_info", "Employer Information"), ("totals", "Health Insurance")],
     "HK_MPF_ENROLMENT": [("employer_info", "Employer Information"), ("enrolment", "MPF Enrolment")],
     "HK_MPF_TERMINATION": [("employer_info", "Employer Information"), ("leavers", "MPF Termination")],
     "IE_PRSI_SCHEDULE": [
@@ -14108,6 +14111,8 @@ _CATALOG_GENERATORS = {
     **{("HK", t): "hk_ya" for t in ("HK_BIR56A", "HK_IR56M")},
     ("HK", "HK_IR56B"): "hk_employee_ya",
     **{("HK", t): "hk_month" for t in ("HK_MPF_ENROLMENT", "HK_MPF_TERMINATION")},
+    # NZ / IE / HK / AE forms P5 (2027-01-01): UAE pension contributions and the health insurance register per month.
+    **{("AE", t): "ae_month" for t in ("AE_GPSSA_PENSION", "AE_HEALTH_REGISTER")},
     # Sweden (Bug 34, 2026-12-16): AGI main statement and pension premiums per month, SLP reconciliation per year.
     **{("SE", t): "se_month" for t in ("SE_AGI_MAIN", "SE_PENSION_PREMIUM")},
     ("SE", "SE_SLP_ANNUAL"): "se_year",
@@ -57296,3 +57301,106 @@ def generate_nz_ir346k(db: Session, organization_id: int, report_template_id: in
         "formSections": built["formSections"], "validation": am.nz_employer_checks(employer) + built["warnings"],
     }
     return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered, actor_id)
+
+
+# United Arab Emirates (NZ / IE / HK / AE forms P5) ─────────────────────────────────────────────────────────────────
+def ae_gpssa_due_date(year: int, month: int) -> date:
+    """Pension contributions for month M: by the 15th of M+1 (a weekend moves on)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, 15))
+
+
+def _ae_employer_ids(ids: dict) -> list:
+    return [("gpssa", "GPSSA employer number", ids.get("gpssa_employer_number")),
+            ("mohre", "MOHRE establishment ID", ids.get("mohre_establishment_id"))]
+
+
+def _ae_employees(db: Session, organization_id: int) -> list:
+    from app.core.authz.scopes import organization_scoped
+
+    return (organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.country_code == "AE")
+            .order_by(PayrollEmployee.name, PayrollEmployee.id).all())
+
+
+def generate_ae_gpssa_pension(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """UAE pension contributions (GPSSA / ADPF / GCC extension, Category A) for one month: each national's
+    contribution salary and shares from the frozen UAE snapshot, joiners and leavers to report, and the payment."""
+    from app.modules.payroll import apac_me_reports as am, statutory_records
+
+    template = _do_month_template(db, report_template_id, "AE_GPSSA_PENSION", "generate_ae_gpssa_pension")
+    start, end, key, label = _apme_month(year, month)
+    items = _apme_items(db, organization_id, "AE", start, end)
+    people = _apme_people(db, organization_id, [i.employee_id for i in items])
+    rows: dict = {}
+    not_covered = set()
+    for i in items:
+        pension = (i.ae_calculation_snapshot or {}).get("pension") or {}
+        scheme = str(pension.get("scheme") or "NONE")
+        if scheme == "NONE":
+            not_covered.add(i.employee_id)
+            continue
+        employee = people.get(i.employee_id)
+        row = rows.setdefault(i.employee_id, {
+            "employeeId": i.employee_id, "employeeName": getattr(employee, "name", None) or f"Employee {i.employee_id}",
+            "scheme": scheme, "member": ((getattr(employee, "compliance_fields", None) or {}).get("gpssa_member_number")),
+            "salary": 0.0, "employee": 0.0, "employerGross": 0.0, "state": 0.0, "employerCash": 0.0})
+        row["salary"] = max(row["salary"], _apme_num(pension.get("salary_used")))
+        row["employee"] += _apme_num(pension.get("employee"))
+        row["employerGross"] += _apme_num(pension.get("employer_gross"))
+        row["state"] += _apme_num(pension.get("government_support"))
+        row["employerCash"] += _apme_num(pension.get("employer_cash"))
+    changes = []
+    for e in _ae_employees(db, organization_id):
+        if str((e.compliance_fields or {}).get("nationality_category") or "").upper() not in ("UAE_NATIONAL",
+                                                                                          "GCC_NATIONAL"):
+            continue
+        if e.date_of_joining and start <= e.date_of_joining <= end:
+            changes.append({"employeeId": e.id, "employeeName": e.name, "employee": e.name, "change": "Joined",
+                            "date": e.date_of_joining.isoformat(), "action": "Register as a new insured person"})
+        if e.date_of_leaving and start <= e.date_of_leaving <= end:
+            changes.append({"employeeId": e.id, "employeeName": e.name, "employee": e.name, "change": "Left",
+                            "date": e.date_of_leaving.isoformat(), "action": "Report the end of service"})
+    name, ids = _apme_employer(db, organization_id)
+    payments = statutory_records.active_records(db, organization_id, "AE_GPSSA_PAYMENT", key)
+    built = am.ae_gpssa_sections(sorted(rows.values(), key=lambda r: (r["employeeName"], r["employeeId"])), changes,
+                                 len(not_covered), payments, label, bool(ids.get("gpssa_employer_number")))
+    t, due = built["totals"], ae_gpssa_due_date(year, month)
+    rendered = _apme_rendered(db, template, {
+        "employer_name": name, "total_salary": t["salary"], "total_employee": t["employee_share"],
+        "total_employer": t["employer_cash"], "total_state": t["state"], "total_due": t["remit"]},
+        {"year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "amountDue": t["remit"],
+        "formDetails": _apme_details(name, _ae_employer_ids(ids), label, due),
+        "formSections": built["formSections"], "validation": built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ae_health_register(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                actor_id: Optional[int] = None) -> GeneratedReport:
+    """UAE health insurance register (Category B) at the end of a month, one table per emirate, from the employees'
+    report-only health insurance fields (no pay effect)."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template = _do_month_template(db, report_template_id, "AE_HEALTH_REGISTER", "generate_ae_health_register")
+    start, end, key, label = _apme_month(year, month)
+    rows = []
+    for e in _ae_employees(db, organization_id):
+        if (e.date_of_joining and e.date_of_joining > end) or (e.date_of_leaving and e.date_of_leaving < end):
+            continue
+        cf = e.compliance_fields or {}
+        rows.append({"employeeId": e.id, "employeeName": e.name, "emirate": str(cf.get("work_emirate") or "").upper(),
+                     "insurer": cf.get("health_insurer"), "policy": cf.get("health_policy_number"),
+                     "member": cf.get("health_member_number"), "from": cf.get("health_effective_date"),
+                     "to": cf.get("health_expiry_date"), "dependants": cf.get("health_dependants"),
+                     "premium": cf.get("health_annual_premium")})
+    built = am.ae_health_sections(rows, end.isoformat())
+    name, ids = _apme_employer(db, organization_id)
+    rendered = _apme_rendered(db, template, {
+        "employer_name": name, "employee_count": built["totals"]["employees"],
+        "total_premium": built["totals"]["premium"]},
+        {"year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": end.isoformat(),
+        "formDetails": _apme_details(name, _ae_employer_ids(ids), f"At {end:%d %B %Y}", "Keep on file; show on "
+                                     "inspection"),
+        "formSections": built["formSections"], "validation": built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)

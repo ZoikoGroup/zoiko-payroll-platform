@@ -4027,6 +4027,37 @@ def generate_ie_rpn_record(
 
 
 # NZ / IE / HK / AE forms P2 (2027-01-01): Ireland payroll submissions, PRSI reconciliation, pension record, EDS.
+# NZ / IE / HK / AE forms P5 (2027-01-01): UAE Category A + B forms.
+@payroll_router.post(
+    "/uae/reports/gpssa-pension", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UAE pension contributions (GPSSA / ADPF) for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ae_gpssa_pension(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ae_gpssa_pension(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/uae/reports/health-register", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UAE health insurance register at the end of a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ae_health_register(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ae_health_register(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
 # NZ / IE / HK / AE forms P3 (2027-01-01): New Zealand Category A + B forms.
 @payroll_router.post(
     "/new-zealand/reports/employment-information", response_model=GeneratedReportResponse, response_model_by_alias=True,

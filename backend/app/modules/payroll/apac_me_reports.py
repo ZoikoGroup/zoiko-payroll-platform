@@ -751,3 +751,131 @@ def hk_mpf_termination_sections(rows: list, period_label: str, notify_by: str) -
                                   ["employer", "Employer", "currency"], ["employee_mc", "Employee", "currency"]],
                               "note": f"Tell the trustee by {notify_by} (the 10th of the month after the last day)."}],
             "warnings": warnings, "totals": {"leavers": len(rows)}}
+
+
+# ── United Arab Emirates (NZ / IE / HK / AE forms P5) ─────────────────────────────────────────────────────────────
+AE_RECORDS_FIX = "Payroll -> Reports -> United Arab Emirates -> Statutory records"
+AE_SCHEMES = {"GPSSA_LAW_57_2023": "GPSSA - Decree-Law 57/2023", "GPSSA_LAW_7_1999": "GPSSA - Law 7/1999",
+              "ADPF_IN_SERVICE": "Abu Dhabi Pension Fund", "ADPF_NEW_MEMBER": "Abu Dhabi Pension Fund (new member)"}
+AE_EMIRATES = {"ABU_DHABI": "Abu Dhabi", "DUBAI": "Dubai", "SHARJAH": "Sharjah", "AJMAN": "Ajman",
+               "UMM_AL_QUWAIN": "Umm Al Quwain", "RAS_AL_KHAIMAH": "Ras Al Khaimah", "FUJAIRAH": "Fujairah"}
+GPSSA_COLUMNS = [["employee", "Employee", "text"], ["scheme", "Scheme", "text"], ["member", "Member no.", "text"],
+                 ["salary", "Contribution salary", "currency"], ["employee_share", "Employee", "currency"],
+                 ["employer_gross", "Employer share", "currency"], ["state", "State share", "currency"],
+                 ["employer_cash", "Employer pays", "currency"], ["remit", "Total to pay", "currency"]]
+_GPSSA_SUMS = ("salary", "employee_share", "employer_gross", "state", "employer_cash", "remit")
+
+
+def ae_scheme_label(scheme: str) -> str:
+    if (scheme or "").startswith("GCC_EXTENSION_"):
+        return f"GCC extension ({scheme.rsplit('_', 1)[-1]})"
+    return AE_SCHEMES.get(scheme, _hk_label(scheme) if scheme else NOT_RECORDED)
+
+
+def ae_gpssa_sections(rows: list, changes: list, not_covered: int, payments: list, period_label: str,
+                      employer_registered: bool) -> dict:
+    """Monthly pension contributions for UAE and GCC nationals: each member's contribution salary, the employee, employer
+    and State shares, the amount to pay, joiners and leavers to report, matched to the payments recorded.
+    rows: [{employeeId, employeeName, scheme, member, salary, employee, employerGross, state, employerCash}]."""
+    table, no_member = [], []
+    for r in rows:
+        line = {"employeeId": r["employeeId"], "employee": r["employeeName"], "scheme": ae_scheme_label(r["scheme"]),
+                "member": r.get("member") or NOT_RECORDED, "salary": money(r.get("salary")),
+                "employee_share": money(r.get("employee")), "employer_gross": money(r.get("employerGross")),
+                "state": money(r.get("state")), "employer_cash": money(r.get("employerCash"))}
+        line["remit"] = money(line["employee_share"] + line["employer_cash"])
+        table.append(line)
+        if not r.get("member"):
+            no_member.append(r)
+    totals = {k: money(sum(r[k] for r in table)) for k in _GPSSA_SUMS}
+    if table:
+        table.append(_total_row(table, _GPSSA_SUMS, blanks=("scheme", "member")))
+    warnings = [] if employer_registered else [warning(
+        "WARNING", "AE_GPSSA_EMPLOYER_MISSING", f"Your GPSSA employer registration number isn't on file. Add it under "
+        f"{EMPLOYER_FIX}.")]
+    if no_member:
+        warnings.append(warning("WARNING", "AE_GPSSA_MEMBER_MISSING", f"No GPSSA member number is on file for "
+                                f"{names(no_member)}. Add it under {EMPLOYEE_FIX}.", no_member))
+    joiners = [c for c in changes if c["change"] == "Joined"]
+    if joiners:
+        warnings.append(warning("INFO", "AE_GPSSA_REGISTER", f"Register {names(joiners)} with the pension fund as new "
+                                "insured employees (see Joiners and leavers)."))
+    paid, balance, result, pay_warnings = payment_check("Pension contributions", totals["remit"], payments, "GPSSA",
+                                                        AE_RECORDS_FIX, period_label)
+    if not rows:
+        warnings.append(warning("INFO", "AE_NO_PENSION_MEMBERS", f"No UAE or GCC national was paid in {period_label}: "
+                                "no pension contributions are due."))
+    return {"formSections": [
+        {"key": "contributions", "title": f"Pension contributions - {period_label}", "kind": "table",
+         "columns": GPSSA_COLUMNS, "rows": table,
+         "note": "The State share is paid by the government; you pay the employee share and your own share. "
+                 f"Expatriates are not covered ({not_covered} paid this month); they get end-of-service gratuity."},
+        {"key": "changes", "title": "Joiners and leavers", "kind": "table", "rows": changes, "columns": [
+            ["employee", "Employee", "text"], ["change", "Change", "text"], ["date", "Date", "text"],
+            ["action", "Report to the fund", "text"]]},
+        {"key": "payment", "title": "Payment to the pension fund", "kind": "fields", "rows": [
+            {"key": "due", "label": "Amount due", "value": totals["remit"], "type": "currency"},
+            {"key": "paid", "label": "Amount paid", "value": paid if paid is not None else NOT_RECORDED,
+             "type": "currency" if paid is not None else None},
+            {"key": "balance", "label": "Balance", "value": balance, "type": "currency" if balance != NOT_RECORDED else None},
+            {"key": "result", "label": "Result", "value": result}]},
+        {"key": "payments", "title": "Payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments)}],
+        "warnings": warnings + pay_warnings, "totals": totals}
+
+
+HEALTH_COLUMNS = [["employee", "Employee", "text"], ["insurer", "Insurer", "text"], ["policy", "Policy no.", "text"],
+                  ["member", "Member no.", "text"], ["from", "Cover from", "text"], ["to", "Cover to", "text"],
+                  ["dependants", "Dependants", "text"], ["premium", "Annual premium", "currency"],
+                  ["status", "Status", "text"]]
+
+
+def ae_health_sections(rows: list, as_of: str) -> dict:
+    """Health insurance register, one table per emirate: insurer, policy and member numbers, cover dates, dependants
+    and premium. rows: [{employeeId, employeeName, emirate, insurer, policy, member, from, to, dependants, premium}]."""
+    by_emirate: dict = {}
+    missing, expired, expiring = [], [], []
+    for r in rows:
+        if not r.get("insurer") or not r.get("policy"):
+            status = "Not recorded"
+            missing.append(r)
+        elif r.get("to") and r["to"] < as_of:
+            status = "Expired"
+            expired.append(r)
+        else:
+            status = "Covered"
+            if r.get("to") and r["to"][:7] <= as_of[:7]:
+                expiring.append(r)
+        by_emirate.setdefault(r.get("emirate") or "", []).append({
+            "employeeId": r["employeeId"], "employee": r["employeeName"], "insurer": r.get("insurer") or NOT_RECORDED,
+            "policy": r.get("policy") or NOT_RECORDED, "member": r.get("member") or NOT_RECORDED,
+            "from": r.get("from") or "-", "to": r.get("to") or "-", "dependants": str(r.get("dependants") or 0),
+            "premium": money(r.get("premium")), "status": status})
+    sections = []
+    for emirate in sorted(by_emirate, key=lambda e: (e == "", e)):
+        table = by_emirate[emirate]
+        table.append(_total_row(table, ("premium",), blanks=("insurer", "policy", "member", "from", "to",
+                                                             "dependants", "status")))
+        title = AE_EMIRATES.get(emirate, "Emirate not recorded")
+        note = ("Dubai requires every employer to insure its employees (DHA)." if emirate == "DUBAI" else
+                "Abu Dhabi requires employers to insure employees and their families (DoH)." if emirate == "ABU_DHABI"
+                else None)
+        sections.append({"key": f"emirate-{emirate or 'none'}", "title": f"Health insurance - {title}", "kind": "table",
+                         "columns": HEALTH_COLUMNS, "rows": table, **({"note": note} if note else {})})
+    no_emirate = [r for r in rows if not r.get("emirate")]
+    warnings = []
+    if missing:
+        warnings.append(warning("WARNING", "AE_HEALTH_MISSING", f"No health insurer or policy is recorded for "
+                                f"{names(missing)}. Add it under {EMPLOYEE_FIX}.", missing))
+    if expired:
+        warnings.append(warning("WARNING", "AE_HEALTH_EXPIRED", f"The health cover of {names(expired)} has ended. Renew "
+                                f"it and update the dates under {EMPLOYEE_FIX}.", expired))
+    if expiring:
+        warnings.append(warning("INFO", "AE_HEALTH_EXPIRING", f"The health cover of {names(expiring)} ends this month."))
+    if no_emirate:
+        warnings.append(warning("WARNING", "AE_EMIRATE_MISSING", f"The emirate of work isn't recorded for "
+                                f"{names(no_emirate)}. Add it under {EMPLOYEE_FIX}.", no_emirate))
+    if not rows:
+        warnings.append(warning("INFO", "AE_NO_EMPLOYEES", "No UAE employee is active on this date."))
+    return {"formSections": sections, "warnings": warnings,
+            "totals": {"employees": len(rows), "premium": money(sum(float(r.get("premium") or 0) for r in rows))}}

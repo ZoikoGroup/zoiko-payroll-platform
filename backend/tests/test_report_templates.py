@@ -5101,3 +5101,79 @@ def test_nz_specimen_forms_ei_ir348_kiwisaver_acc_ir349_and_ir346k(db, organizat
     details = {r["key"]: r["value"] for r in ir346k["formSections"][0]["rows"]}
     assert details["started"] == "2026-11-02"
     assert {"NZ_TAX_PROFILE_MISSING", "NZ_KIWISAVER_MISSING"} <= {w["code"] for w in ir346k["validation"]}
+
+
+def test_ae_specimen_gpssa_pension_and_health_register(db, organization):
+    """NZ / IE / HK / AE forms P5: Mariam (Decree-Law 57/2023, AED 18,000) and Khalid (Law 7/1999, AED 30,000) through the
+    pension contribution report, an expatriate not covered, and the health insurance register per emirate."""
+    from app.modules.payroll import service, statutory_records
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    creator = _make_user(db, "creator_aep5@test.example.com")
+    approver = _make_user(db, "approver_aep5@test.example.com")
+    _make_company(db, organization.id, country="AE")
+    health = {"work_emirate": "DUBAI", "health_insurer": "Daman", "health_policy_number": "POL-1",
+              "health_member_number": "M-1", "health_effective_date": "2026-01-01",
+              "health_expiry_date": "2026-12-31", "health_annual_premium": "4800", "health_dependants": "2"}
+
+    def person(code, name, nationality, joined=date(2024, 1, 1), **cf):
+        e = PayrollEmployee(organization_id=organization.id, employee_code=code, name=name, country_code="AE",
+                            date_of_joining=joined, compliance_fields={"nationality_category": nationality, **cf})
+        db.add(e)
+        db.commit()
+        return e
+
+    mariam = person("AE1", "Mariam Al Nuaimi", "UAE_NATIONAL", gpssa_member_number="G-100", **health)
+    khalid = person("AE2", "Khalid Al Mansoori", "UAE_NATIONAL", joined=date(2026, 11, 3), work_emirate="ABU_DHABI")
+    ravi = person("AE3", "Ravi Kumar", "EXPATRIATE", **{**health, "health_expiry_date": "2026-10-31"})
+    run = PayrollRun(organization_id=organization.id, period_label="Nov 2026", period_start=date(2026, 11, 1),
+                     period_end=date(2026, 11, 30), pay_date=date(2026, 11, 27), status="Approved")
+    db.add(run)
+    db.commit()
+    pensions = {mariam: ("GPSSA_LAW_57_2023", 18000, 1980, 2700, 450, 2250),
+                khalid: ("GPSSA_LAW_7_1999", 30000, 1500, 4500, 750, 3750), ravi: ("NONE", 0, 0, 0, 0, 0)}
+    for e, (scheme, salary, ee, er, state, cash) in pensions.items():
+        db.add(PayslipItem(payroll_run_id=run.id, employee_id=e.id, organization_id=organization.id,
+                           employee_name=e.name, country_code="AE", gross_pay=salary or 12000, net_pay=salary - ee,
+                           employee_pension=ee, employer_pension=cash, ae_calculation_snapshot={"pension": {
+                               "scheme": scheme, "salary_used": str(salary), "employee": str(ee),
+                               "employer_gross": str(er), "government_support": str(state), "employer_cash": str(cash)}}))
+    db.commit()
+
+    def active(report_type):
+        from scripts.seed_statutory_report_templates import _seed_template
+
+        t = _seed_template(db, template_key=report_type.replace("_", "-"), name=report_type, report_type=report_type,
+                           country="AE", reporting_year="2026", document_scope="AGGREGATE",
+                           components=[("employer_info", "Employer Information", [
+                               ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None)])])
+        service.set_report_template_approver(db, t.id, actor_id=approver.id)
+        service.set_report_template_status(db, t.id, "Published", actor_id=creator.id)
+        service.set_report_template_status(db, t.id, "Active", actor_id=creator.id)
+        return t.id
+
+    statutory_records.record(db, organization.id, record_type="AE_GPSSA_PAYMENT", period_key="2026-11",
+                             data={"amount": 9480, "paidDate": "2026-12-10", "reference": "GPSSA-11"})
+    pension = service.generate_ae_gpssa_pension(db, organization.id, active("AE_GPSSA_PENSION"), 2026, 11,
+                                                actor_id=creator.id).rendered_data
+    rows = {r["employee"]: r for r in pension["formSections"][0]["rows"]}
+    assert "Ravi Kumar" not in rows                                  # expatriates are not covered
+    m, k = rows["Mariam Al Nuaimi"], rows["Khalid Al Mansoori"]
+    assert (m["employee_share"], m["employer_cash"], m["state"], m["remit"]) == (1980.0, 2250.0, 450.0, 4230.0)
+    assert (k["employee_share"], k["employer_cash"], k["scheme"]) == (1500.0, 3750.0, "GPSSA - Law 7/1999")
+    assert pension["amountDue"] == 9480.0 and pension["dueDate"] == "2026-12-15"
+    assert {r["key"]: r["value"] for r in pension["formSections"][2]["rows"]}["result"] == "Paid in full"
+    (change,) = pension["formSections"][1]["rows"]
+    assert (change["employee"], change["change"]) == ("Khalid Al Mansoori", "Joined")
+    codes = {w["code"]: w for w in pension["validation"]}
+    assert codes["AE_GPSSA_MEMBER_MISSING"]["employees"] == [{"id": khalid.id, "name": khalid.name}]
+    assert "AE_GPSSA_REGISTER" in codes
+
+    register = service.generate_ae_health_register(db, organization.id, active("AE_HEALTH_REGISTER"), 2026, 11,
+                                                   actor_id=creator.id).rendered_data
+    titles = [s["title"] for s in register["formSections"]]
+    assert titles == ["Health insurance - Abu Dhabi", "Health insurance - Dubai"]
+    dubai = {r["employee"]: r for r in register["formSections"][1]["rows"]}
+    assert dubai["Mariam Al Nuaimi"]["status"] == "Covered" and dubai["Ravi Kumar"]["status"] == "Expired"
+    codes = {w["code"] for w in register["validation"]}
+    assert {"AE_HEALTH_MISSING", "AE_HEALTH_EXPIRED"} <= codes

@@ -97,6 +97,8 @@ import {
   generateHkIr56m,
   generateHkMpfEnrolment,
   generateHkMpfTermination,
+  generateAeGpssaPension,
+  generateAeHealthRegister,
   generateSeAgiMain,
   generateSePensionPremium,
   generateSeSlpAnnual,
@@ -186,6 +188,7 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //                              (the year it ends) / IR346K per employee
 //   hk_ya / hk_month / hk_employee_ya  Hong Kong BIR56A, IR56M per year of assessment / MPF enrolment and termination
 //                              per month / IR56B per employee and year of assessment
+//   ae_month                  UAE pension contributions and health insurance register per month
 //   ie_month / ie_employee    Ireland Revenue monthly statement, monthly return, payment record per month / RPN record
 //   se_month / se_year        Sweden AGI main statement and pension premiums per month / SLP reconciliation per year
 //   sg_year                   Singapore IR8A Appendix 8A (benefits-in-kind) per income year
@@ -554,6 +557,8 @@ export const PERIOD_GENERATORS = {
   HK_IR56M: ["year", (p) => generateHkIr56m(p.reportTemplateId, p.reportingYear)],
   HK_MPF_ENROLMENT: ["month", generateHkMpfEnrolment],
   HK_MPF_TERMINATION: ["month", generateHkMpfTermination],
+  AE_GPSSA_PENSION: ["month", generateAeGpssaPension],
+  AE_HEALTH_REGISTER: ["month", generateAeHealthRegister],
   IE_PRSI_SCHEDULE: ["month", generateIePrsiReconciliation],
   IE_MFF_SCHEDULE: ["month", generateIePensionRecord],
   IE_MONTHLY_RETURN: ["month", generateIeMonthlyReturn],
@@ -846,7 +851,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "nz_month", "nz_year", "hk_ya", "hk_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year", "be_month", "be_quarter", "be_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "nz_month", "nz_year", "hk_ya", "hk_month", "ae_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year", "be_month", "be_quarter", "be_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

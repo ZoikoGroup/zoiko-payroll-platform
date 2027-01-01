@@ -5027,9 +5027,38 @@ def _ae_templates():
     }
 
 
+def _ae_form_templates():
+    """NZ / IE / HK / AE forms P5 (2027-01-01): the UAE Category A + B forms of the 2026 specimen pack, each with its own
+    generator (generate_ae_*). Employer-level boxes only (the Belgium pattern)."""
+    def total(key, label, column="gross_pay", field_type="currency"):
+        return (key, label, field_type, "PAYSLIP_ITEM", column, None)
+
+    return {
+        "AE-GPSSA-PENSION": dict(
+            name="Pension contributions (GPSSA / ADPF)", report_type="AE_GPSSA_PENSION", scope="AGGREGATE",
+            description="Monthly, for UAE and GCC nationals: contribution salary, the employee, employer and State "
+                        "shares, joiners and leavers to report to the fund, and the payment recorded.",
+            components=[_BE_FORM_EMPLOYER, ("totals", "Pension Contributions", [
+                total("total_salary", "Contribution Salary"),
+                total("total_employee", "Employee Share", "employee_pension"),
+                total("total_employer", "Employer Share Paid", "employer_pension"),
+                total("total_state", "State Share"), total("total_due", "Total to Pay")])]),
+        "AE-HEALTH-REGISTER": dict(
+            name="Health insurance register", report_type="AE_HEALTH_REGISTER", scope="AGGREGATE",
+            description="At the end of a month, per emirate: each employee's insurer, policy and member numbers, "
+                        "cover dates, dependants and annual premium (report-only; no pay effect).",
+            components=[_BE_FORM_EMPLOYER, ("totals", "Health Insurance", [
+                total("employee_count", "Employees", field_type="number"),
+                total("total_premium", "Annual Premiums")])]),
+    }
+
+
 def seed_united_arab_emirates(db):
     print("Seeding United Arab Emirates report templates (ZP-AE-ENG-001, Draft)...")
-    return _seed_country(db, "AE", "2026", "MOHRE / GPSSA / ADPF", "ZP-AE-ENG-001 v1.0", _ae_templates())
+    seeded = _seed_country(db, "AE", "2026", "MOHRE / GPSSA / ADPF", "ZP-AE-ENG-001 v1.0", _ae_templates())
+    print("Seeding United Arab Emirates statutory forms (2026 specimen pack, Categories A and B; Draft)...")
+    return seeded + _seed_country(db, "AE", "2026", "GPSSA / ADPF / emirate health authorities",
+                                  "UAE specimen pack 2026, Categories A and B", _ae_form_templates())
 
 
 # Spain ──────────────────────────────────────────────────────────────────────

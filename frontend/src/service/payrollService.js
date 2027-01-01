@@ -2392,6 +2392,13 @@ export const generateNzIr346k = async ({ reportTemplateId, employeeId }) =>
   await api.post("/api/payroll/new-zealand/reports/ir346k", {
     report_template_id: reportTemplateId, employee_id: employeeId,
   });
+// NZ / IE / HK / AE forms P5 (2027-01-01): UAE pension contributions and health insurance register per month.
+const aeMonth = (path) => async (payload) =>
+  await api.post(`/api/payroll/uae/reports/${path}`, {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateAeGpssaPension = aeMonth("gpssa-pension");
+export const generateAeHealthRegister = aeMonth("health-register");
 export const generateIeRpnRecord = async (payload) => {
   return await api.post("/api/payroll/ireland/reports/rpn-record", {
     report_template_id: payload.reportTemplateId,

@@ -17,6 +17,8 @@ from types import SimpleNamespace
 import pytest
 
 AE_KEYS = {"AE-PAYROLL-REGISTER", "AE-PENSION-SUMMARY", "AE-GRATUITY-LIABILITY"}
+# NZ / IE / HK / AE forms P5 (2027-01-01): the two specimen forms, seeded beside them (_ae_form_templates).
+AE_FORM_KEYS = {"AE-GPSSA-PENSION", "AE-HEALTH-REGISTER"}
 EMPLOYEE_SIDE = ("deductions", "tax", "contributions")
 SNAP = "ae_calculation_snapshot"
 
@@ -165,7 +167,7 @@ def test_seed_lands_draft_and_rerun_writes_nothing(db, capsys):
     assert seed.seed_united_arab_emirates in seed.SEED_COMING_SOON_COUNTRIES
     seed.seed_united_arab_emirates(db)
     rows = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "AE").all()
-    assert {r.template_key for r in rows} == AE_KEYS
+    assert {r.template_key for r in rows} == AE_KEYS | AE_FORM_KEYS
     assert {r.status for r in rows} == {"Draft"}
     fields = db.query(ReportTemplateComponentField).count()
     capsys.readouterr()
