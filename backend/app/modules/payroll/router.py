@@ -2901,6 +2901,33 @@ def list_holidays(
     return service.list_holidays(db, current_user.organization_id, year=year, country=country)
 
 
+@payroll_router.get(
+    "/holidays/coverage",
+    summary="Per payroll country: holidays saved for the year and official holidays not in the list (seeds a new year like the list)",
+)
+def holiday_coverage(
+    year: int = Query(..., ge=2000, le=2100),
+    country: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return {"items": service.holiday_coverage(db, current_user.organization_id, year, country)}
+
+
+@payroll_router.post(
+    "/holidays/add-official", response_model=List[HolidayResponse], response_model_by_alias=True,
+    summary="Add the official holidays for a country and year that are not in the list yet (existing rows never change)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def add_official_holidays(
+    year: int = Query(..., ge=2000, le=2100),
+    country: str = Query(..., min_length=2, max_length=3),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.add_official_holidays(db, current_user.organization_id, year, country)
+
+
 @payroll_router.post(
     "/holidays/bulk", response_model=List[HolidayResponse], response_model_by_alias=True,
     summary="Upsert company holidays (create or update by date)",

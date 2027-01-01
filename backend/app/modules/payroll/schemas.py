@@ -1495,6 +1495,8 @@ class AttendanceReadinessResponse(BaseModel):
     # Bug 2 (2027-01-01): undecided days with only a check-in or only a check-out. They block payroll (with the same override).
     clockIncompleteDays: int = 0
     clockIncomplete:     List[AttendanceReadinessClockDay] = Field(default_factory=list)
+    # Phase 5 (2027-01-01): [{country, year}] with no public holidays saved. A note, never a block.
+    holidayGaps:         List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class AttendanceReadinessRequest(BaseModel):

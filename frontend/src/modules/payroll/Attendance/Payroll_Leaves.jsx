@@ -3,7 +3,7 @@ import { BookOpen, Plus, Loader2, X, CheckCircle, Check, Ban } from "lucide-reac
 import { useToast } from "../ToastContext";
 import {
   getEmployeeRoster, getLeaveRecords, getPayrollLeaveRequests, createPayrollLeaveRequest, reviewPayrollLeaveRequest,
-  getPayrollHolidays, upsertPayrollHolidays, deletePayrollHoliday,
+  getPayrollHolidays, upsertPayrollHolidays, deletePayrollHoliday, getHolidayCoverage, addOfficialHolidays,
 } from "../../../service/payrollService";
 import { useAuth } from "../../../context/AuthContext";
 import { useCountryScope } from "../useCountryScope";
@@ -352,6 +352,7 @@ export default function PayrollLeavesPage() {
   const holidayCountry = (scope.country && !scope.isOther ? scope.country : "") || orgCountry || "";
   const jurisdictionCountry = holidayCountry || allHolidays[0]?.country || "";
 
+  const [holidayCoverage, setHolidayCoverage] = useState(null);
   const loadHolidays = useCallback(async () => {
     setHolidaysLoading(true);
     try {
@@ -362,6 +363,13 @@ export default function PayrollLeavesPage() {
       setHolidays([]);
     } finally {
       setHolidaysLoading(false);
+    }
+    // Phase 5 (2027-01-01): "no holidays set" and official holidays not in the list. Never blocks the page.
+    try {
+      const cov = holidayCountry ? await getHolidayCoverage(currentYear, holidayCountry) : null;
+      setHolidayCoverage((cov?.items || cov?.data?.items || [])[0] || null);
+    } catch {
+      setHolidayCoverage(null);
     }
   }, [currentYear, holidayCountry]);
 
@@ -478,6 +486,17 @@ export default function PayrollLeavesPage() {
       addToast?.("Holiday added.", "success");
     } catch (err) {
       addToast?.(err.message || "Failed to add holiday.", "error");
+    }
+  }
+
+  async function handleAddOfficialHolidays() {
+    try {
+      const added = await addOfficialHolidays(currentYear, holidayCountry);
+      const n = Array.isArray(added) ? added.length : (added?.data || []).length;
+      await loadHolidays();
+      addToast?.(`${n} official holiday${n === 1 ? "" : "s"} added. Existing holidays were not changed.`, "success");
+    } catch (err) {
+      addToast?.(err.message || "Failed to add the official holidays.", "error");
     }
   }
 
@@ -598,6 +617,8 @@ export default function PayrollLeavesPage() {
           jurisdictionCountry={jurisdictionCountry}
           onAdd={handleAddHoliday}
           onDelete={handleDeleteHoliday}
+          coverage={holidayCoverage}
+          onAddOfficial={handleAddOfficialHolidays}
         />
       )}
 

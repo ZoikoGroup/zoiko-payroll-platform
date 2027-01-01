@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, CalendarCheck } from "lucide-react";
+import { countryName } from "../Payroll_Employees/employeeImportTemplate";
 
 const WEEKDAY_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const ROWS_COLLAPSED = 8;
@@ -51,9 +52,19 @@ export default function AttendanceReadinessPanel({
 
   const clock = readiness.clockIncomplete || [];
   const clockDays = readiness.clockIncompleteDays || 0;
+  // Phase 5 (2027-01-01): a country with no public holidays saved for the year. A note, never a block.
+  const gaps = readiness.holidayGaps || [];
+  const gapNote = gaps.length > 0 && (
+    <p role="status" data-testid="readiness-holiday-gaps" className="rounded-[14px] border border-info/30 bg-info/10 px-4 py-2 text-[12px] text-foreground">
+      <strong>No public holidays set:</strong> {gaps.map((g) => `${countryName(g.country)} for ${g.year}`).join(", ")}. Every day except the weekly off
+      is treated as a working day there. Add them in Leaves › Holidays.
+    </p>
+  );
 
   if (readiness.incompleteEmployees === 0 && clockDays === 0) {
     return (
+      <div className="space-y-2">
+      {gapNote}
       <div className="rounded-[14px] border border-primary/20 bg-primary/5 px-4 py-3 flex items-start gap-2">
         <CheckCircle2 size={16} className="text-primary mt-0.5 flex-shrink-0" />
         <p className="text-[13px] text-foreground">
@@ -62,6 +73,7 @@ export default function AttendanceReadinessPanel({
             : "None of the selected employees needs attendance recorded for this pay period."}
           <span className="text-foreground-muted"> Weekly off: {offDays}; company holidays excluded.</span>
         </p>
+      </div>
       </div>
     );
   }
@@ -73,6 +85,8 @@ export default function AttendanceReadinessPanel({
   const reasonTooShort = overrideEnabled && overrideReason.trim().length < ATTENDANCE_OVERRIDE_MIN_REASON;
 
   return (
+    <div className="space-y-2">
+    {gapNote}
     <div className={`rounded-[14px] border px-4 py-3 space-y-3 ${blocking ? "border-error/30 bg-error/5" : "border-warning/30 bg-warning/10"}`}>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex items-start gap-2 min-w-0">
@@ -203,6 +217,7 @@ export default function AttendanceReadinessPanel({
           )}
         </div>
       )}
+    </div>
     </div>
   );
 }

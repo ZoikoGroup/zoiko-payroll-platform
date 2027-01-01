@@ -9334,6 +9334,23 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/holidays/add-official",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "add-official",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/holidays/bulk",
    "data_class": "tenant_config",
    "action": "create",
@@ -9341,6 +9358,24 @@
    "principals": [
     "org_admin",
     "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/holidays/coverage",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "coverage",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
    ],
    "scope_level": "tenant",
    "field_classes": [],

@@ -639,6 +639,16 @@ export const getPayrollHolidays = async (year, country) => {
   return await api.get("/api/payroll/holidays", { params: { ...(year ? { year } : {}), ...(country ? { country } : {}) } });
 };
 
+// Phase 5 (2027-01-01): per payroll country, holidays saved for the year and the official ones not in the list.
+export const getHolidayCoverage = async (year, country) => {
+  return await api.get("/api/payroll/holidays/coverage", { params: { year, ...(country ? { country } : {}) } });
+};
+
+// Adds only the official holidays with no row yet; existing holidays (and admin edits) never change.
+export const addOfficialHolidays = async (year, country) => {
+  return await api.post("/api/payroll/holidays/add-official", null, { params: { year, country } });
+};
+
 export const upsertPayrollHolidays = async (holidays, country) => {
   // holidays: [{ date: "2026-01-26", name: "Republic Day" }, ...]
   // country: one of the org's payroll countries; omitted = the org's own.

@@ -40,6 +40,21 @@ check("summary-sheet import builds working days per country", page.includes("con
 check("summary-sheet import no longer skips every org holiday",
   !page.includes("if (holidayDates.has(toLocalDateStr(d))) continue;"));
 
+// Phase 5 (2027-01-01): "no public holidays set" warning and official holidays not in the list, added only on the admin's click.
+const holidaysTab = read("modules/payroll/Attendance/HolidaysTab.jsx");
+const leaves = read("modules/payroll/Attendance/Payroll_Leaves.jsx");
+const panel = read("modules/payroll/PayRollRuns/AttendanceReadinessPanel.jsx");
+check("Holidays tab warns when a country has no holidays for the year", holidaysTab.includes('data-testid="holidays-none-set"')
+  && holidaysTab.includes("No public holidays are set for"));
+check("Holidays tab lists official holidays not in the list with an Add button", holidaysTab.includes('data-testid="holidays-official-missing"')
+  && holidaysTab.includes('data-testid="holidays-add-official"'));
+check("Leaves page loads coverage and adds official holidays", leaves.includes("getHolidayCoverage(currentYear, holidayCountry)")
+  && leaves.includes("addOfficialHolidays(currentYear, holidayCountry)"));
+check("service calls the coverage and add-official routes", service.includes("/api/payroll/holidays/coverage")
+  && service.includes("/api/payroll/holidays/add-official"));
+check("the run panel notes countries with no holidays (never blocks)", panel.includes('data-testid="readiness-holiday-gaps"')
+  && panel.includes("readiness.holidayGaps"));
+
 if (failures.length) {
   console.error(`attendance holiday-country validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

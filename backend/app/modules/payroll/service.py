@@ -30116,44 +30116,73 @@ def ensure_holidays_seeded(db: Session, organization_id: int, year: int, countri
             _seed_holidays_for_country(db, organization_id, country, year)
 
 
-def _seed_holidays_for_country(db: Session, organization_id: int, country: str, year: int) -> List[PayrollHoliday]:
+def official_holidays(db: Session, country: str, year: int) -> tuple:
+    """(category, [(date, name)]) the platform knows for one country and year, without saving anything: Singapore's gazetted dates, a
+    country module's pack holidays, else the rule table above. [] when none is known (a year not yet published: never a guess)."""
     if country == "SG":
-        # Gazetted dates (see _SG_GAZETTED_PUBLIC_HOLIDAYS): a year MOM has
-        # not published yet seeds nothing — never a guessed lunar date.
-        rows = [PayrollHoliday(organization_id=organization_id, country="SG", category="National",
-                               date=date(year, m, d), name=name)
-                for (m, d), name in _SG_GAZETTED_PUBLIC_HOLIDAYS.get(year, ())]
-        for row in rows:
-            db.add(row)
-        db.commit()
-        for row in rows:
-            db.refresh(row)
-        return rows
+        return "National", [(date(year, m, d), name) for (m, d), name in _SG_GAZETTED_PUBLIC_HOLIDAYS.get(year, ())]
     if jurisdiction_hooks.has_module(country):
-        rows = [PayrollHoliday(organization_id=organization_id, country=country, category="Statutory",
-                               date=date.fromisoformat(h["date"]), name=h["name"])
-                for h in jurisdiction_hooks.call(country, "pack_holidays", db, year)]
-        for row in rows:
-            db.add(row)
-        db.commit()
-        for row in rows:
-            db.refresh(row)
-        return rows
-    defaults = _DEFAULT_HOLIDAYS_BY_COUNTRY.get(country, [])
-    if not defaults:
+        return "Statutory", [(date.fromisoformat(h["date"]), h["name"]) for h in jurisdiction_hooks.call(country, "pack_holidays", db, year)]
+    return "National", [(_resolve_holiday_date(d, year), d["name"]) for d in _DEFAULT_HOLIDAYS_BY_COUNTRY.get(country, [])]
+
+
+def _seed_holidays_for_country(db: Session, organization_id: int, country: str, year: int) -> List[PayrollHoliday]:
+    category, official = official_holidays(db, country, year)
+    if not official:
         import logging
         logging.getLogger("zoiko").warning(
             f"[payroll-seed] no default holidays available for country '{country}' — "
             f"org {organization_id} will have zero seeded holidays for {year} until configured manually."
         )
-    rows = []
-    for d in defaults:
-        row = PayrollHoliday(
-            organization_id=organization_id, country=country, category="National",
-            date=_resolve_holiday_date(d, year), name=d["name"],
-        )
+    rows = [PayrollHoliday(organization_id=organization_id, country=country, category=category, date=d, name=name) for d, name in official]
+    for row in rows:
         db.add(row)
-        rows.append(row)
+    db.commit()
+    for row in rows:
+        db.refresh(row)
+    return rows
+
+
+def _holiday_countries_for(db: Session, organization_id: int, country: Optional[str]) -> List[str]:
+    if country:
+        return [_normalize_country(country)]
+    from app.modules.billing.jurisdiction_entitlement import org_payroll_countries
+    return [c for c in (_normalize_country(x) for x in org_payroll_countries(db, organization_id) or []) if c]
+
+
+def holiday_coverage(db: Session, organization_id: int, year: int, country: Optional[str] = None) -> List[dict]:
+    """Phase 5 (2027-01-01): per payroll country, how many holidays are saved for `year` and which of the platform's official holidays
+    are not in the list ({date, name}). Seeds a country/year that has no rows yet, as the Holidays page does. A country with none
+    saved gets noHolidays=True: every day except the weekly off is then a working day. Never blocks anything."""
+    countries = _holiday_countries_for(db, organization_id, country)
+    if countries:
+        ensure_holidays_seeded(db, organization_id, year, countries)
+    out = []
+    for c in countries:
+        saved = {r[0] for r in db.query(PayrollHoliday.date).filter(
+            PayrollHoliday.organization_id == organization_id, PayrollHoliday.country.in_(_country_code_aliases(c)),
+            PayrollHoliday.date >= date(year, 1, 1), PayrollHoliday.date <= date(year, 12, 31)).all()}
+        _category, official = official_holidays(db, c, year)
+        missing = [{"date": d.isoformat(), "name": name} for d, name in sorted(official) if d not in saved]
+        out.append({"country": c, "year": year, "saved": len(saved), "official": len(official), "noHolidays": not saved,
+                    "officialMissing": missing})
+    return out
+
+
+def add_official_holidays(db: Session, organization_id: int, year: int, country: str) -> List[PayrollHoliday]:
+    """Add the official holidays of `country` for `year` that are not in the org's list yet (an admin's click). Existing rows, including
+    admin-edited names and Company holidays, are never changed; only dates with no row at all are added."""
+    c = _normalize_country(country)
+    if c not in _holiday_countries_for(db, organization_id, None):
+        raise BadRequestException(f"{c} is not one of your organization's payroll countries, so holidays can't be added for it.")
+    saved = {r[0] for r in db.query(PayrollHoliday.date).filter(
+        PayrollHoliday.organization_id == organization_id, PayrollHoliday.country.in_(_country_code_aliases(c)),
+        PayrollHoliday.date >= date(year, 1, 1), PayrollHoliday.date <= date(year, 12, 31)).all()}
+    category, official = official_holidays(db, c, year)
+    rows = [PayrollHoliday(organization_id=organization_id, country=c, category=category, date=d, name=name)
+            for d, name in official if d not in saved]
+    for row in rows:
+        db.add(row)
     db.commit()
     for row in rows:
         db.refresh(row)
@@ -42489,6 +42518,7 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
         # They block payroll whatever the attendance-required setting, because a time WAS entered and half of it is missing.
         "clockIncompleteDays": 0,
         "clockIncomplete": [],
+        "holidayGaps": [],
     }
     if period_start and period_end and period_end < period_start:
         raise BadRequestException(
@@ -42554,6 +42584,15 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
     report["clockIncompleteDays"] = len(clock_rows)
     report["clockIncomplete"] = clock_rows[:_ATTENDANCE_REPORT_MAX_EMPLOYEES]
     report["ready"] = not ((settings["required"] and missing_rows) or clock_rows)
+    # Phase 5 (2027-01-01): countries of these employees with no public holidays saved for a year of the period. A note, never a block.
+    countries = sorted({_normalize_country((e.country_code or org_country or "").strip().upper()) for e in employees} - {"", None})
+    years = range(period_start.year, period_end.year + 1)
+    have = {(c, y) for c, y in (
+        (r[0], r[1].year) for r in db.query(PayrollHoliday.country, PayrollHoliday.date).filter(
+            PayrollHoliday.organization_id == organization_id, PayrollHoliday.date >= date(years[0], 1, 1),
+            PayrollHoliday.date <= date(years[-1], 12, 31)).all())}
+    have |= {(_normalize_country(c), y) for c, y in have}
+    report["holidayGaps"] = [{"country": c, "year": y} for c in countries for y in years if (c, y) not in have]
     return report
 
 
