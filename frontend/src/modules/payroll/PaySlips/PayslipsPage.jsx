@@ -176,7 +176,7 @@ export default function PayslipsPage() {
         <LoadError message={error} onRetry={load} />
       ) : (
         <div role="tabpanel" aria-label={tab.label}>
-          {tab.id === "dashboard" && <DashboardTab data={data} goTo={goTo} />}
+          {tab.id === "dashboard" && <DashboardTab data={data} />}
           {tab.id === "management" && <ManagementTab sub={sub} onSub={setSub} data={data} onView={openPayslip} openRequests={openRequests} onOpenRequests={openRequestsPanel} />}
           {tab.id === "distribution" && (
             <DistributionTab sub={sub} onSub={setSub} data={data} initialStatus={params.get("status") || ""} onView={openPayslip} openRequests={openRequests} />

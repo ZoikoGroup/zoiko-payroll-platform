@@ -4,14 +4,13 @@ import {
 } from "recharts";
 import ChartTooltip from "../../../../components/charts/ChartTooltip";
 import {
-  AlertCircle, Ban, CheckCircle2, ClipboardCheck, Clock, Download, Eye, FileText, Mail, PlayCircle, Send, Sparkles,
+  AlertCircle, Ban, CheckCircle2, ClipboardCheck, Clock, Eye, FileText, Mail, Send, Sparkles,
 } from "lucide-react";
 import { LoadError } from "../../../../components/LoadState";
 import { getPayslipSummary } from "../../../../service/payrollService";
 import { formatCurrency, getCountryNameFromCode } from "../../../../utils/currency";
 import { LIFECYCLE, LIFECYCLE_ORDER } from "../payslipLifecycle";
-import DeductionCheckDialog from "../DeductionCheckDialog";
-import { btnGhost, btnPrimary, cardCls, EmptyRow, SectionHeader, selectCls, StatCard } from "../PayslipsUi";
+import { cardCls, EmptyRow, selectCls, StatCard } from "../PayslipsUi";
 
 const PIE_COLORS = {
   [LIFECYCLE.GENERATED]: "#3b82f6", [LIFECYCLE.UNDER_REVIEW]: "#f59e0b", [LIFECYCLE.APPROVED]: "#6366f1",
@@ -26,9 +25,8 @@ const monthLabel = (key) => {
 // Payslip Dashboard — every figure comes from GET /payslips/summary (the
 // organisation's real payslips and runs, filtered on the server). Money is
 // kept per country (= per currency) and never summed across currencies.
-export default function DashboardTab({ data, goTo }) {
+export default function DashboardTab({ data }) {
   const { employees, currencyOf, facets = {}, version } = data;
-  const [deductionCheckOpen, setDeductionCheckOpen] = useState(false);
   const [fy, setFy] = useState("");
   const [month, setMonth] = useState("");
   const [department, setDepartment] = useState("");
@@ -117,20 +115,6 @@ export default function DashboardTab({ data, goTo }) {
           note={`${s?.acknowledged ?? 0} acknowledged · not proof of payment`} />
       </div>
 
-      <div className={`${cardCls} p-5`}>
-        <SectionHeader icon={PlayCircle} title="Quick actions" />
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" className={btnPrimary} onClick={() => goTo("management", "generate")}><PlayCircle size={13} /> Generate payslips</button>
-          <button type="button" className={btnGhost} onClick={() => goTo("management", "review")}><ClipboardCheck size={13} /> Review pending payslips</button>
-          <button type="button" className={btnGhost} onClick={() => goTo("management", "review")}><Send size={13} /> Publish payslips</button>
-          <button type="button" className={btnGhost} onClick={() => goTo("distribution", "email-history", { status: "failed" })}>
-            <Mail size={13} /> Retry failed emails{s?.deliveryFailed ? ` (${s.deliveryFailed})` : ""}
-          </button>
-          <button type="button" className={btnGhost} onClick={() => goTo("reports", "reports")}><Download size={13} /> Download reports</button>
-          <button type="button" className={btnGhost} onClick={() => setDeductionCheckOpen(true)}><ClipboardCheck size={13} /> Check deductions</button>
-        </div>
-      </div>
-
       {s && s.total === 0 ? (
         <div className={cardCls}><EmptyRow icon={FileText} title="No payslips for these filters" /></div>
       ) : s && (
@@ -216,7 +200,6 @@ export default function DashboardTab({ data, goTo }) {
           </ChartCard>
         </div>
       )}
-      {deductionCheckOpen && <DeductionCheckDialog onClose={() => setDeductionCheckOpen(false)} />}
     </div>
   );
 }
