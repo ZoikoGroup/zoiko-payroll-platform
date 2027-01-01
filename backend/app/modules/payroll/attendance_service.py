@@ -23,7 +23,7 @@ MAX_PDF_EMPLOYEES = 1000
 NOT_RECORDED = "NR"          # a past working day without a record; not a saved code, so it is counted beside the codes
 OVERTIME = "OT"
 STATUS_FILTERS = (*calc.CODES, NOT_RECORDED, OVERTIME)
-STATUS_GROUPS = {"PRESENT": ("P", "HD"), "LEAVE": ("L", "UL")}      # the Present and Leave cards count both codes
+STATUS_GROUPS = {"PRESENT": ("P", "HD"), "LEAVE": ("L", "UL"), "OFFDAY": ("HW", "WW")}      # a card's group of codes
 _STATUSES = ("present", "absent", "leave")
 
 
@@ -138,7 +138,9 @@ class _Rules:
         records = list(records)
         worked = {r.date for r in records if O.worked_minutes(r)}
         out: Dict[date, dict] = {}
-        for unit in O.overtime_units(records, ot["rule"], ot["context"]["minimum"], start, end, off, holidays):
+        holiday_work = overtime_service.holiday_work_days(self.db, self.organization_id, employee, ot["context"].get("_rule_row"),
+                                                          records, off, holidays)
+        for unit in O.overtime_units(records, ot["rule"], ot["context"]["minimum"], start, end, off, holidays, holiday_work):
             day = date.fromisoformat(unit["key"])
             if unit["unit"] == "week":
                 week = [day + timedelta(days=i) for i in range(7)]
@@ -188,6 +190,10 @@ def _with_decisions(units: List[dict], employee_id: int, approvals: dict, needs_
     out = []
     for unit in units:
         decision = approvals.get((employee_id, unit["unit"], unit["key"]))
+        if unit.get("preApproved"):               # holiday work chosen as overtime in Day overrides: the choice is the approval
+            out.append({**unit, "status": "approved" if needs_approval else "not_required",
+                        "approvedMinutes": unit["tier1Minutes"] + unit["tier2Minutes"]})
+            continue
         out.append({**unit, "status": (decision.status if decision else "pending") if needs_approval else "not_required",
                     "approvedMinutes": int(decision.approved_minutes or 0) if decision else 0})
     return out
@@ -428,7 +434,7 @@ def attendance_grid(db: Session, organization_id: int, start: date, end: date, *
 # ── PDF ──────────────────────────────────────────────────────────────────
 
 _PDF_LEGEND = ("P full day, HD half day (half-day hours to under expected hours), A absent or under the half-day hours, IN incomplete (a clock time missing), L leave not deducted, UL unpaid leave, H holiday, WO weekly off, "
-               "NR not recorded, + overtime that day")
+               "HW worked on a holiday, WW worked on a weekly off, NR not recorded, + overtime that day")
 
 
 def attendance_grid_pdf(db: Session, organization_id: int, start: date, end: date, **filters) -> bytes:
@@ -482,7 +488,7 @@ def attendance_grid_pdf(db: Session, organization_id: int, start: date, end: dat
                          + (counts(row["totals"]) if final else []))
         table.append(["Present that day / totals"] + [str(days[i]["totals"]["P"] + days[i]["totals"]["HD"]) for i in chunk]
                      + (counts(grid["grand"]) if final else []))
-        widths = [40 * mm] + [5.2 * mm] * len(dates) + ([6.5 * mm] * 8 + [11 * mm, 10 * mm] if final else [])
+        widths = [40 * mm] + [5.2 * mm] * len(dates) + ([4.8 * mm] * (len(calc.CODES) + 1) + [11 * mm, 10 * mm] if final else [])
         story.append(Table(table, colWidths=widths, style=style, repeatRows=1, hAlign="LEFT"))
         if not final:
             story.append(PageBreak())

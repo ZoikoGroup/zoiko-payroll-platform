@@ -139,6 +139,29 @@ function OvertimeRules({ rule, currencies, errors, entitled, standardMinutes, on
             checked={rule.weeklyOvertimeEnabled === true} disabled={off} onChange={(v) => onChange({ weeklyOvertimeEnabled: v })} />
         </div>
 
+        {/* Bug 3 (2027-01-01): the default for work on a public holiday or weekly off that nobody decided in Day overrides. */}
+        <div className="space-y-2 border-t border-border pt-4" data-testid="holiday-work-pay">
+          <div className="flex items-center gap-1">
+            <h3 className="text-[13px] font-bold text-foreground">Work on a holiday or weekly off</h3>
+            <HelpTip text="Hours worked on a public holiday or weekly off are never deducted. Each day can be decided in Attendance › Day overrides; this is the default for days nobody decided. Countries whose law sets a holiday rate (South Africa, UAE) keep that rate." />
+          </div>
+          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Work on a holiday or weekly off is paid as">
+            {[["normal", "Normal working day", "Nothing extra: the salary already covers it. Only hours past the normal day follow the overtime rule."],
+              ["overtime", "Overtime", "Every hour worked that day is overtime at the rate below (still needs approval when Approval required is on, unless chosen in Day overrides)."]].map(([value, label, text]) => {
+              const current = (rule.holidayWorkPay === "overtime" && !off) ? "overtime" : "normal";
+              return (
+                <button key={value} type="button" role="radio" aria-checked={current === value} title={text} data-testid={`holiday-work-pay-${value}`}
+                  disabled={value === "overtime" && off} onClick={() => onChange({ holidayWorkPay: value })}
+                  className={`rounded-[12px] border px-3 py-2 text-left text-[12px] disabled:opacity-50 ${current === value ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground"}`}>
+                  <span className="block font-semibold">{label}</span>
+                  <span className="block max-w-[320px] text-[11px] text-foreground-muted">{text}</span>
+                </button>
+              );
+            })}
+          </div>
+          {off && <p className="text-[11px] text-foreground-muted" data-testid="holiday-work-pay-off">Turn on overtime to pay holiday work as overtime. Until then it is a normal working day.</p>}
+        </div>
+
         <div className="space-y-3 border-t border-border pt-4" data-testid="overtime-rate">
           <div className="flex items-center gap-1">
             <h3 className="text-[13px] font-bold text-foreground">Overtime payment rate per hour</h3>

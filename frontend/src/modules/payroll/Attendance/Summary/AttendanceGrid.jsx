@@ -3,13 +3,14 @@ import { Fragment, memo, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { formatMinutes } from "../overtimeView";
 import EmployeeCalendar from "./EmployeeCalendar";
-import { CODES, cellTitle, codeOf, dayName, leaveDays, matchesFilter, presentDays, shortCounts, sumCells, toneOf, weeksOf } from "./summaryView";
+import { CODES, cellTitle, codeOf, dayName, leaveDays, matchesFilter, offDayWorkDays, presentDays, shortCounts, sumCells, toneOf, weeksOf } from "./summaryView";
 
 const head = "sticky top-0 z-10 bg-surface-muted px-1 py-2 text-center text-[10px] font-bold text-foreground-muted whitespace-nowrap border-b border-border";
 const nameCell = "sticky left-0 z-10 bg-surface px-3 py-1.5 text-left min-w-[190px] max-w-[230px] border-r border-border";
 const num = "px-2 py-1.5 text-center text-[12px] text-foreground whitespace-nowrap";
 const TOTALS = [["P", presentDays, "Present days, half days included"], ["A", (t) => t.A, "Absent days"], ["L", leaveDays, "Leave days, paid and unpaid"],
-  ["H", (t) => t.H, "Holidays"], ["WO", (t) => t.WO, "Weekly off days"], ["NR", (t) => t.NR, "Not recorded"],
+  ["H", (t) => t.H, "Holidays"], ["WO", (t) => t.WO, "Weekly off days"],
+  ["HW", offDayWorkDays, "Days worked on a holiday or weekly off"], ["NR", (t) => t.NR, "Not recorded"],
   ["Hours", (t) => formatMinutes(t.workedMinutes), "Hours worked"], ["OT", (t) => formatMinutes(t.overtimeMinutes), "Overtime hours"]];
 const dayColumns = (days) => [{ key: "all", label: "", indexes: days.map((_, i) => i) }];
 

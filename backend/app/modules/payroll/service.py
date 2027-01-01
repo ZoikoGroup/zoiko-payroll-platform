@@ -29151,6 +29151,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 from app.modules.payroll import short_days as _short_days
                 _short_note = _short_days.run_note(*_short_days.pending_count(
                     db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end))
+                # Bug 3 (2027-01-01): holiday / off-day work and how it was paid (normal working day or overtime).
+                _holiday_note = _short_days.holiday_work_note(
+                    db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end)
+                _short_note = " ".join(t for t in (_short_note, _holiday_note) if t) or None
             # Plan C (2026-12-29): hours worked under the expected day (standard day or category hours, per the Working hours switch).
             # Information only: a shortfall is never deducted.
             _hours_short = None

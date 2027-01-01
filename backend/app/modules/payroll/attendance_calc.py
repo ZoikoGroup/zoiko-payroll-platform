@@ -20,7 +20,9 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Dict, Iterable, List, Optional
 
-CODES = ("P", "HD", "A", "IN", "L", "UL", "H", "WO")
+# HW / WW (Bug 3, 2027-01-01): hours worked on a public holiday / a weekly off. Kept and shown as holiday or off-day work, never
+# judged half or absent, never deducted; Day overrides decides whether the day is paid as a normal working day or as overtime.
+CODES = ("P", "HD", "A", "IN", "L", "UL", "H", "WO", "HW", "WW")
 _DEFAULT_CATEGORY = "full_time"
 
 
@@ -149,7 +151,7 @@ def day_cell(record, day: date, *, category=None, weekly_off: Iterable[int] = (5
     hours = hours or category_hours(category)
     weekly = day.weekday() in set(weekly_off)
     cell = {"code": "", "workedMinutes": 0, "shortMinutes": 0, "halfDay": False, "dayResult": None, "missingClock": None, "leaveType": None, "onHoliday": holiday,
-            "onWeeklyOff": weekly}
+            "onWeeklyOff": weekly, "offDayWork": None}
     if today is not None and day > today:
         return cell
     if record is None:
@@ -172,6 +174,11 @@ def day_cell(record, day: date, *, category=None, weekly_off: Iterable[int] = (5
         cell["dayResult"] = result
         cell["missingClock"] = missing if result == INCOMPLETE else None
         cell["code"] = {FULL: "P", HALF: "HD", BELOW_MINIMUM: "A", INCOMPLETE: "IN"}[result]
+        if holiday or weekly:
+            # Work on a public holiday (wins when both) or a weekly off: holiday / off-day work, paid as Day overrides decides.
+            cell["offDayWork"] = "holiday" if holiday else "weekly_off"
+            cell["code"] = "HW" if holiday else "WW"
+            return cell
         expected = int(hours.get("expectedMinutes") or 0)
         if result != FULL and worked is not None and worked < expected:
             cell["shortMinutes"] = expected - worked                # how far below the full day (shown in the cell details)
@@ -179,7 +186,7 @@ def day_cell(record, day: date, *, category=None, weekly_off: Iterable[int] = (5
 
 
 def empty_totals() -> dict:
-    return {**{c: 0 for c in CODES}, "workedMinutes": 0, "overtimeMinutes": 0}
+    return {**{c: 0 for c in CODES}, "workedMinutes": 0, "overtimeMinutes": 0, "offDayMinutes": 0}
 
 
 def add_cell(totals: dict, cell: dict) -> dict:
@@ -188,4 +195,6 @@ def add_cell(totals: dict, cell: dict) -> dict:
         totals[cell["code"]] += 1
     totals["workedMinutes"] += cell.get("workedMinutes") or 0
     totals["overtimeMinutes"] += cell.get("overtimeMinutes") or 0
+    if cell.get("offDayWork"):
+        totals["offDayMinutes"] += cell.get("workedMinutes") or 0      # of workedMinutes: the part worked on holidays / weekly offs
     return totals

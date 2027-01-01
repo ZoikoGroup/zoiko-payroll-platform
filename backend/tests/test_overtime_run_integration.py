@@ -720,8 +720,68 @@ def test_half_day_tick_and_off_days_follow_the_rule(db, organization):
     e = _employee(db, organization)
     _attend(db, organization, e, [(date(2026, 1, 5), 9), (date(2026, 1, 10), 2)])          # Mon 9 h, Sat 2 h
     db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 5)).one().is_half_day = True; db.commit()
-    assert [(i["date"], i["result"]) for i in S.list_short_days(db, organization.id, PS, PE)["items"]] == [("2026-01-05", "half")]
+    # The Saturday is holiday / off-day work (Bug 3): listed for Normal / Overtime, never deducted.
+    assert [(i["date"], i["result"]) for i in S.list_short_days(db, organization.id, PS, PE)["items"]] == [
+        ("2026-01-05", "half"), ("2026-01-10", "holiday_work")]
     assert _preview(db, organization, e)["unpaidLeaveDays"] == D("0.5")
+
+
+def test_holiday_work_is_a_normal_day_or_overtime_as_chosen(db, organization):
+    """Bug 3 (2027-01-01): 8 h worked on a weekly off (Sat 10 Jan) is kept as off-day work, never deducted. Paid as a normal working day by
+    default (nothing extra: 8 h is not past the normal day); chosen as Overtime in Day overrides, every hour is overtime at the policy
+    rate and the choice is the approval. Full / Half / Unpaid are refused for such a day, Normal / Overtime for a working day."""
+    import pytest
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import short_days as S
+    from app.modules.payroll.overtime_service import list_overtime
+    e = _employee(db, organization)
+    _attend(db, organization, e, [(date(2026, 1, 9), 8), (date(2026, 1, 10), 8)])           # Fri 8 h, Sat (weekly off) 8 h
+    _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    listed = S.list_short_days(db, organization.id, PS, PE)
+    assert [(i["date"], i["result"], i["dayKind"], i["paidAs"], i["choice"]) for i in listed["items"]] == [
+        ("2026-01-10", "holiday_work", "weekly_off", "normal", None)]
+    assert listed["holidayWork"] == 1 and listed["holidayWorkUndecided"] == 1 and listed["holidayWorkDefault"] == "normal"
+    row = _preview(db, organization, e)
+    assert _ot(row) == 0 and row["unpaidLeaveDays"] == 0
+    assert "Holiday / off-day work: 1 day (8 h) paid as a normal working day (nothing extra)." in row["shortDaysNote"]
+    assert "the Policy default (Normal working day) was used" in row["shortDaysNote"]
+
+    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-10", "choice": "overtime"}], "festival shift")
+    row = _preview(db, organization, e)
+    assert _ot(row) == D("2000.00")                                           # 8 h x 250, approved by the choice itself
+    assert row["shortDaysNote"] == "Holiday / off-day work: 1 day (8 h) paid as overtime."
+    [unit] = list_overtime(db, organization.id, PS, PE)["items"]
+    assert (unit["key"], unit["overtimeMinutes"], unit["status"], unit["premium"]) == ("2026-01-10", 480, "approved", "holiday_work")
+
+    for bad in ({"date": "2026-01-10", "choice": "unpaid"}, {"date": "2026-01-09", "choice": "overtime"},
+                {"date": "2026-01-11", "choice": "normal"}):                  # a deduction on an off day; overtime on a working day; no work
+        with pytest.raises(BadRequestException):
+            S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, **bad}])
+    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-10", "choice": "normal"}])
+    assert _ot(_preview(db, organization, e)) == 0
+
+
+def test_holiday_work_policy_default_and_overtime_switched_off(db, organization):
+    """The Policy default pays undecided holiday work as overtime; with approval required it waits for approval (only an explicit choice
+    is the approval). With overtime off, Overtime cannot be chosen and holiday work is a normal day."""
+    import pytest
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import short_days as S
+    from app.modules.payroll.policy.service import get_active_policy
+    e = _employee(db, organization)
+    _attend(db, organization, e, [(date(2026, 1, 10), 6)])                                  # Sat 6 h
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE,
+            holidayWorkPay="overtime")
+    assert get_active_policy(db, organization.id).overtime_rule.holiday_work_pay == "overtime"
+    assert _ot(_preview(db, organization, e)) == D("1500.00")                     # 6 h x 250 by the default
+    _policy(db, organization, approvalRequired=True)
+    assert _ot(_preview(db, organization, e)) == 0                                # the default needs approval when the policy asks
+    _policy(db, organization, enabled=False)
+    assert S.list_short_days(db, organization.id, PS, PE)["items"][0]["paidAs"] == "normal"
+    with pytest.raises(BadRequestException, match="Turn on overtime in Policy"):
+        S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-10", "choice": "overtime"}])
+    with pytest.raises(Exception):
+        _policy(db, organization, holidayWorkPay="double")
 
 
 def test_day_overrides_lock_with_the_run_and_never_hold_approval(db, organization):

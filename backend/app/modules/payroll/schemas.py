@@ -6393,7 +6393,8 @@ class ShortDayDecision(BaseModel):
     """Short days review: the choice for one day worked below the category minimum hours. choice null clears it."""
     employeeId: int
     date: date
-    choice: Optional[Literal["full", "half", "unpaid"]] = None
+    # full / half / unpaid for a deducted working day; normal / overtime for work on a public holiday or weekly off (Bug 3).
+    choice: Optional[Literal["full", "half", "unpaid", "normal", "overtime"]] = None
     reason: Optional[str] = Field(None, max_length=500)
     model_config = ConfigDict(populate_by_name=True)
 

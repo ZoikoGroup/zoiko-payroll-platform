@@ -592,11 +592,13 @@ def test_day_codes_match_what_payroll_counts():
     # The half-day rule (2026-12-31): expected 8 h less 10 min grace = full day; 4 h (minimum) to under that = half day; under 4 h = absent.
     assert code(rec(hours="7.84")) == "P" and code(rec(hours="7.5")) == "HD" and code(rec(hours="4")) == "HD"
     assert code(rec(hours="3.5")) == "A" and code(rec(is_half_day=True)) == "HD" and code(rec(hours="12", is_half_day=True)) == "HD"
-    assert code(rec(hours="2"), sat) == "P" and code(rec(hours="2"), holiday=True) == "P", "work on an off day is never deducted"
+    # Bug 3 (2027-01-01): work on a weekly off / holiday is shown as WW / HW (holiday wins), never half or absent.
+    assert code(rec(hours="2"), sat) == "WW" and code(rec(hours="2"), holiday=True) == "HW", "work on an off day is never deducted"
+    assert code(rec(hours="2"), sat, holiday=True) == "HW"
     assert code(rec(status="absent")) == "A"
     assert [code(rec(status="leave", leave_type=t)) for t in ("paid", "sick", "casual", "unpaid", None)] == ["L", "L", "L", "UL", "UL"]
     assert code(None) == "" and code(None, sat) == "WO" and code(None, holiday=True) == "H"
-    assert code(None, sat, holiday=True) == "H" and code(rec(), sat) == "P", "a saved record wins over an off day"
+    assert code(None, sat, holiday=True) == "H" and code(rec(), sat) == "WW", "a saved record wins over an off day (shown as off-day work)"
     assert code(None, sat, today=mon) == "" and code(None, sat, employed=False) == ""
     short = lambda h: C.day_cell(rec(hours=h), mon, category=cat)["shortMinutes"]
     assert short("7.84") == 0 and short("7.5") == 30, "within the grace time is a full day"

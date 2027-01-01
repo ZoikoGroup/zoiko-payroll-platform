@@ -156,4 +156,25 @@ assert.ok(page.includes("Clock in is missing or not a valid time") && page.inclu
   assert.ok(panel.includes("Missing clock times — payroll can't run") && panel.includes('data-testid="readiness-clock-table"') && panel.includes("clockDays > 0"),
     "the run panel blocks and lists days with a missing clock time");
 }
+// Bug 3 (2027-01-01): work on a public holiday / weekly off is HW / WW: its own codes, a "Holiday / off-day work" card and list lines, hours
+// on working days shown apart, and a Normal / Overtime choice in Day overrides with a Policy default. The upload keeps such rows.
+{
+  const hw = mk("HW", { workedMinutes: 480, offDayWork: "holiday", record: { status: "present", hours: "8" } });
+  const t = V.sumCells([hw, mk("P", { workedMinutes: 480 })]);
+  assert.equal(t.HW, 1); assert.equal(t.offDayMinutes, 480); assert.equal(V.workingDayMinutes(t), 480, "working-day hours leave out holiday work");
+  assert.ok(["HW", "WW"].every((c) => V.CODES.some((x) => x.code === c)));
+  assert.ok(V.matchesFilter(hw, "OFFDAY") && !V.matchesFilter(hw, "PRESENT"), "holiday work has its own filter, not Present");
+  const cards = V.kpiCards({ totals: t, total: 1, chosen: 0, active: 1, periodDays: 2, start: dates[0], end: dates[1] });
+  assert.ok(cards.some((c) => c.id === "offday" && c.filter === "OFFDAY"), "the Holiday / off-day work card shows when there is some");
+  assert.equal(Object.fromEntries(V.summaryList(t))["Worked on a holiday"], 1);
+  const read = (f) => readFileSync(new URL(`../src/modules/payroll/${f}`, import.meta.url), "utf-8");
+  const review = read("Attendance/ShortDaysReview.jsx");
+  assert.ok(review.includes('data-testid="holiday-work-section"') && review.includes('"Normal working day"') && review.includes('"Overtime"')
+    && review.includes("Turn on overtime in Policy to pay holiday work as overtime."), "Day overrides offers Normal / Overtime for holiday work");
+  assert.ok(read("PayrollPolicy/LeaveOvertimeTab.jsx").includes('data-testid="holiday-work-pay"') && read("PayrollPolicy/PayrollPolicyPage.jsx").includes("holidayWorkPay"),
+    "the Policy saves the default for holiday work");
+  assert.ok(read("Attendance/uploadTemplate.js").includes("saved as holiday work") && !read("Attendance/uploadTemplate.js").includes("skipped automatically"),
+    "the upload instructions no longer say holidays are skipped");
+  assert.ok(read("Attendance/uploadParser.js").includes("record.offDayWork"), "a worked holiday row in the upload is kept and flagged");
+}
 console.log("attendance period validation passed");

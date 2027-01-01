@@ -71,7 +71,11 @@ export default function CellDetails({ item, day, cell, manualOn, onSave, onClose
                     <Line name="Incomplete"><span className="text-warning" data-testid="cell-missing-clock">{MISSING_CLOCK_TEXT[cell.missingClock]}. Enter it, or decide the day in Day overrides.</span></Line>
                   )}
                   <Line name="Hours worked">{worksToday ? formatMinutes(cell.workedMinutes) : "Saved without hours"}</Line>
-                  <Line name="Full day">{!worksToday ? "–" : cell.shortMinutes ? `${formatMinutes(cell.shortMinutes)} short of ${formatMinutes(item.rule.expectedMinutes)}` : `Yes (${item.rule.graceMinutes || 0} min grace)`}</Line>
+                  {cell.offDayWork ? (
+                    <Line name="Holiday / off-day work"><span data-testid="cell-off-day-work">Never deducted. Paid as a normal working day or as overtime: choose in Day overrides.</span></Line>
+                  ) : (
+                    <Line name="Full day">{!worksToday ? "–" : cell.shortMinutes ? `${formatMinutes(cell.shortMinutes)} short of ${formatMinutes(item.rule.expectedMinutes)}` : `Yes (${item.rule.graceMinutes || 0} min grace)`}</Line>
+                  )}
                   <Line name="Overtime">{cell.overtimeMinutes ? formatMinutes(cell.overtimeMinutes) : "None"}</Line>
                 </>
               )}

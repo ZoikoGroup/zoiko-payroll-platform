@@ -144,7 +144,7 @@ export default function SummaryTab({ range, employees, country, countryLabel, co
         ) : !grid ? <Skeleton />
           : (
             <div className={`space-y-4 ${loading ? "pointer-events-none opacity-50" : ""}`} aria-busy={loading}>
-              <div className={`grid grid-cols-2 gap-3 md:grid-cols-4 ${grid.totals.IN ? "xl:grid-cols-8" : "xl:grid-cols-7"}`} data-testid="summary-cards">
+              <div className={`grid grid-cols-2 gap-3 md:grid-cols-4 ${["xl:grid-cols-7", "xl:grid-cols-8", "xl:grid-cols-9"][(grid.totals.IN ? 1 : 0) + ((grid.totals.HW || 0) + (grid.totals.WW || 0) ? 1 : 0)]}`} data-testid="summary-cards">
                 {kpiCards({ totals: grid.totals, total: grid.total, chosen: ids.length, active: employees.length, periodDays, start: range.start, end: range.end }).map((c) => <Card key={c.id} card={c} active={Boolean(status) && status === c.filter} onFilter={toggleStatus} />)}
               </div>
               {grid.total === 0 ? (
