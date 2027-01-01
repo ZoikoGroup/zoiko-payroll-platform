@@ -349,6 +349,23 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("Statutory Pay Records has a form PDF", renderer.includes('"UK_STATUTORY_PAY_RECORDS"'));
 }
 
+// Canada Bugs 34-41 (2027-01-01): declarations as form PDFs, T4 / RL-1 / ROE per employee, PD7A per month, and Canada
+// forms show their own sections only.
+{
+  const actions = await import("../src/modules/payroll/Reports/reportActions.js");
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const renderer = read("modules/payroll/Reports/templateReportRenderer.js");
+  for (const t of ["CA_TD1", "CA_TD1_PROVINCIAL", "QC_TP1015_3", "CA_TD1X", "CA_CPT30", "CA_ADDITIONAL_TAX"]) {
+    check(`${t} has a form PDF`, renderer.includes(`"${t}"`));
+  }
+  check("a Canada form shows its own sections only",
+    actions.showsOwnSectionsOnly({ jurisdictionCountry: "CA", renderedData: { formSections: [{ key: "federal", rows: [] }] } }));
+  check("T4 / RL-1 / ROE are per-employee certificates", /"ca_certificate"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes('form.generator === "ca_certificate"') && panel.includes('form.reportType !== "ROE"'));
+  check("PD7A is generated per month", panel.includes('PD7A: ["month"') && panel.includes("generateCaPd7a({")
+    && panel.includes('"ca_pd7a"'));
+}
+
 // Japan (Bug 39, 2026-12-17): the employee declarations per employee and tax year.
 {
   const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");

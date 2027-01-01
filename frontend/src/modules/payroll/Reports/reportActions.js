@@ -18,7 +18,8 @@ export const FORM_COUNTRIES = new Set([...CARIBBEAN_COUNTRIES, "BE", "NZ", "IE",
 export const CENTS_COUNTRIES = new Set([...FORM_COUNTRIES, "UK", "GB", "CA", "US", "AU"]);
 // A UK form that carries its own sections shows those only: the template's fields (the strip at the top) would repeat
 // them, and on a whole-run report list per-employee fields as blank / £0 (Bugs 29-32, 2027-01-01).
-export const showsOwnSectionsOnly = (report) => ["UK", "GB"].includes(report?.jurisdictionCountry)
+// Canada too (Bugs 34-41, 2027-01-01).
+export const showsOwnSectionsOnly = (report) => ["UK", "GB", "CA"].includes(report?.jurisdictionCountry)
   && (report?.renderedData?.formSections || []).length > 0;
 // Reconciliation rows by name, not by their stored key ("grossPay").
 const RECONCILIATION_LABELS = { grossPay: "Gross pay", totalDeductions: "Total deductions", totalNet: "Net pay",

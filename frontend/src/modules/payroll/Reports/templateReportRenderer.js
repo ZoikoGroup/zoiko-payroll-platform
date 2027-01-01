@@ -66,6 +66,8 @@ export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "FPS", "EPS"
   "UK_STATUTORY_PAY_RECORDS",   // Bug 33 (2027-01-01): its records print on a form PDF
   "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A", "CA_RQ_RETURN", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A",
   "CA_T4A_SUMMARY", "CA_TD1_COMBINED",
+  // Canada declarations (Bugs 34/35/39/41, 2027-01-01): what is on the employee record, on a form PDF.
+  "CA_TD1", "CA_TD1_PROVINCIAL", "QC_TP1015_3", "CA_TD1X", "CA_CPT30", "CA_ADDITIONAL_TAX",
   // Australia specimen pack, Categories A and B (2026-12-24).
   "STP", "AU_STP_UPDATE", "AU_STP_FINALISATION", "AU_BAS", "AU_PAYROLL_TAX_RETURN", "AU_PAYDAY_SUPER", "SUPERSTREAM",
   "AU_SG_EXCEPTIONS", "AU_INCOME_STATEMENT", "AU_TFN_DECLARATION",

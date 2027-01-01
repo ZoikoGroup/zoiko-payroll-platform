@@ -113,6 +113,7 @@ import {
   generateChAhvFakAnnual,
   generateChUvgKtgAnnual,
   generateCaEmployeeForm,
+  generateCaPd7a,
   generateGyForm2,
   generateGyForm5,
   generateGyNisSchedule,
@@ -177,6 +178,7 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   uk_employee               one UK P45 / P60 per employee (P60: tax-year end; P45: the employee's leaving date)
 //   uk_eps / uk_tax_month     one UK EPS / PAYE-NIC payment statement per tax month (6th - 5th)
 //   uk_tax_year               one UK statutory pay record, P32 or P11D / P11D(b) per tax year
+//   ca_certificate / ca_pd7a  Canada T4 / RL-1 / ROE per employee (year end; ROE: leaving date) / PD7A per month
 //   ca_year / ca_month        Canada T4 Summary, RL-1 Summary, CPP / EI reconciliation, T4A, T4A Summary per calendar
 //                             year / Revenu Québec source deductions return per month
 //   fr_month / fr_employee    France PAS statement per month / certificat de travail per employee who has left
@@ -391,8 +393,16 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         const emp = (employees || []).find((e) => String(e.id) === String(employeeId));
         return (emp?.dateOfLeaving || emp?.date_of_leaving || new Date().toISOString()).slice(0, 10);
       };
+      // Canada (Bugs 36/37): a T4 / RL-1 covers the calendar year; an ROE runs to the employee's leaving date.
+      const caAsOf = () => {
+        if (form.reportType !== "ROE") return `${startYear || new Date().getFullYear()}-12-31`;
+        const emp = (employees || []).find((e) => String(e.id) === String(employeeId));
+        return (emp?.dateOfLeaving || emp?.date_of_leaving || new Date().toISOString()).slice(0, 10);
+      };
       const report = form.generator === "uk_employee"
         ? await generateUkEmployeeReport({ ...base, asOfDate: ukAsOf() })
+        : form.generator === "ca_certificate"
+        ? await generateUkEmployeeReport({ ...base, asOfDate: caAsOf() })
         : byEmployee[form.generator]
         ? await byEmployee[form.generator](base)
         : byTaxYear[form.generator]
@@ -537,6 +547,12 @@ export const PERIOD_GENERATORS = {
   GY_NIS_F200F3: ["month", generateGyNisF200f3],
   CA_T4_SUMMARY: ["year", generateCaT4Summary],
   CA_RQ_RETURN: ["month", generateCaRqReturn],
+  // Bug 36 (2027-01-01): PD7A is one CRA remittance statement per month (the period's first to last day).
+  PD7A: ["month", ({ reportTemplateId, year, month }) => {
+    const last = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+    const mm = String(month).padStart(2, "0");
+    return generateCaPd7a({ reportTemplateId, periodStart: `${year}-${mm}-01`, periodEnd: `${year}-${mm}-${last}` });
+  }],
   CA_RL1_SUMMARY: ["year", generateCaRl1Summary],
   CA_CPP_EI_RECON: ["year", generateCaCppEiReconciliation],
   CA_T4A: ["year", generateCaT4a],
@@ -810,7 +826,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
   }
 
   const perEmployee = [
-    "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
+    "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "ca_certificate", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "nz_employee", "jp_employee", "sa_employee",
     "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year", "jm_employee_year",
     "za_employee_year", "be_employee_year", "ie_employee_year", "hk_employee_ya",
@@ -851,7 +867,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "nz_month", "nz_year", "hk_ya", "hk_month", "ae_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year", "be_month", "be_quarter", "be_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "nz_month", "nz_year", "hk_ya", "hk_month", "ae_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "ca_pd7a", "us_quarter", "us_year", "za_month", "za_year", "be_month", "be_quarter", "be_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
