@@ -94,6 +94,28 @@ def _loan_plan(employee) -> Optional[str]:
     return None if not plan or plan.upper() in ("NONE", "NO", "0") else plan
 
 
+def _is_postgrad(plan: Optional[str]) -> bool:
+    return bool(plan) and "POSTGRAD" in plan.upper()
+
+
+def loan_plan_name(plan: Optional[str]) -> Optional[str]:
+    """The plan as HMRC names it ("Plan 2", "Postgraduate loan"), never the stored code (UK_PLAN2 / PLAN_2 / UK_POSTGRAD)
+    (Bug 31, 2027-01-01)."""
+    if not plan:
+        return None
+    if _is_postgrad(plan):
+        return "Postgraduate loan"
+    code = plan.upper().replace("UK_", "").replace("_", "").replace(" ", "")
+    return f"Plan {code[4:]}" if code.startswith("PLAN") and code[4:] else plan
+
+
+def _loan_amounts(items, plan: Optional[str]) -> tuple:
+    """(student loan, postgraduate loan) deducted. An employee whose only loan is the Postgraduate Loan has it deducted
+    through the single loan field (engine: study_loan_plan == "UK_POSTGRAD"), so it is a postgraduate amount."""
+    student, postgrad = _money(items, "study_loan_deduction"), _money(items, "postgrad_loan_deduction")
+    return (0.0, round(student + postgrad, 2)) if _is_postgrad(plan) else (student, postgrad)
+
+
 def _previous(records: list) -> tuple:
     """(pay, tax) from the recorded previous employment(s) of the tax year; None when nothing is recorded."""
     if not records:
@@ -107,10 +129,22 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
     """formDetails / formSections in the sample's order (P60 page 4, P45 page 5).
     Every figure is a total of finalized payslips or a value already on the
     employee record; anything not stored says "Not recorded", never 0."""
+    from app.modules.payroll.caribbean_reports import EMPLOYEE_FIX, warning
+
     items = [item for item, _run, _when in rows]
     surname, forenames = _split_name(employee.name)
     tax_code = getattr(employee, "tax_code", None) or None
-    ni_letter = getattr(employee, "ni_category", None) or None
+    ni_letter = (getattr(employee, "ni_category", None) or "").strip().upper() or None
+    form_warnings = []
+    if report_type == "P60" and not ni_letter:
+        # Payroll works out NI for an employee with no category at the standard (category A) rates, so that is the
+        # letter this employment's contributions were worked out under (Bug 31, 2027-01-01).
+        ni_letter = "A"
+        form_warnings.append(warning(
+            "WARNING", "NI_LETTER_NOT_SET",
+            f"{employee.name} has no NI category letter saved, so payroll used the standard category A rates and the "
+            f"P60 shows A. If another letter applies, set it under {EMPLOYEE_FIX} and generate again.",
+            [{"employeeId": employee.id, "employeeName": employee.name}]))
     gross, tax = round(float(sum((income_tax_pay(i) for i in items), Decimal("0"))), 2), _money(items, "tds")
     prev_pay, prev_tax = _previous(records or [])
     refs = ctx["employerReferences"]
@@ -148,9 +182,12 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                       **({"atLel": ni_bands["atLel"], "lelToPt": ni_bands["lelToPt"], "ptToUel": ni_bands["ptToUel"]} if ni_bands
                          else {"atLel": NOT_RECORDED, "lelToPt": NOT_RECORDED, "ptToUel": NOT_RECORDED}),
                       "contributions": _money(items, "ni_employee")}],
-            "note": "LEL = Lower Earnings Limit, PT = Primary Threshold, UEL = Upper Earnings Limit, per pay period.",
+            "note": "LEL = Lower Earnings Limit, PT = Primary Threshold, UEL = Upper Earnings Limit. The amounts are totals "
+                    "for the year: each payslip's pay measured against that pay period's limits.",
         })
         plan = _loan_plan(employee)
+        student_loan, postgrad_loan = _loan_amounts(items, plan)
+        plan_name = None if _is_postgrad(plan) else loan_plan_name(plan)
         sections.append({
             "key": "otherDetails", "title": "Other details", "kind": "rows",
             "rows": [
@@ -158,10 +195,10 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                 {"key": "statutoryPayments", "label": "Statutory payments included in pay above",
                  **({"type": "currency", "value": round(float(statutory_pay), 2)} if statutory_pay else
                     {"value": "Nil" if statutory_pay is not None else NOT_RECORDED})},
-                {"key": "studentLoan", "label": f"Student loan deductions{f' ({plan})' if plan else ''}", "type": "currency",
-                 "value": _money(items, "study_loan_deduction")},
+                {"key": "studentLoan", "label": f"Student loan deductions{f' ({plan_name})' if plan_name else ''}",
+                 "type": "currency", "value": student_loan},
                 {"key": "postgradLoan", "label": "Postgraduate loan deductions", "type": "currency",
-                 "value": _money(items, "postgrad_loan_deduction")},
+                 "value": postgrad_loan},
                 {"key": "employeePension", "label": "Employee pension contributions", "type": "currency",
                  "value": _money(items, "employee_pension")},
                 {"key": "employerNi", "label": "Employer National Insurance (for your records)", "type": "currency",
@@ -189,9 +226,11 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                  "value": NOT_RECORDED if prev_pay is None
                  else ("Nil" if not (prev_pay or prev_tax) else f"Pay £{prev_pay:,.2f} / tax £{prev_tax:,.2f}")},
                 {"key": "studentLoan", "label": "Student loan deductions to continue",
-                 "value": f"Yes ({_loan_plan(employee)})" if _loan_plan(employee) else "No"},
+                 "value": (f"Yes ({loan_plan_name(_loan_plan(employee))})"
+                           if _loan_plan(employee) and not _is_postgrad(_loan_plan(employee)) else "No")},
                 {"key": "postgradLoan", "label": "Postgraduate loan deductions to continue",
-                 "value": "Yes" if getattr(employee, "has_postgrad_loan", False) else "No"},
+                 "value": "Yes" if getattr(employee, "has_postgrad_loan", False) or _is_postgrad(_loan_plan(employee))
+                 else "No"},
             ],
         })
         sections.append({
@@ -208,7 +247,7 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                 {"key": "date", "label": "Date", "value": date.today().isoformat()},
             ],
         })
-    return {"formDetails": details, "formSections": sections}
+    return {"formDetails": details, "formSections": sections, "formWarnings": form_warnings}
 
 
 # ── Phase 4: employer-wide P32 and P11D / P11D(b) (UK/CA reports, 2026-12-18) ─
@@ -237,10 +276,15 @@ def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of, *, ea_cap
     finalized payslips paid in it, the amount due and its due date. EPS
     offsets (Employment Allowance, recovered statutory pay, CIS) are declared
     on the EPS and are not taken off here."""
-    months = {m: {"paye": 0.0, "loans": 0.0, "niEmployee": 0.0, "niEmployer": 0.0, "employees": set()}
+    months = {m: {"paye": 0.0, "loans": 0.0, "niEmployee": 0.0, "niEmployer": 0.0, "employees": set(), "runs": {}}
               for m in range(1, 13)}
-    for item, _run, when in rows:
+    for item, run, when in rows:
         bucket = months[tax_month_of(when)]
+        if run is not None:
+            # Bug 30 (2027-01-01): name the runs paid in the month, so an August run paid on 15 September is found in M06.
+            label = (getattr(run, "period_label", None) or "").strip() or (
+                run.period_start.strftime("%b %Y") if getattr(run, "period_start", None) else f"Run #{run.id}")
+            bucket["runs"].setdefault(run.id, f"{label} (paid {when.day} {when.strftime('%b')})")
         bucket["paye"] += float(item.tds or 0)
         bucket["loans"] += float(item.study_loan_deduction or 0) + float(item.postgrad_loan_deduction or 0)
         bucket["niEmployee"] += float(item.ni_employee or 0)
@@ -264,7 +308,8 @@ def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of, *, ea_cap
         due_date = due_date_of(tax_year, m)
         status = ("Nil" if _round(net) == 0 and not paid else "Paid" if paid >= _round(net) - 0.005
                   else "Part paid" if paid > 0 else "Overdue" if due_date < today else "Due")
-        row = {"taxMonth": f"M{m:02d} (6 {names[m - 1]} – 5 {names[m]})", "employees": len(b["employees"]),
+        row = {"taxMonth": f"M{m:02d} (6 {names[m - 1]} – 5 {names[m]})",
+               "runs": "; ".join(b["runs"].values()) or None, "employees": len(b["employees"]),
                "paye": _round(b["paye"]), "loans": _round(b["loans"]), "niEmployee": _round(b["niEmployee"]),
                "niEmployer": _round(b["niEmployer"]), "nic": _round(nic), "due": _round(due),
                "employmentAllowance": _round(allowance), "netDue": _round(net), "paid": _round(paid),
@@ -275,13 +320,15 @@ def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of, *, ea_cap
             totals[key] += row[key]
         table.append(row)
     totals = {k: _round(v) for k, v in totals.items()}
-    table.append({"taxMonth": "Total for the year", "employees": None, **totals, "dueDate": None, "status": None})
+    table.append({"taxMonth": "Total for the year", "runs": None, "employees": None, **totals, "dueDate": None,
+                  "status": None})
     money = lambda key, label: [key, label, "currency"]
     return {
         "totals": totals,
         "formSections": [{
             "key": "months", "title": "Employer payment record (P32)", "kind": "table",
-            "columns": [["taxMonth", "Tax month", "text"], ["employees", "Employees paid", "number"],
+            "columns": [["taxMonth", "Tax month", "text"], ["runs", "Payroll runs included", "text"],
+                        ["employees", "Employees paid", "number"],
                         money("paye", "PAYE tax"), money("loans", "Student / postgraduate loans"),
                         money("niEmployee", "Employee NI"), money("niEmployer", "Employer NI"),
                         money("nic", "Total Class 1 NIC"), money("due", "Amount due"),
@@ -289,6 +336,8 @@ def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of, *, ea_cap
                         ["dueDate", "Due (electronic)", "date"], money("paid", "Paid"), ["status", "Status", "text"]],
             "rows": table,
             "note": " ".join(filter(None, [
+                "Each payment counts in the tax month (6th to 5th) of its pay date: a run for August paid on "
+                "15 September is in M06, and a run paid in the previous tax year is on that year's P32.",
                 ea_note, "Paid comes from the HMRC payments recorded under Reports → UK statutory records.",
                 "Recovered statutory pay and CIS deductions are claimed on the EPS and are not taken off here."])),
         }],

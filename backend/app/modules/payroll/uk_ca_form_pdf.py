@@ -32,6 +32,7 @@ FORMS = {
     "EPS": ("UK", "EPS", "Employer Payment Summary", False),
     "UK_PAYE_PAYMENT": ("UK", "PAYE / NIC payment", "HMRC liability and payment for the tax month", False),
     "UK_PENSION_AE": ("UK", "Pension", "Auto-enrolment contribution schedule", False),
+    "UK_STATUTORY_PAY_RECORDS": ("UK", "Statutory pay", "SMP, SPP, SAP, ShPP, SPBP and SNCP records", False),   # Bug 33
     "T4": ("CA", "T4", "Statement of remuneration paid", True),
     "CA_T4_SUMMARY": ("CA", "T4 Summary", "Summary of remuneration paid", False),
     "RL1": ("CA", "RL-1", "Employment and other income (Relevé 1)", True),
@@ -256,7 +257,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     """The form-style PDF of one generated UK / Canada report (any status - a
     Superseded or Void report still downloads, marked as such)."""
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
@@ -293,7 +294,13 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     heading = ParagraphStyle("h", parent=body, fontName=bold, fontSize=10, leading=13, spaceBefore=6, spaceAfter=3,
                              textColor=colors.HexColor("#1e3a8a"))
     navy, grey, light = colors.HexColor("#1e3a8a"), colors.HexColor("#9CA3AF"), colors.HexColor("#F3F4F6")
-    width = A4[0] - 28 * mm
+    # A table wider than 10 columns (the P32's 15) goes on a landscape page in a smaller type, so amounts don't wrap
+    # mid-number (Bug 30, 2027-01-01).
+    wide = any(len(s.get("columns") or []) > 10 for s in data.get("formSections") or [] if isinstance(s, dict))
+    page = landscape(A4) if wide else A4
+    tiny = ParagraphStyle("tiny", parent=small, fontSize=6.5, leading=8)
+    tiny_head = ParagraphStyle("tinyhead", parent=head, fontSize=6.2, leading=7.5)
+    width = page[0] - 28 * mm
 
     def p(text, style=body):
         return Paragraph(escape("-" if text in (None, "") else str(text)), style)
@@ -325,8 +332,11 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     grid = TableStyle([("GRID", (0, 0), (-1, -1), 0.4, grey), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                        ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5)])
 
-    def section(name, rows, col_widths, header=False, bold_rows=(), note=None):
+    def section(name, rows, col_widths, header=False, bold_rows=(), note=None, tight=False):
         style = TableStyle(grid.getCommands())
+        if tight:
+            style.add("LEFTPADDING", (0, 0), (-1, -1), 2)
+            style.add("RIGHTPADDING", (0, 0), (-1, -1), 2)
         if header:
             style.add("BACKGROUND", (0, 0), (-1, 0), light)
         for i in bold_rows:
@@ -353,10 +363,20 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
         elif d.get("type") == "currency":
             value = fmt(value)
         details.append((d.get("label") or d.get("key"), value))
+    # UK forms (Bugs 29-32, 2027-01-01): the form's own sections already hold every figure the template lists, so the
+    # template's sections (Employer Information, Earnings, Tax, Year-to-Date, Run Totals ...) are not printed again; the
+    # employer's name and PAYE reference join the identification when the form does not name them.
+    own_sections_only = country == "UK" and bool(data.get("formSections"))
+    if own_sections_only:
+        keys = {d.get("key") for d in data.get("formDetails") or []}
+        extra = [(label, values.get(field)) for key, label, field in (
+            ("employer", "Employer", "employer_name"), ("payeReference", "Employer PAYE reference", "employer_paye_reference"))
+            if key not in keys and values.get(field)]
+        details = details[:1] + extra + details[1:] if per_employee and block.get("employeeName") else extra + details
     kv_section("Identification details", details)
 
     # Template fields, as Super Admin labelled them.
-    for component in (data.get("templateSnapshot") or {}).get("components") or []:
+    for component in [] if own_sections_only else (data.get("templateSnapshot") or {}).get("components") or []:
         pairs = []
         for field in component.get("fields") or []:
             key, value = field.get("fieldKey"), values.get(field.get("fieldKey"))
@@ -370,7 +390,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     def weight(col, kind):
         if col in ("description", "employee", "item", "section", "particulars"):
             return 2.6
-        if col == "taxMonth":
+        if col in ("taxMonth", "runs"):
             return 2.1
         return {"box": 0.6, "block": 0.6, "no": 0.5, "employees": 1.2}.get(col, 1.2 if kind != "text" else 1.5)
 
@@ -389,7 +409,8 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
         columns = s.get("columns") or []
         if not rows or not columns:
             continue
-        table = [[Paragraph(escape(label or ""), head) for _c, label, _t in columns]]
+        many = len(columns) > 10
+        table = [[Paragraph(escape(label or ""), tiny_head if many else head) for _c, label, _t in columns]]
         bold_rows = []
         for i, row in enumerate(rows, start=1):
             cells = []
@@ -401,7 +422,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
                     v = fmt(v)
                 elif kind == "date":
                     v = _date(v)
-                cells.append(p(v, small))
+                cells.append(p(v, tiny if many else small))
             table.append(cells)
             label = str(row.get("taxMonth") or row.get("item") or row.get("month") or row.get("name")
                         or row.get("component") or row.get("payDate") or row.get("employee") or "")
@@ -409,7 +430,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
                 bold_rows.append(i)
         weights = [weight(c, t) for c, _l, t in columns]
         section(s.get("title") or s.get("key"), table, [width * w / sum(weights) for w in weights], header=True,
-                bold_rows=bold_rows, note=s.get("note"))
+                bold_rows=bold_rows, note=s.get("note"), tight=many)
 
     if report.report_type == "PD7A" and data.get("totalRemittance") is not None:
         kv_section("Remittance for the period", [
@@ -440,11 +461,11 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
         canvas.setFont(regular, 7)
         canvas.setFillColor(colors.HexColor("#6B7280"))
         canvas.drawString(14 * mm, 9 * mm, FOOTERS[country])
-        canvas.drawRightString(A4[0] - 14 * mm, 9 * mm, f"Page {doc.page}")
+        canvas.drawRightString(page[0] - 14 * mm, 9 * mm, f"Page {doc.page}")
         canvas.restoreState()
 
     buf = io.BytesIO()
-    SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=12 * mm, bottomMargin=16 * mm,
+    SimpleDocTemplate(buf, pagesize=page, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=12 * mm, bottomMargin=16 * mm,
                       title=f"{form} {year}".strip()).build(story, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()
 

@@ -21482,6 +21482,11 @@ def _uk_employment_allowance_for_year(db: Session, organization_id: int, tax_yea
                                                          "this tax year, taken off employer NI month by month."}
 
 
+_UK_STATUTORY_PAY_NAMES = {"SMP": "Statutory Maternity Pay", "SPP": "Statutory Paternity Pay", "SAP": "Statutory Adoption Pay",
+                           "SHPP": "Statutory Shared Parental Pay", "SPBP": "Statutory Parental Bereavement Pay",
+                           "SNCP": "Statutory Neonatal Care Pay"}
+
+
 def generate_uk_statutory_pay_records(db: Session, organization_id: int, report_template_id: int, tax_year: str,
                                       actor_id: Optional[int] = None) -> GeneratedReport:
     """Statutory pay records for a tax year: every UK employee's statutory family / bereavement leave with its HMRC pay
@@ -21516,10 +21521,30 @@ def generate_uk_statutory_pay_records(db: Session, organization_id: int, report_
     by_type: dict = {}
     for r in rows:
         by_type[r["payType"]] = round(by_type.get(r["payType"], 0.0) + (r["totalAmount"] or 0.0), 2)
-    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-    box_values = {"employer_name": company.name if company else None, "total_records": len(rows),
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "total_records": len(rows),
                   "total_statutory_pay": round(sum(by_type.values()), 2)}
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    paye_reference = employer_registration_ids(db, organization_id).get("paye_reference") or None
+    # Bug 33 (2027-01-01): the records themselves on the screen and the form PDF, not only the count and the total.
+    names = _UK_STATUTORY_PAY_NAMES
+    not_calculated = "Not calculated"
+    table = [{**r, "payType": f"{r['payType']} – {names.get(str(r['payType']).upper(), '')}".strip(" –"),
+              "totalAmount": r["totalAmount"] if r["totalAmount"] is not None else not_calculated,
+              "note": r["note"] or ("-" if r["totalAmount"] is not None else "No reason recorded")} for r in rows]
+    by_type_rows = [{"payType": f"{k} – {names.get(str(k).upper(), '')}".strip(" –"),
+                     "records": sum(1 for r in rows if r["payType"] == k), "total": v} for k, v in sorted(by_type.items())]
+    if by_type_rows:
+        by_type_rows.append({"payType": "Total", "records": len(rows), "total": box_values["total_statutory_pay"]})
+    validation = [] if rows else [{
+        "level": "INFO", "code": "NO_STATUTORY_PAY",
+        "message": f"No statutory maternity, paternity, adoption, shared parental, bereavement or neonatal care pay "
+                   f"falls in tax year {tax_year}. These records come from approved leave that has a statutory pay "
+                   "type; nothing needs to be entered here if no one took such leave."}]
+    if any(r["totalAmount"] is None for r in rows):
+        validation.append({
+            "level": "INFO", "code": "NOT_CALCULATED",
+            "message": "A total shown as Not calculated could not be worked out when the leave was approved; the note "
+                       "on that line gives the reason."})
     rendered = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
         "employer": values,
@@ -21527,7 +21552,25 @@ def generate_uk_statutory_pay_records(db: Session, organization_id: int, report_
         "employerTotals": box_values,
         "records": rows,
         "totalsByPayType": by_type,
-        "notes": ["A total of None means the amount could not be calculated at approval; the note gives the reason."],
+        "formDetails": [{"key": "taxYear", "label": "Tax year", "value": tax_year},
+                        {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "payeReference", "label": "Employer PAYE reference", "value": paye_reference},
+                        {"key": "records", "label": "Records", "value": len(rows)},
+                        {"key": "total", "label": "Total statutory pay", "type": "currency",
+                         "value": box_values["total_statutory_pay"]}],
+        "formSections": [
+            {"key": "records", "title": "Statutory pay records", "kind": "table",
+             "columns": [["employeeName", "Employee", "text"], ["employeeCode", "Code", "text"],
+                         ["payType", "Pay type", "text"], ["startDate", "Start", "date"], ["endDate", "End", "date"],
+                         ["status", "Status", "text"], ["averageWeeklyEarnings", "Average weekly earnings", "currency"],
+                         ["totalAmount", "Total", "currency"], ["note", "Note", "text"]],
+             "rows": table,
+             "note": "The total is the amount fixed when the leave was approved. Recovery from HMRC is claimed on the EPS."},
+            {"key": "byPayType", "title": "Totals by pay type", "kind": "table",
+             "columns": [["payType", "Pay type", "text"], ["records", "Records", "number"], ["total", "Total", "currency"]],
+             "rows": by_type_rows},
+        ],
+        "validation": validation,
     }
     return _save_period_report(db, organization_id, template, start, end, tax_year, tax_year, rendered, actor_id)
 
@@ -21613,11 +21656,17 @@ def generate_uk_p11d(db: Session, organization_id: int, report_template_id: int,
     else:
         class_1a = {"eligible": True, "reason": "", "charge_amount": Decimal("0")}
     built = uk_reports.p11d_sections(benefits, employees, class_1a)
+    from app.modules.payroll.caribbean_reports import warning as report_warning
+
     validation = []
     if not benefits:
-        validation.append({"level": "INFO", "code": "NO_BENEFITS",
-                           "message": f"No P11D benefits are recorded for {tax_year}. If benefits or expenses were "
-                                      "provided, add them under Reports → UK → Statutory records → P11D benefit."})
+        # Bug 29 (2027-01-01): the P11D reads only the benefits entered under Statutory records, so an empty year is an
+        # "Action needed" with the button to that screen, not a note at the foot of the form.
+        validation.append(report_warning(
+            "WARNING", "NO_BENEFITS",
+            f"No P11D benefits are recorded for {tax_year}, so the P11D and P11D(b) show nil. If benefits or expenses "
+            "were provided, add each one under Reports -> UK -> Statutory records -> P11D benefit and generate again. "
+            "If none were provided, no P11D is needed."))
     if not class_1a.get("eligible"):
         validation.append({"level": "WARNING", "code": "CLASS_1A_RATE_MISSING",
                            "message": f"Class 1A NICs can't be shown: {class_1a.get('reason')}. A Super Admin needs to "
@@ -21634,6 +21683,9 @@ def generate_uk_p11d(db: Session, organization_id: int, report_template_id: int,
         "formDetails": [{"key": "taxYear", "label": "Tax year", "value": tax_year},
                         {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
                         {"key": "payeReference", "label": "Employer PAYE reference", "value": paye_reference},
+                        {"key": "benefitsRecorded", "label": "Benefits recorded",
+                         "value": (f"{len(benefits)} for {built['employees']} employee{'' if built['employees'] == 1 else 's'}"
+                                   if benefits else f"None recorded for {tax_year}")},
                         {"key": "dueDate", "label": "P11D and P11D(b) due", "value": date(start_year + 1, 7, 6).isoformat()},
                         {"key": "class1aDue", "label": "Class 1A NICs payment due (electronic)",
                          "value": date(start_year + 1, 7, 22).isoformat()}],

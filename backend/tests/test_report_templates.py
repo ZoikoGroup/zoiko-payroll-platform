@@ -881,7 +881,8 @@ def test_generate_uk_employee_report_p60_resolves_employee_and_ytd_fields(db, or
     assert values["nino"] == "Q****321C"                       # masked on screens / downloads (D3)
     assert values["ni_ytd"] == 200.0
     assert generated.rendered_data["employerReferences"]["paye_reference"] == "123/AB45678"
-    assert generated.rendered_data["validation"] == []
+    # Nothing is missing but the NI letter (none saved: payroll used category A, Bug 31 2027-01-01).
+    assert [w["code"] for w in generated.rendered_data["validation"]] == ["NI_LETTER_NOT_SET"]
 
 
 def test_generate_uk_employee_report_certificate_pdf_renders(db, organization):
@@ -1946,12 +1947,29 @@ def test_uk_ca_certificates_show_the_sample_sections_from_stored_payroll(db, org
                                                       "ptToUel": 3904.0, "contributions": 300.0}
     other = {r["key"]: r["value"] for r in sections["otherDetails"]["rows"]}
     assert other["finalTaxCode"] == "1257L" and other["studentLoan"] == 40.0 and other["employeePension"] == 100.0
+    # Bug 31 (2027-01-01): the plan by its HMRC name, never the stored code; the bands are year totals.
+    labels = {r["key"]: r["label"] for r in sections["otherDetails"]["rows"]}
+    assert labels["studentLoan"] == "Student loan deductions (Plan 2)"
+    assert "totals for the year" in sections["niContributions"]["note"] and "NI_LETTER_NOT_SET" not in str(report["validation"])
+
+    # No NI letter saved: payroll used category A, so the P60 shows A and asks for the letter; a Postgraduate Loan alone
+    # is deducted through the single loan field and belongs on the postgraduate line.
+    pg = _uk_employee(db, organization.id, "TVT-0099", "Grace Bello", tax_code="1257L", study_loan_plan="UK_POSTGRAD")
+    _uk_payslip(db, organization.id, pg, date(2026, 10, 27), tax_month=7, study_loan_deduction=35)
+    pg_report = service.generate_uk_employee_report(db, organization.id, p60.id, pg.id, date(2027, 4, 5)).rendered_data
+    pg_sections = {s["key"]: s for s in pg_report["formSections"]}
+    assert pg_sections["niContributions"]["rows"][0]["niLetter"] == "A"
+    pg_other = {r["key"]: (r["label"], r["value"]) for r in pg_sections["otherDetails"]["rows"]}
+    assert pg_other["studentLoan"] == ("Student loan deductions", 0.0)
+    assert pg_other["postgradLoan"] == ("Postgraduate loan deductions", 35.0)
+    letter = next(w for w in pg_report["validation"] if w["code"] == "NI_LETTER_NOT_SET")
+    assert letter["fix"] == "employee" and letter["employees"] == [{"id": pg.id, "name": "Grace Bello"}]
 
     p45 = _build_uk_p60_template(db, creator, approver, key="UK-P45-P2", report_type="P45")
     leaver = service.generate_uk_employee_report(db, organization.id, p45.id, uk.id, None).rendered_data
     tax = {r["key"]: r["value"] for r in {s["key"]: s for s in leaver["formSections"]}["taxDetails"]["rows"]}
     assert tax["lastPay"] == "2026-11-27 / Month 8" and tax["week1Month1"] == "No (cumulative)"
-    assert (tax["totalPay"], tax["totalTax"], tax["studentLoan"]) == (6000.0, 800.0, "Yes (PLAN_2)")
+    assert (tax["totalPay"], tax["totalTax"], tax["studentLoan"]) == (6000.0, 800.0, "Yes (Plan 2)")
     declaration = {s["key"]: s for s in leaver["formSections"]}["declaration"]["rows"][0]
     assert declaration["value"] == "M. Hargreaves, Payroll Manager"
 
@@ -2224,6 +2242,10 @@ def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(d
     assert (months[0]["due"], months[0]["dueDate"]) == (850.0, "2026-05-22")
     assert months[7]["paye"] == 400.0 and months[1]["due"] == 0.0           # Draft ignored; empty months show nil
     assert months[-1]["taxMonth"] == "Total for the year" and months[-1]["due"] == 1700.0
+    # Bug 30 (2027-01-01): each month names the runs paid in it (by pay date), and says so.
+    assert (months[0]["runs"], months[7]["runs"], months[1]["runs"]) == (
+        "2026-04-27 (paid 27 Apr)", "2026-11-27 (paid 27 Nov)", None)
+    assert "tax month (6th to 5th) of its pay date" in {s["key"]: s for s in p32["formSections"]}["months"]["note"]
     assert p32["employer"]["employer_paye_reference"] == "123/AB45678" and p32["employerTotals"]["total_paye"] == 800.0
     with pytest.raises(BadRequestException, match="PAYE reference isn't set.*Payroll is not affected"):
         uk_reports.require_paye_reference("P32", {})
@@ -2232,6 +2254,9 @@ def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(d
     p11d_template = _seed_uk_template(db, "UK_P11D", creator, approver)
     empty = service.generate_uk_p11d(db, organization.id, p11d_template.id, "2026-27").rendered_data
     assert [w["code"] for w in empty["validation"]] == ["NO_BENEFITS"] and empty["employerTotals"]["class_1a_nic"] == 0
+    # Bug 29 (2027-01-01): nothing recorded is "Action needed" with the button to Statutory records, and the form says so.
+    assert empty["validation"][0]["fix"] == "records"
+    assert {d["key"]: d["value"] for d in empty["formDetails"]}["benefitsRecorded"] == "None recorded for 2026-27"
     for section, amount in (("F", 1680), ("I", 1350)):
         records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
                        data={"section": section, "description": "Benefit", "cashEquivalent": amount})
@@ -2357,6 +2382,8 @@ def test_uk_ca_form_pdfs_read_the_stored_report_and_print_the_full_ni_number_or_
     for expected in ("P60", "End of year certificate", "Tax year 2026-27", "QQ123456C", "£3,000.00", "Declaration",
                      "Internal working copy - not the HMRC filing"):
         assert expected in text, expected
+    # Bugs 29-32 (2027-01-01): the template's own sections are not printed again under the form's.
+    assert "Year-to-Date" not in text and "Employee Information" not in text
 
     p32_template = _seed_uk_template(db, "UK_P32", creator, approver)
     first = service.generate_uk_p32(db, organization.id, p32_template.id, "2026-27")
@@ -2365,6 +2392,7 @@ def test_uk_ca_form_pdfs_read_the_stored_report_and_print_the_full_ni_number_or_
     text = text_of(first)
     assert first.status == "Superseded" and "SUPERSEDED" in text
     assert "Employer payment record" in text and "£850.00" in text and "123/AB45678" in text
+    assert "Payments Due for the Tax Year" not in text and "Payroll runs included" in text
 
     ca = PayrollEmployee(organization_id=organization.id, employee_code="CAP6", name="Aiden Campbell", country_code="CA",
                          compliance_fields={"province": "ON", "sin": "046454286"})
@@ -3582,6 +3610,15 @@ def test_uk_statutory_pay_records_list_the_tax_years_claims(db, organization):
     assert records[1]["note"] == "insufficient pay history"
     assert report.rendered_data["totalsByPayType"] == {"SMP": 4200.5, "SPBP": 0.0}
     assert report.rendered_data["employerTotals"]["total_records"] == 2
+    # Bug 33 (2027-01-01): the records and the totals by pay type are on the form (and its PDF), "Not calculated" not None.
+    sections = {s["key"]: s for s in report.rendered_data["formSections"]}
+    assert [(r["payType"], r["totalAmount"]) for r in sections["records"]["rows"]] == [
+        ("SMP – Statutory Maternity Pay", 4200.5), ("SPBP – Statutory Parental Bereavement Pay", "Not calculated")]
+    assert sections["byPayType"]["rows"][-1] == {"payType": "Total", "records": 2, "total": 4200.5}
+    assert [w["code"] for w in report.rendered_data["validation"]] == ["NOT_CALCULATED"]
+    assert "notes" not in report.rendered_data
+    from app.modules.payroll import uk_ca_form_pdf
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report).startswith(b"%PDF")
 
 
 def test_uk_filing_calendar_2026_27_has_the_catalogue_due_dates():
@@ -4588,6 +4625,8 @@ def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
         text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(
             uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report))).pages)
         assert "Oliver Smith" in text and "Internal working copy" in text
+        # The employer's PAYE reference moves into the identification; the template's sections are not repeated.
+        assert "123/AB45678" in text and "Employer Information" not in text and "Run Totals" not in text
 
 
 def test_uk_specimen_eps_page_declarations_cis_levy_and_due_date(db, organization):
