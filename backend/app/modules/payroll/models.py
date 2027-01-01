@@ -3808,6 +3808,20 @@ class GeneratedReport(Base):
         return f"<GeneratedReport org={self.organization_id} run={self.payroll_run_id} scope={self.scope_key} template={self.report_template_id} status={self.status}>"
 
 
+
+# "Action needed" for UK / Canada / US / Australia reports (2027-01-01): their warnings get the same `fix` target the
+# Caribbean forms set themselves, whichever generator saved the report.
+def _annotate_generated_report_actions(_mapper, _connection, target):
+    from app.modules.payroll.caribbean_reports import annotate_actions
+
+    annotated = annotate_actions(target.jurisdiction_country, target.rendered_data)
+    if annotated is not None:
+        target.rendered_data = annotated
+
+
+sa.event.listen(GeneratedReport, "before_insert", _annotate_generated_report_actions)
+sa.event.listen(GeneratedReport, "before_update", _annotate_generated_report_actions)
+
 class RtiSubmission(Base):
     """Submission-queue/status tracking for a GeneratedReport that is
     itself an HMRC RTI filing (FPS/EPS/P45) — ZP-TAX-UK-2026-27-001 §18.3

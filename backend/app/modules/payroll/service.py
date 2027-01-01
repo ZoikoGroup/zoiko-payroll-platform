@@ -14083,6 +14083,11 @@ _CATALOG_GENERATORS = {
     **{("UK", t): "uk_tax_year" for t in ("UK_P32", "UK_P11D")},
     **{("CA", t): "ca_year" for t in ("CA_T4_SUMMARY", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A", "CA_T4A_SUMMARY")},
     ("CA", "CA_RQ_RETURN"): "ca_month",
+    # Bugs 36/37 (2027-01-01): T4, RL-1 and ROE are one certificate per employee (generate_uk_employee_report) and the
+    # PD7A one statement per remittance month (generate_ca_pd7a); the generic run generator summed every employee of a
+    # run into one report, Québec QPP / QPIP included, and its form PDF printed only the first employee.
+    **{("CA", t): "ca_certificate" for t in ("T4", "RL1", "ROE")},
+    ("CA", "PD7A"): "ca_pd7a",
     # France (Bugs 24/25, 2026-12-16): the PAS statement per month, the certificat de travail per employee.
     ("FR", "FR_PAS_MONTHLY"): "fr_month",
     ("FR", "FR_CERTIFICAT_TRAVAIL"): "fr_employee",
@@ -15100,6 +15105,12 @@ def _generate_uk_ca_certificate(db: Session, organization_id: int, template, emp
     rows = report_finalized_payslips(db, organization_id, ctx["periodStart"], ctx["periodEnd"],
                                      employee_id=employee.id, country_codes=ctx["countryCodes"])
     form = "RL-1" if template.report_type == "RL1" else template.report_type
+    if template.report_type == "RL1" and (ca_reports._province(employee) or "").upper() != "QC":
+        # Bug 36 (2027-01-01): an RL-1 is for an employee whose province of employment is Québec only.
+        raise BadRequestException(
+            f"RL-1 can't be produced for {employee.name}: it is only for employees whose province of employment is "
+            f"Québec ({ca_reports._province(employee) or 'no province set'}). Their T4 covers this pay. "
+            "Payroll is not affected.")
     warnings = list(ctx["warnings"])
     if not rows:
         message = (f"{employee.name} has no finalized payroll in {ctx['periodText']} (only Approved, Authorized, "
@@ -17120,6 +17131,81 @@ def _ca_td1_combined_sections(db: Session, organization_id: int, employee, poe: 
     return {"formDetails": details, "formSections": sections, "validation": warnings}
 
 
+def _ca_declaration_sections(db: Session, organization_id: int, report_type: str, employee, poe: Optional[str],
+                             body: dict, reporting_year: Optional[str]) -> dict:
+    """Bugs 34/35/39/41 (2027-01-01): the TD1, provincial TD1, TD1X, TP-1015.3-V, CPT30 and additional-tax statements
+    print what is on the employee record as the form's own details and sections (screen and form PDF), not only the
+    template's employer fields. Same values as `body`; nothing here changes a calculation."""
+    from app.modules.payroll import ca_reports
+
+    nr = ca_reports.NOT_RECORDED
+    year = str(reporting_year) if str(reporting_year or "").isdigit() else str(date.today().year)
+    money = lambda v: float(v) if v is not None else nr          # noqa: E731
+    details = [{"key": "employee", "label": "Employee", "value": employee.name},
+               {"key": "employeeCode", "label": "Employee code", "value": getattr(employee, "employee_code", None)},
+               {"key": "province", "label": "Province of employment", "value": poe or nr},
+               {"key": "year", "label": "Year", "value": year},
+               {"key": "onFile", "label": "Form on file", "value": "Yes" if body.get("onFile") else "No"}]
+    warnings: list = []
+    if report_type in ("CA_TD1", "CA_TD1_PROVINCIAL"):
+        combined = _ca_td1_combined_sections(db, organization_id, employee, poe, year)
+        keep = "federal" if report_type == "CA_TD1" else "provincial"
+        sections = [s for s in combined["formSections"] if s["key"] in (keep, "certification")]
+        if report_type == "CA_TD1":
+            warnings += combined["validation"]
+    elif report_type == "QC_TP1015_3":
+        sections = [{"key": "claim", "title": f"TP-1015.3-V {year} – Québec source deductions return", "kind": "rows",
+                     "rows": [{"key": "qcClaim", "label": "Total claim amount (Québec)", "type": "currency",
+                               "value": money(employee.qc_tp1015_claim_amount)}]}]
+    elif report_type == "CA_TD1X":
+        commission, expenses = employee.td1x_estimated_annual_commission, employee.td1x_estimated_annual_expenses
+        sections = [{"key": "commission", "title": f"TD1X {year} – Commission income and expenses", "kind": "rows",
+                     "rows": [{"key": "commission", "label": "Estimated annual commission income", "type": "currency",
+                               "value": money(commission)},
+                              {"key": "expenses", "label": "Estimated annual commission expenses", "type": "currency",
+                               "value": money(expenses)},
+                              {"key": "net", "label": "Estimated net commission income", "type": "currency",
+                               "value": (round(float(commission or 0) - float(expenses or 0), 2)
+                                         if commission is not None or expenses is not None else nr)}]}]
+    elif report_type == "CA_CPT30":
+        status = body.get("electionStatus") or "ACTIVE"
+        effective = body.get("effectiveDate")
+        dob = getattr(employee, "date_of_birth", None)
+        contributions = (f"Stopped from {effective}" if status == "STOPPED" and effective else "Stopped"
+                         if status == "STOPPED" else "Continue (no election to stop, or the election was revoked)")
+        sections = [{"key": "election", "title": f"CPT30 {year} – Election to stop / revoke CPP contributions",
+                     "kind": "rows", "rows": [
+                         {"key": "status", "label": "Election on file", "value": {
+                             "ACTIVE": "None – contributions continue", "STOPPED": "Election to stop contributions",
+                             "REVOKED": "Election revoked – contributions restart"}.get(status, status)},
+                         {"key": "effectiveDate", "label": "Effective date", "value": effective or nr},
+                         {"key": "dateOfBirth", "label": "Date of birth", "value": dob.isoformat() if dob else nr},
+                         {"key": "age", "label": "Age today",
+                          "value": body.get("ageToday") if body.get("ageToday") is not None else nr},
+                         {"key": "contributions", "label": "CPP contributions", "value": contributions}]}]
+        age = body.get("ageToday")
+        if status == "STOPPED" and age is not None and not 65 <= age < 70:
+            warnings.append({"level": "WARNING", "code": "CPT30_AGE",
+                             "message": f"{employee.name} is {age}. A CPT30 election can only stop CPP contributions "
+                                        "from 65 to 70 while the employee receives a CPP or QPP pension; check the "
+                                        "election before relying on it."})
+        if (poe or "").upper() == "QC":
+            warnings.append({"level": "INFO", "code": "CPT30_QUEBEC",
+                             "message": "Québec employees contribute to the QPP, which has no CPT30 election; this "
+                                        "statement only records what is on file."})
+    else:   # CA_ADDITIONAL_TAX
+        sections = [{"key": "additionalTax", "title": f"Additional tax deduction request {year}", "kind": "rows",
+                     "rows": [{"key": "perPay", "label": "Additional income tax to deduct each pay", "type": "currency",
+                               "value": money(employee.td1_additional_tax)},
+                              {"key": "frequency", "label": "Pay frequency",
+                               "value": getattr(employee, "pay_frequency", None) or nr},
+                              {"key": "source", "label": "Requested on",
+                               "value": "TD1 page 2 (Additional information) or a written request"}]}]
+    if body.get("note") and not any(w.get("code") == "TD1_NOT_ON_FILE" for w in warnings):
+        warnings.append({"level": "INFO", "code": "NOT_ON_FILE", "message": body["note"]})
+    return {"formDetails": details, "formSections": sections, "validation": warnings}
+
+
 def _ca_employee_form_body(report_type: str, employee, poe: Optional[str]) -> dict:
     if report_type in ("CA_TD1", "CA_TD1_COMBINED"):
         amount = employee.td1_claim_amount
@@ -17177,7 +17263,16 @@ def generate_ca_employee_form(
         )
     body = _ca_employee_form_body(report_type, employee, poe)
     combined = (_ca_td1_combined_sections(db, organization_id, employee, poe, template.reporting_year)
-                if report_type == "CA_TD1_COMBINED" else {})
+                if report_type == "CA_TD1_COMBINED"
+                else _ca_declaration_sections(db, organization_id, report_type, employee, poe, body,
+                                              template.reporting_year))
+    if not (values.get("employer_bn")
+            or employer_reference_value("ca_business_number", employer_registration_ids(db, organization_id))):
+        from app.modules.payroll.caribbean_reports import EMPLOYER_FIX, warning as _warning
+
+        combined = {**combined, "validation": list(combined.get("validation") or []) + [_warning(
+            "WARNING", "BUSINESS_NUMBER_MISSING",
+            f"Your CRA Business Number isn't set, so the form shows no employer number. Add it under {EMPLOYER_FIX}.")]}
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
         "employer": values,
@@ -21757,6 +21852,12 @@ def generate_ca_t4_summary(db: Session, organization_id: int, report_template_id
 
 
 # ── Canada P2 (2026-12-22): Revenu Québec source deductions return + RL-1 Summary ───────────────────────────────
+def _ca_run_label(run) -> str:
+    """A payroll run as people name it: its period label, else its first month, else its number."""
+    return ((getattr(run, "period_label", None) or "").strip()
+            or (run.period_start.strftime("%b %Y") if getattr(run, "period_start", None) else f"Run #{run.id}"))
+
+
 def _ca_rows_and_provinces(db: Session, organization_id: int, start: date, end: date):
     """Finalized Canadian payslips paid in [start, end] and each employee's province."""
     from app.modules.payroll import ca_reports
@@ -21779,6 +21880,30 @@ def generate_ca_rq_return(db: Session, organization_id: int, report_template_id:
     rows, provinces = _ca_rows_and_provinces(db, organization_id, start, end)
     payments = statutory_records.active_records(db, organization_id, "CA_RQ_REMITTANCE_PAYMENT", f"{year}-{month:02d}")
     built = ca_reports.rq_return_sections(rows, provinces, payments, year, month)
+    # Bug 40 (2027-01-01): say which Québec runs the month covers (by pay date), and when it is nil because a run for
+    # this month was paid in another month, name that run and the month its amounts are in.
+    is_qc = lambda emp_id, provs: (provs.get(emp_id) or "").upper() == "QC"       # noqa: E731
+    runs_included = {}
+    for item, run, when in rows:
+        if run is not None and is_qc(item.employee_id, provinces):
+            runs_included.setdefault(run.id, f"{_ca_run_label(run)} (paid {when:%d %b %Y})")
+    built["formDetails"].append({"key": "runsIncluded", "label": "Payroll runs included (by pay date)",
+                                 "value": ", ".join(runs_included.values()) or "None"})
+    if not runs_included:
+        near, near_provinces = _ca_rows_and_provinces(db, organization_id, start - timedelta(days=62),
+                                                      end + timedelta(days=62))
+        elsewhere = {}
+        for item, run, when in near:
+            if (run is not None and is_qc(item.employee_id, near_provinces) and not start <= when <= end
+                    and getattr(run, "period_start", None) and getattr(run, "period_end", None)
+                    and run.period_start <= end and run.period_end >= start):
+                elsewhere.setdefault(run.id, f"{_ca_run_label(run)} was paid on {when:%d %B %Y}, so its amounts are "
+                                             f"on the {when:%B %Y} return")
+        if elsewhere:
+            built["warnings"] = [w for w in built["warnings"] if w.get("code") != "NO_QC_PAY"] + [{
+                "level": "INFO", "code": "NO_QC_PAY",
+                "message": f"No Québec employee was paid in {start:%B %Y}. Revenu Québec counts pay in the month it "
+                           f"is paid: {'; '.join(elsewhere.values())}. Generate that month's return instead."}]
     amounts = {r["key"]: r["total"] for r in built["formSections"][0]["rows"] if r.get("key")}
     box_values = {"employer_name": _report_employer_name(db, organization_id), "rq_id": rq_id,
                   "qpp_employee": amounts["qppEmployee"], "qpp_employer": amounts["qppEmployer"],

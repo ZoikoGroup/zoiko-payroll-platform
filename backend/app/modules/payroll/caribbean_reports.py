@@ -79,6 +79,63 @@ def warning(level: str, code: str, message: str, who: list = ()) -> dict:
     return out
 
 
+# UK / Canada / US / Australia ("Action needed", 2027-01-01). Their warnings name the screen in their own words
+# ("Employees → edit employee → SIN", "My Organization → Edit organization → Tax & registration → EIN",
+# "Reports → Canada → Statutory records → CRA remittance payment"); read those the same way. Only these countries.
+ACTION_COUNTRIES = ("UK", "GB", "CA", "US", "AU")
+
+
+def _loose_fix_target(message: str):
+    text = (message or "").replace("→", "->").lower()
+    if "statutory records" in text and "->" in text:
+        return "records"
+    if "edit organization" in text or "edit organisation" in text:
+        return "organization"
+    if "edit employee" in text or "employees -> " in text or "the employees import" in text:
+        return "employee"
+    return None
+
+
+def _named_people(data: dict) -> list:
+    """Every {employeeId, employeeName} the report itself lists: its employees block and its form-section rows."""
+    people = {}
+    for e in data.get("employees") or []:
+        if isinstance(e, dict) and e.get("employeeId") and e.get("employeeName"):
+            people[e["employeeId"]] = e["employeeName"]
+    for section in data.get("formSections") or []:
+        for row in (section.get("rows") if isinstance(section, dict) else None) or []:
+            if not isinstance(row, dict) or not row.get("employeeId"):
+                continue
+            name = row.get("employeeName") or row.get("employee") or row.get("payee") or row.get("name")
+            if isinstance(name, str) and name:
+                people.setdefault(row["employeeId"], name)
+    return [{"id": i, "name": n} for i, n in people.items()]
+
+
+def annotate_actions(country: str, data: dict):
+    """A copy of `data` whose WARNINGs name their fix (employee / organization / records), with the employees a warning
+    names by name, or None when nothing changes. Warnings already carrying `fix` are kept as they are."""
+    if (country or "").upper() not in ACTION_COUNTRIES or not isinstance(data, dict):
+        return None
+    validation = data.get("validation")
+    if not isinstance(validation, list):
+        return None
+    people, changed, out = None, False, []
+    for w in validation:
+        if isinstance(w, dict) and w.get("level") == "WARNING" and not w.get("fix"):
+            target = _loose_fix_target(w.get("message"))
+            if target:
+                w = {**w, "fix": target}
+                if target == "employee":
+                    people = _named_people(data) if people is None else people
+                    named = [p for p in people if p["name"] in (w.get("message") or "")]
+                    if named:
+                        w["employees"] = named
+                changed = True
+        out.append(w)
+    return {**data, "validation": out} if changed else None
+
+
 def is_incomplete(validation: list) -> bool:
     """True when a value the form itself needs (on the employee or the organization) is missing. A payment not recorded
     yet does not count: the form is complete before it is paid."""

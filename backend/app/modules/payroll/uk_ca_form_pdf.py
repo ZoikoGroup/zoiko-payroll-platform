@@ -45,6 +45,13 @@ FORMS = {
     "CA_T4A": ("CA", "T4A", "Statement of pension, retirement, annuity, and other income", False),
     "CA_T4A_SUMMARY": ("CA", "T4A Summary", "Summary of pension, retirement, annuity, and other income", False),
     "CA_TD1_COMBINED": ("CA", "TD1", "Personal tax credits returns (federal and provincial)", True),
+    # Canada declarations (Bugs 34/35/39/41, 2027-01-01): what is on the employee record, one per employee.
+    "CA_TD1": ("CA", "TD1", "Personal tax credits return (federal)", True),
+    "CA_TD1_PROVINCIAL": ("CA", "TD1 provincial", "Provincial / territorial personal tax credits return", True),
+    "QC_TP1015_3": ("CA", "TP-1015.3-V", "Source deductions return (Québec)", True),
+    "CA_TD1X": ("CA", "TD1X", "Statement of commission income and expenses", True),
+    "CA_CPT30": ("CA", "CPT30", "Election to stop / revoke CPP contributions", True),
+    "CA_ADDITIONAL_TAX": ("CA", "Additional tax", "Request for additional income tax deduction", True),
     # Australia specimen pack, Categories A and B (2026-12-24).
     "STP": ("AU", "STP", "Single Touch Payroll pay event", False),
     "AU_STP_UPDATE": ("AU", "STP update", "Single Touch Payroll update event", False),
@@ -312,7 +319,8 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     # employer value missing is marked INCOMPLETE, so it is not filed by mistake.
     caribbean = country in ("DO", "BB", "BS", "KY", "PR", "TT", "JM", "GY", "BE",         # Belgium forms (2026-12-31) too
                             "NZ", "IE", "HK", "AE")                                     # and these (2027-01-01)
-    incomplete = caribbean and is_incomplete(data.get("validation"))
+    # UK / Canada / US / Australia ("Action needed", 2027-01-01): a missing employee or employer value marks them too.
+    incomplete = (caribbean or country in ("UK", "CA", "US", "AU")) and is_incomplete(data.get("validation"))
     period = next((d.get("value") for d in data.get("formDetails") or [] if d.get("key") == "period"), None) if caribbean else None
     period_text = str(period) if period else (
         f'{"Tax year" if country == "UK" else "Financial year" if country == "AU" else "Year"} {year}')
@@ -366,11 +374,13 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     # UK forms (Bugs 29-32, 2027-01-01): the form's own sections already hold every figure the template lists, so the
     # template's sections (Employer Information, Earnings, Tax, Year-to-Date, Run Totals ...) are not printed again; the
     # employer's name and PAYE reference join the identification when the form does not name them.
-    own_sections_only = country == "UK" and bool(data.get("formSections"))
+    # Canada (Bugs 34-41) the same: its forms' own sections replace the template's Employer / Run Totals sections.
+    own_sections_only = country in ("UK", "CA") and bool(data.get("formSections"))
     if own_sections_only:
         keys = {d.get("key") for d in data.get("formDetails") or []}
         extra = [(label, values.get(field)) for key, label, field in (
-            ("employer", "Employer", "employer_name"), ("payeReference", "Employer PAYE reference", "employer_paye_reference"))
+            ("employer", "Employer", "employer_name"), ("payeReference", "Employer PAYE reference", "employer_paye_reference"),
+            ("businessNumber", "Business Number (BN)", "employer_bn"))
             if key not in keys and values.get(field)]
         details = details[:1] + extra + details[1:] if per_employee and block.get("employeeName") else extra + details
     kv_section("Identification details", details)

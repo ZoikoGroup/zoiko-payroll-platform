@@ -1666,7 +1666,9 @@ def test_ca_td1_combined_form_federal_and_provincial_claims(db, organization):
     assert sections["provincial"]["title"].startswith("TD1ON 2026")
     assert sections["provincial"]["rows"][-1]["amount"] == 12747.0
     cert = {r["key"]: r["value"] for r in sections["certification"]["rows"]}
-    assert (cert["additionalTax"], cert["signed"]) == (50.0, "Not recorded") and data["validation"] == []
+    assert (cert["additionalTax"], cert["signed"]) == (50.0, "Not recorded")
+    # No CRA Business Number on the organization: "Action needed" -> Edit organization (2027-01-01).
+    assert [(w["code"], w.get("fix")) for w in data["validation"]] == [("BUSINESS_NUMBER_MISSING", "organization")]
 
     from app.modules.payroll.models import PayrollEmployee
 
@@ -1679,7 +1681,7 @@ def test_ca_td1_combined_form_federal_and_provincial_claims(db, organization):
     assert qc_sections["provincial"]["title"].startswith("TP-1015.3-V 2026")
     assert qc_sections["provincial"]["rows"][0]["value"] == 18952.0
     assert [(r["line"], r["amount"]) for r in qc_sections["federal"]["rows"]] == [("1", 16452.0), ("Total", 16452.0)]
-    assert [w["code"] for w in qc["validation"]] == ["TD1_NOT_ON_FILE"]
+    assert [w["code"] for w in qc["validation"]] == ["TD1_NOT_ON_FILE", "BUSINESS_NUMBER_MISSING"]
 
 
 def test_ca_td1_statement_not_on_file_states_default(db, organization):
@@ -1714,6 +1716,91 @@ def test_ca_td1x_and_cpt30_statements(db, organization):
     form = service.generate_ca_employee_form(db, organization.id, cpt30.id, employee.id).rendered_data["employees"][0]["form"]
     assert form["electionStatus"] == "STOPPED"
     assert form["effectiveDate"] == "2026-07-01"
+
+
+def test_ca_declarations_print_their_own_sections_bugs_34_35_39_41(db, organization):
+    """Bugs 34/35/39/41 (2027-01-01): TD1, provincial TD1, CPT30, additional tax and TD1X show what is on the
+    employee record as form details and sections (screen and form PDF), not only the template's employer fields."""
+    from app.modules.payroll.models import CompanyComplianceDetails
+    from app.modules.payroll.uk_ca_form_pdf import uk_ca_form_pdf_bytes
+
+    _c, employee, td1 = _ca_form_setup(db, organization, "d34", "CA_TD1", td1_claim_amount=Decimal("18500"),
+                                       provincial_td1_claim_amount=Decimal("12747"), td1_additional_tax=Decimal("75"),
+                                       cpp_qpp_election_status="STOPPED", cpp_election_effective_date=date(2026, 7, 1),
+                                       date_of_birth=date(1960, 3, 1),
+                                       td1x_estimated_annual_commission=Decimal("40000"),
+                                       td1x_estimated_annual_expenses=Decimal("5000"))
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization.id).first()
+    company.tax_identifiers = dict(CA_IDS["tax_identifiers"])
+    db.commit()
+    creator = _make_user(db, "creator_ca_d34b@test.example.com")
+    approver = _make_user(db, "approver_ca_d34b@test.example.com")
+    made = {t: _build_india_form_123_template(db, creator, approver, key=f"CA-D34-{t}", report_type=t, country="CA",
+                                              year="2026")
+            for t in ("CA_TD1_PROVINCIAL", "CA_CPT30", "CA_ADDITIONAL_TAX", "CA_TD1X")}
+
+    def build(template):
+        report = service.generate_ca_employee_form(db, organization.id, template.id, employee.id)
+        data = report.rendered_data
+        details = {d["key"]: d["value"] for d in data["formDetails"]}
+        rows = {r.get("key"): r.get("value", r.get("amount")) for s in data["formSections"] for r in s["rows"]}
+        return report, data, details, rows
+
+    report, data, details, rows = build(td1)
+    assert (details["employee"], details["province"], details["year"], details["onFile"]) == \
+        ("Employee CAd34", "ON", "2026", "Yes")
+    assert [s["key"] for s in data["formSections"]] == ["federal", "certification"]
+    assert data["validation"] == []                                    # BN on file: nothing to do
+    assert uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"
+
+    _r, data, _d, _rows = build(made["CA_TD1_PROVINCIAL"])
+    assert [s["key"] for s in data["formSections"]] == ["provincial", "certification"]
+    assert data["formSections"][0]["rows"][-1]["amount"] == 12747.0
+
+    _r, _data, _d, rows = build(made["CA_CPT30"])
+    assert (rows["status"], rows["effectiveDate"], rows["dateOfBirth"]) == \
+        ("Election to stop contributions", "2026-07-01", "1960-03-01")
+    assert rows["contributions"] == "Stopped from 2026-07-01"
+
+    _r, _data, _d, rows = build(made["CA_ADDITIONAL_TAX"])
+    assert (rows["perPay"], rows["frequency"]) == (75.0, "Monthly")
+
+    report, _data, _d, rows = build(made["CA_TD1X"])
+    assert (rows["commission"], rows["expenses"], rows["net"]) == (40000.0, 5000.0, 35000.0)
+    assert uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"
+
+
+def test_ca_t4_rl1_roe_pd7a_route_to_their_canada_generators_bugs_36_37():
+    """Bugs 36/37 (2027-01-01): T4 / RL-1 / ROE are one certificate per employee and PD7A one statement per month,
+    not the generic whole-run report that summed every employee into one."""
+    kinds = {t: service._catalog_generator("CA", t) for t in ("T4", "RL1", "ROE", "PD7A")}
+    assert kinds == {"T4": "ca_certificate", "RL1": "ca_certificate", "ROE": "ca_certificate", "PD7A": "ca_pd7a"}
+
+
+def test_action_needed_for_uk_ca_us_au_warnings():
+    """"Action needed" (2027-01-01): UK / Canada / US / Australia warnings that name the screen in their own words get
+    the same fix target the Caribbean forms set; other countries and INFO notes are left as they are."""
+    from app.modules.payroll.caribbean_reports import annotate_actions, is_incomplete
+
+    data = {"employees": [{"employeeId": 7, "employeeName": "Mia Chen"}],
+            "formSections": [{"key": "payees", "rows": [{"employeeId": 8, "payee": "Tom Ng"}]}],
+            "validation": [
+                {"level": "WARNING", "code": "TFN_MISSING",
+                 "message": "Tom Ng has no TFN. Add it under Employees → edit employee → TFN."},
+                {"level": "WARNING", "code": "EIN_MISSING",
+                 "message": "Your EIN isn't set. Add it under My Organization → Edit organization → Tax & registration → EIN."},
+                {"level": "WARNING", "code": "DEPOSITS_NOT_RECORDED",
+                 "message": "Record your deposits under Payroll → Reports → United States → Statutory records."},
+                {"level": "INFO", "code": "W4_SIGNED_DATE_MISSING",
+                 "message": "Add it under Edit employee → W-4 signed date."},
+                {"level": "WARNING", "code": "OTHER", "message": "Check the quarter's payslips."},
+            ]}
+    out = annotate_actions("AU", data)["validation"]
+    assert [w.get("fix") for w in out] == ["employee", "organization", "records", None, None]
+    assert out[0]["employees"] == [{"id": 8, "name": "Tom Ng"}]
+    assert is_incomplete(out)
+    assert annotate_actions("DO", data) is None and annotate_actions("IN", data) is None
+    assert annotate_actions("US", {"validation": [out[0]]}) is None      # fix already set: unchanged
 
 
 def test_ca_employee_form_refuses_non_canada_employee_and_wrong_template(db, organization):
@@ -1818,6 +1905,11 @@ def test_generate_ca_rl1_and_roe_reuse_same_widened_function(db, organization):
     db.commit()
 
     rl1_template = _build_ca_t4_template(db, creator, approver, key="CA-RL1-GEN-TEST", report_type="RL1")
+    # Bug 36 (2027-01-01): an RL-1 is for Québec employees only.
+    with pytest.raises(BadRequestException, match="only for employees whose province of employment is Québec"):
+        service.generate_uk_employee_report(db, organization.id, rl1_template.id, employee.id, date(2026, 12, 31))
+    employee.work_state = "QC"
+    db.commit()
     rl1 = service.generate_uk_employee_report(
         db, organization.id, rl1_template.id, employee.id, date(2026, 12, 31), actor_id=creator.id,
     )
@@ -4783,6 +4875,12 @@ def test_ca_rq_return_and_rl1_summary_from_quebec_pay_and_recorded_payments(db, 
     assert "RQ-77" in {d["key"]: d["value"] for d in paid["formDetails"]}["paidDetail"]
     nil = service.generate_ca_rq_return(db, organization.id, rq.id, 2026, 10).rendered_data
     assert [w["code"] for w in nil["validation"]] == ["NO_QC_PAY"] and nil["employer"]["total_due"] == 0
+    # Bug 40 (2027-01-01): the return names the runs it covers; a nil month names the run paid in another month.
+    runs = {d["key"]: d["value"] for d in report["formDetails"]}["runsIncluded"]
+    assert runs == "2026-11-13 (paid 13 Nov 2026), 2026-11-27 (paid 27 Nov 2026)"
+    assert {d["key"]: d["value"] for d in nil["formDetails"]}["runsIncluded"] == "None"
+    assert "2026-11-13 was paid on 13 November 2026, so its amounts are on the November 2026 return" in \
+        nil["validation"][0]["message"]
 
     rl1s = _active_ca_report_template(db, creator, approver, "CA-RL1S-P2", "CA_RL1_SUMMARY",
                                       ("total_slips", "qc_income_tax", "balance_due"))
