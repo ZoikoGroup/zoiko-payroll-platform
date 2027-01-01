@@ -366,6 +366,40 @@ def test_us_payslip_details_year_to_date_resets_in_january(db, organization):
     assert jan["ytd"]["gross"] == 1000.0 and jan["calendarYear"] == 2027
 
 
+def test_shared_layout_shows_the_organisations_own_logo_or_initials_and_powered_by(db, organization, monkeypatch, tmp_path):
+    """payslip_branding (2027-01-01): the shared layout (most countries, Belgium and France page 1) shows the payslip's own
+    organisation's logo in the banner, or its initials badge; Zoiko Payroll only as "Powered by" in the footer."""
+    import io
+
+    from PIL import Image as PILImage
+    from pypdf import PdfReader
+
+    from app.modules.organizations.models import Organization
+    from app.modules.payroll import service
+    from tests.payslip_pdf_harness import render_payslip
+
+    item, pdf, text = render_payslip(db, organization, monkeypatch, "DE")
+    flat = " ".join(text.split())
+    assert "Issued by Golden Co · Powered by" in flat and "does not require a signature" in flat
+    assert len(PdfReader(io.BytesIO(pdf)).pages[0]["/Resources"].get("/XObject") or {}) == 1      # the footer logo only
+    # Another organisation's logo is never used; this organisation's own upload is.
+    other = Organization(organization_name="Other Org", organization_code="OTHERLOGO", logo_path=str(tmp_path / "other.png"))
+    db.add(other)
+    PILImage.new("RGB", (300, 90), (10, 10, 10)).save(tmp_path / "other.png")
+    db.commit()
+    assert len(PdfReader(io.BytesIO(service.generate_payslip_pdf_bytes(db, item.id, organization.id))).pages[0]["/Resources"]
+               .get("/XObject") or {}) == 1
+    logo = tmp_path / "mine.jpg"
+    PILImage.new("RGB", (400, 120), (200, 60, 30)).save(logo, format="JPEG")
+    organization.logo_path = str(logo)
+    db.commit()
+    reader = PdfReader(io.BytesIO(service.generate_payslip_pdf_bytes(db, item.id, organization.id)))
+    assert len(reader.pages[0]["/Resources"].get("/XObject") or {}) == 2                           # + the organisation's logo
+    organization.logo_path = str(tmp_path / "missing.png")                                          # a broken upload never blocks
+    db.commit()
+    assert service.generate_payslip_pdf_bytes(db, item.id, organization.id)[:5] == b"%PDF-"
+
+
 # ── QA BUG-004: every registration country's payslip uses its OWN currency ─────────────────────────────────────
 
 @pytest.mark.parametrize("country", ["TT", "DE", "SE", "HK", "SG", "JP", "NZ", "PL", "MY", "AE", "ES", "IT", "ZA", "CH", "SA", "BR",

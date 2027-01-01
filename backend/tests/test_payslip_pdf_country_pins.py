@@ -29,6 +29,8 @@ import pytest
 # IN, US, HK, SG re-recorded 2026-12-23: one money format per country (money_format.py): no space after a sign symbol ("₹20,000.00").
 # NL re-recorded 2026-12-09: the wage-tax line reads "Loonheffing (wage tax)" instead of India's "TDS".
 # Re-recorded 2026-12-10: the header company name falls back to the organization's registered name (was the literal "Company Name").
+# DE / HK / NL / SG re-recorded 2027-01-01: the shared layout shows the organisation's logo (or initials badge) in the
+# banner and "Issued by ... Powered by [Zoiko Payroll logo]" in the footer (payslip_branding).
 PINNED = {
     # UK re-recorded 2027-01-01: its own layout (ZP-UK-PSL-001 wireframe, uk_payslip_pdf.py) with the organisation's logo.
     "UK": "d8836fd52502c09aec0ed787c45ed02fb6bce888a53c94821534b672296d2131",
@@ -37,17 +39,17 @@ PINNED = {
     # the golden-text countries and did not change.
     # US re-recorded 2027-01-01: its own layout (ZP-US-PSL-001 wireframe, us_payslip_pdf.py, US Letter) with the organisation's logo.
     "US": "d6f9f16fd70845e8b55fb9f4632858ffe2be83f259d31bb1a179275735a068af",
-    "DE": "a6544cae28be9b15703c3c490de275920c1c6d51d085f9379aeee52434c8237c",
+    "DE": "d961a9f1e58e13dbb29ca999ef4e4b15ce0419f7ff8ef94732c0ba0d6d0f4949",
     # HK / SG re-recorded 2026-12-03 (venu merge): Payment Mode names their rail
     # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".
-    "HK": "fe67a47762f305a9c10cc7743ad277faa4840c1d686e774d40ff69695e49c544",
-    "SG": "96ed1c64e6395a8874d5e3ad9de1392aaa9aebbcf0477c3eb768ec75f07722a6",
+    "HK": "25371908bb15c2a002925380bf3cf48669b5953e0b2672dd67e62430cb4587f1",
+    "SG": "ff389aca12bc8dca8ce8a88ef550403e86a744fde475f93f6411e11d3c87157f",
     # IN re-recorded 2026-12-31: India has its own payslip layout (ZP-IN-PSL-001, india_payslip_pdf.py), in the Vera font like the others;
     # re-recorded again 2026-12-31 for the exact reference layout (initials badge, icons, rounded boxes, Powered-by logo); the footer logo
     # is a JPEG (embedded as it is), not a PNG re-compressed with the host zlib, so the bytes match on Windows and the Linux CI.
     "IN": "16fda2eeea9e1373bf55d5a2cb801aee4db78cc871271f9d3f3b492849560ad6",
     # NL re-recorded 2026-12-13 (QA bug 11): Dutch money style (€ 3.500,00, 3.000,00), same as the screen and run preview.
-    "NL": "c6e95e833e24c240b0eefb2a1f8e7fceeaf037177c5853bd19260f099565b23d",
+    "NL": "1907afd57d935a767969f484ae25d51e600089eea059102f24bd3fcec8b79e09",
 }
 
 

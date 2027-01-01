@@ -46637,7 +46637,7 @@ def _fr_payslip_details_view_or_none(db, data, item, run, company_name, company_
     return view
 
 
-def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address):
+def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address, logo_ref=None):
     from app.modules.payroll import uae_payslip_pdf as _ae
     snap = getattr(item, "ae_calculation_snapshot", None)
     if not snap:
@@ -46646,7 +46646,7 @@ def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_addres
     view = _ae.ae_payslip_view(data, snap, earnings, deductions, total_deductions=item.total_deductions, net_pay=item.net_pay,
                                company_name=company_name, company_address=company_address, period_label=run.period_label,
                                pay_date=run.pay_date)
-    return _ae.render_ae_payslip(view) if view is not None else None
+    return _ae.render_ae_payslip(view, logo_ref=logo_ref) if view is not None else None
 
 
 def _jp_test_banner_text(db: Session, payslip_id: int, organization_id: int = None) -> Optional[str]:
@@ -46840,7 +46840,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # United Arab Emirates: lists the employee deduction lines the AE engine calculated (pension with base / rate), the employer
     # contributions in their own section, and "No deductions" when there are none; the generic layout if they do not reconcile.
     if country == "AE" or (item.country_code or "").upper() == "AE":
-        _ae_pdf = _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address)
+        from app.modules.payroll.payslip_branding import organisation_logo_ref as _org_logo_ref
+        _ae_pdf = _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address,
+                                                 logo_ref=_org_logo_ref(db, item.organization_id))
         if _ae_pdf is not None:
             return _ae_pdf
     # India (ZP-IN-PSL-001, 2026-12-31): its own wage slip in the spec's zone order (masthead with the logo, pay period, employee
@@ -46972,7 +46974,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     _fixed_h = (24 * mm + 14 * mm + 6 * mm + len(emp_rows) * row_h + 6 * mm + hdr_h + 3 * sum_row_h + 6 * mm + 8 * mm
                 + 2 * pd_row_h + min_gap_after_sub + min_gap_after_emp + min_gap_after_tables + min_gap_after_summary
                 + min_gap_after_net_words + min_gap_after_payment)
-    _room = (height - card_margin) - 10 * mm - _fixed_h
+    _room = (height - card_margin) - 16 * mm - _fixed_h
     if _table_rows * cell_h > _room:
         cell_h = max(6.5 * mm, _room / _table_rows)
     cell_text = 3.1 * mm * cell_h / (9.0 * mm)   # text baseline above the row's bottom edge: 3.1 mm at the standard 9 mm row
@@ -46995,7 +46997,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         + min_gap_after_sub + min_gap_after_emp + min_gap_after_tables
         + min_gap_after_summary + min_gap_after_net_words + min_gap_after_payment
     )
-    available_h = (height - card_margin) - 10 * mm
+    available_h = (height - card_margin) - 16 * mm          # above the footer ("Issued by ... Powered by", disclaimer)
     extra_h = max(0, available_h - total_min_content)
     per_gap = extra_h / 6 if extra_h > 0 else 0
 
@@ -47013,12 +47015,25 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     c.setFillColor(navy)
     c.rect(card_x, y - header_h, card_w, header_h, fill=True, stroke=False)
 
+    # The organisation's own logo (on a white panel) or its initials badge, then the name and address (payslip_branding,
+    # 2027-01-01: the same identity rule as every country's payslip; Zoiko Payroll only as "Powered by" in the footer).
+    from app.modules.payroll.payslip_branding import draw_identity, draw_powered_by, fit_line as _fit_line, logo_image, \
+        organisation_logo_ref
+    _logo_ref = organisation_logo_ref(db, item.organization_id)
+    _logo = logo_image(_logo_ref, 50 * mm - 3 * mm, 16 * mm - 3 * mm)
+    _id_w = (_logo.drawWidth + 3 * mm) if _logo is not None else 16 * mm
+    draw_identity(c, company_name, _logo_ref if _logo is not None else None, x=margin_l, y=y - 20 * mm, height=16 * mm,
+                  max_width=_id_w if _logo is not None else 16 * mm, bold=FB, fill=navy, on_dark=True, with_name=False)
+    _text_x = margin_l + _id_w + 4 * mm
+    _text_w = margin_r - _text_x
     c.setFillColor(white)
-    c.setFont(FB, 20)
-    c.drawString(margin_l + 5 * mm, y - 9 * mm, company_name.upper())
+    _name, _size = _fit_line(company_name.upper(), FB, _text_w, 20, 11)
+    c.setFont(FB, _size)
+    c.drawString(_text_x, y - 9 * mm, _name)
     if company_address:
-        c.setFont(F, 10.5)
-        c.drawString(margin_l + 5 * mm, y - 16 * mm, company_address)
+        _addr, _asize = _fit_line(company_address, F, _text_w, 10.5, 7.5)
+        c.setFont(F, _asize)
+        c.drawString(_text_x, y - 16 * mm, _addr)
     y -= header_h
 
     # ══════════════════════════════════════════════════════════════════════
@@ -47262,10 +47277,13 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # ══════════════════════════════════════════════════════════════════════
     c.setStrokeColor(gray_300)
     c.setLineWidth(0.4)
-    c.line(margin_l, 10 * mm, margin_r, 10 * mm)
-    c.setFont(F, 9.5)
+    c.line(margin_l, 16 * mm, margin_r, 16 * mm)
     c.setFillColor(gray_500)
-    c.drawCentredString(width / 2, 6.5 * mm,
+    _issuer, _ = _fit_line(company_name, F, 70 * mm, 8, 8)
+    draw_powered_by(c, f"Issued by {_issuer} · Powered by", y=11.5 * mm, page_width=width, max_width=page_w, font=F, size=8)
+    c.setFont(F, 8.5)
+    c.setFillColor(gray_500)
+    c.drawCentredString(width / 2, 7.5 * mm,
                         "This is a computer-generated payslip and does not require a signature.")
 
     # ══════════════════════════════════════════════════════════════════════
@@ -47308,6 +47326,8 @@ def _render_mx_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run
     if snap.get("blocked") or not snap.get("result"):
         return _render_blocked_payslip_pdf_bytes(data, item, run, company_name, company_address)
     view = mexico_payslip_service.recibo_view(db, item, run, duplicate=duplicate)
+    from app.modules.payroll.payslip_branding import organisation_logo_ref
+    view["logoRef"] = organisation_logo_ref(db, item.organization_id)      # the organisation's own logo on the recibo
     marks = [PILOT_WATERMARK] if view["pilot"] else []
 
     def watermark(c, width, height):

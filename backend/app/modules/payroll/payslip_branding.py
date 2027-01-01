@@ -8,7 +8,8 @@
 - Zoiko Payroll appears only as the producing software: "Issued by <organisation> ... Powered by [Zoiko Payroll logo]" in
   the footer. The Zoiko Industries logo is never drawn on a customer's payslip.
 
-Used by india_payslip_pdf.py, uk_payslip_pdf.py and us_payslip_pdf.py.
+Used by every payslip layout: india / uk / us_payslip_pdf.py, the shared layout in service.py (and Belgium / France
+page 1), the UAE payslip and the Mexico recibo.
 """
 from __future__ import annotations
 
@@ -105,7 +106,7 @@ def badge_class():
             c, s = self.canv, self.size
             c.setFillColor(self.fill)
             c.roundRect(0, 0, s, s, s * 0.18, stroke=0, fill=1)
-            c.setFillColor(colors.white)
+            c.setFillColor(getattr(self, "text_fill", None) or colors.white)      # a white badge on a dark banner: navy letters
             font_size = s * (0.42 if len(self.text) > 1 else 0.5)
             c.setFont(self.font, font_size)
             c.drawCentredString(s / 2, s / 2 - font_size * 0.35, self.text)
@@ -139,10 +140,49 @@ def masthead_identity(company_name: str, logo_ref: Optional[str], width: float, 
     return table
 
 
+def draw_identity(canvas, company_name: str, logo_ref: Optional[str], *, x: float, y: float, height: float, max_width: float,
+                  bold: str, fill, name_color=None, on_dark: bool = False, name_size: float = 14, smallest: float = 8,
+                  with_name: bool = True) -> None:
+    """The organisation's identity drawn straight on a canvas (layouts that are not built from flowables): its logo within
+    `max_width` x `height` with the bottom-left corner at (x, y), or the initials badge (height x height) and the company
+    name on one line beside it. `on_dark`: the logo sits on a white rounded panel and the badge is white with `fill`
+    letters, so both read on a dark banner. `with_name=False`: the badge alone (the layout prints the name). A missing or damaged logo falls back to the badge; never blocks the payslip."""
+    from reportlab.lib import colors
+    from reportlab.lib.units import mm
+
+    pad = 1.5 * mm if on_dark else 0
+    logo = logo_image(logo_ref, max_width - 2 * pad, height - 2 * pad)
+    canvas.saveState()
+    try:
+        if logo is not None:
+            if on_dark:
+                canvas.setFillColor(colors.white)
+                canvas.roundRect(x, y, logo.drawWidth + 2 * pad, height, 1.5 * mm, stroke=0, fill=1)
+            logo.drawOn(canvas, x + pad, y + (height - logo.drawHeight) / 2)
+            return
+        badge = height
+        canvas.setFillColor(colors.white if on_dark else fill)
+        canvas.roundRect(x, y, badge, badge, badge * 0.18, stroke=0, fill=1)
+        letters = initials(company_name)
+        letter_size = badge * (0.42 if len(letters) > 1 else 0.5)
+        canvas.setFillColor(fill if on_dark else colors.white)
+        canvas.setFont(bold, letter_size)
+        canvas.drawCentredString(x + badge / 2, y + badge / 2 - letter_size * 0.35, letters)
+        if not with_name:
+            return
+        name, size = fit_line(company_name, bold, max_width - badge - 3 * mm, name_size, smallest)
+        canvas.setFillColor(name_color or (colors.white if on_dark else fill))
+        canvas.setFont(bold, size)
+        canvas.drawString(x + badge + 3 * mm, y + badge / 2 - size * 0.35, name)
+    finally:
+        canvas.restoreState()
+
+
 def draw_powered_by(canvas, text: str, *, y: float, page_width: float, max_width: float, font: str,
-                    size: float = 7, smallest: float = 5.5, logo_height: float = None) -> None:
-    """One centred footer line: `text` (ending "Powered by") followed by the Zoiko Payroll logo; the text shrinks to fit
-    `max_width`. Without the logo file the words "Zoiko Payroll" are written instead. The logo never blocks a payslip."""
+                    size: float = 7, smallest: float = 5.5, logo_height: float = None, right: Optional[float] = None) -> None:
+    """One footer line: `text` (ending "Powered by") followed by the Zoiko Payroll logo, centred on the page (or ending at
+    `right`); the text shrinks to fit `max_width`. Without the logo file the words "Zoiko Payroll" are written instead.
+    The logo never blocks a payslip."""
     from reportlab.lib.units import mm
     from reportlab.pdfbase.pdfmetrics import stringWidth
 
@@ -152,7 +192,8 @@ def draw_powered_by(canvas, text: str, *, y: float, page_width: float, max_width
         size -= 0.25
     canvas.setFont(font, size)
     text_w = stringWidth(text, font, size)
-    x = (page_width - (text_w + (logo_w + 1.5 * mm if logo_w else 0))) / 2
+    line_w = text_w + (logo_w + 1.5 * mm if logo_w else stringWidth(" Zoiko Payroll", font, size))
+    x = (right - line_w) if right is not None else (page_width - line_w) / 2
     canvas.drawString(x, y, text if logo_w else text + " Zoiko Payroll")
     if logo_w:
         try:

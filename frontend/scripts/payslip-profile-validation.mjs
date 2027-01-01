@@ -138,5 +138,12 @@ check("US view: organisation logo, Powered by, no SSN", usView.includes("<OrgIde
   && !/ssn|SSN/.test(usView.replace(/SSN is never shown/g, "")));
 check("US payslip opens its own view", stub.includes("<USPayslipView"));
 
+// Every other payslip screen (2027-01-01): the organisation's logo or initials badge, Zoiko Payroll only as "Powered by".
+const mxView = readFileSync(resolve(SRC, "modules/payroll/PaySlips/MexicoRecibo.jsx"), "utf-8");
+check("shared payslip screen shows the organisation's logo and Powered by", stub.includes("<OrgIdentity") && stub.includes("<PoweredBy")
+  && stub.includes("organisationLogo(org)"));
+check("Mexico recibo screen: the employer's identity, no Zoiko wordmark", mxView.includes("<OrgIdentity") && !mxView.includes(">zoiko<")
+  && !mxView.includes("ZOIKO PAYROLL / GLOBAL DOCUMENT ENGINE") && mxView.includes("Powered by Zoiko Payroll"));
+
 if (failures.length) { console.error(`payslip-profile validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("payslip-profile validation passed");

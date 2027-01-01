@@ -145,7 +145,8 @@ def test_fr_payslip_lists_every_contribution_line_on_screen_and_pdf_in_the_stand
         assert len(doc.pages) == 1
         page1 = doc.pages[0]
         text1 = (page1.extract_text() or "").replace("\u202f", " ").replace("\xa0", " ")
-        footer = [w for w in page1.extract_words() if w["text"] == "computer-generated"][0]
+        # The footer starts at "Issued by ... Powered by" (payslip_branding, 2027-01-01), above the disclaimer line.
+        footer = [w for w in page1.extract_words() if w["text"] == "Issued"][0]
         lowest = max(w["bottom"] for w in page1.extract_words() if w["top"] < footer["top"] - 1)
     assert "Employee Details" in text1 and "BULLETIN DE PAIE" not in text1
     assert "1 933,33" in text1 and "966,67" in text1                    # the stored earnings lines, as on the screen

@@ -97,7 +97,9 @@ def ae_payslip_view(data: dict, snapshot: Optional[dict], earnings, deductions, 
     }
 
 
-def render_ae_payslip(view: dict) -> bytes:
+def render_ae_payslip(view: dict, logo_ref=None) -> bytes:
+    """The UAE payslip PDF. The masthead shows the organisation's own logo (or its initials badge) beside its name and address,
+    and the footer reads "Issued by <organisation> · Powered by [Zoiko Payroll logo]" (payslip_branding, 2027-01-01)."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
@@ -122,10 +124,23 @@ def render_ae_payslip(view: dict) -> bytes:
 
     co, per, emp = view["company"], view["period"], view["employee"]
     story = []
-    head = Table([[P(co.get("name") or "", ParagraphStyle("hn", parent=white_b, fontSize=14, leading=17))],
-                  [P(co.get("address") or "", ParagraphStyle("ha", parent=base, textColor=colors.white))]], colWidths=[182 * mm])
+    from app.modules.payroll.payslip_branding import badge_class, draw_powered_by, fit_line, initials, logo_image
+    logo = logo_image(logo_ref, 44 * mm, 14 * mm)
+    if logo is not None:
+        mark = Table([[logo]], colWidths=[logo.drawWidth + 3 * mm])
+        mark.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.white), ("ROUNDEDCORNERS", [1.5 * mm] * 4),
+                                  ("LEFTPADDING", (0, 0), (-1, -1), 1.5 * mm), ("RIGHTPADDING", (0, 0), (-1, -1), 1.5 * mm),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 1.5 * mm), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5 * mm)]))
+        mark_w = logo.drawWidth + 3 * mm
+    else:
+        mark, mark_w = badge_class()(initials(co.get("name")), 12 * mm, "Helvetica-Bold", colors.white), 12 * mm
+        mark.text_fill = navy
+    text_cell = [P(co.get("name") or "", ParagraphStyle("hn", parent=white_b, fontSize=14, leading=17)),
+                 P(co.get("address") or "", ParagraphStyle("ha", parent=base, textColor=colors.white))]
+    head = Table([[mark, text_cell]], colWidths=[mark_w + 4 * mm, 182 * mm - mark_w - 4 * mm])
     head.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                              ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+                              ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                              ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
     story += [head, Spacer(1, 4), P(f"PAYSLIP  -  {per.get('label') or ''}", h),
               P(f"Pay date: {str(per.get('pay_date') or '')[:10]}", base), Spacer(1, 4)]
 
@@ -172,8 +187,19 @@ def render_ae_payslip(view: dict) -> bytes:
         story += [P("Employer contributions (not deducted from your pay)", h),
                   grid(["Description", "Base", "Rate", "Amount"], body, None, [70 * mm, 40 * mm, 24 * mm, 48 * mm])]
     story += [Spacer(1, 6), P("Computer-generated payslip.", small)]
+    issuer, _ = fit_line(co.get("name") or "the employer", "Helvetica", 70 * mm, 7, 7)
+
+    def footer(canvas, doc):
+        canvas.saveState()
+        canvas.setStrokeColor(line)
+        canvas.setLineWidth(0.4)
+        canvas.line(14 * mm, 13 * mm, A4[0] - 14 * mm, 13 * mm)
+        canvas.setFillColor(grey)
+        draw_powered_by(canvas, f"Issued by {issuer} · Powered by", y=8.5 * mm, page_width=A4[0], max_width=182 * mm,
+                        font="Helvetica")
+        canvas.restoreState()
 
     buf = io.BytesIO()
-    SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=12 * mm, bottomMargin=12 * mm,
-                      title="Payslip", author="Zoiko Payroll").build(story)
+    SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=12 * mm, bottomMargin=17 * mm,
+                      title="Payslip", author=co.get("name") or "Employer").build(story, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()
