@@ -328,6 +328,27 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("organization page reads ?edit=tax", read("modules/organization-admin/OrganizationPage.jsx").includes('searchParams.get("edit") === "tax"'));
 }
 
+// UK reports Bugs 29-33 (2027-01-01): pence on screen as on the PDF, no repeated template strip on a UK form, named
+// reconciliation rows, and Statutory Pay Records as a form PDF.
+{
+  const actions = await import("../src/modules/payroll/Reports/reportActions.js");
+  const preview = read("modules/payroll/Reports/GeneratedReportPreview.jsx");
+  const renderer = read("modules/payroll/Reports/templateReportRenderer.js");
+  for (const c of ["UK", "CA", "US", "AU", "KY", "BE"]) check(`${c} reports show cents`, actions.CENTS_COUNTRIES.has(c));
+  check("UK is not a regenerate-from-preview country", !actions.FORM_COUNTRIES.has("UK"));
+  check("preview money follows CENTS_COUNTRIES", preview.includes("CENTS_COUNTRIES.has(report?.jurisdictionCountry)"));
+  const form = { jurisdictionCountry: "UK", renderedData: { formSections: [{ key: "months", rows: [] }] } };
+  check("a UK form shows its own sections only", actions.showsOwnSectionsOnly(form)
+    && !actions.showsOwnSectionsOnly({ jurisdictionCountry: "UK", renderedData: {} })
+    && !actions.showsOwnSectionsOnly({ jurisdictionCountry: "KY", renderedData: form.renderedData }));
+  check("preview hides the template strip on such a form", preview.includes("rows.length > 0 && !showsOwnSectionsOnly(report)"));
+  check("reconciliation rows are named", actions.reconciliationLabel("grossPay") === "Gross pay"
+    && actions.reconciliationLabel("totalNet") === "Net pay" && actions.reconciliationLabel("employee_count") === "Employee count"
+    && preview.includes("{reconciliationLabel(d.field)}"));
+  check("a whole-period report doesn't say it covers one run", preview.includes("one document covers the whole period."));
+  check("Statutory Pay Records has a form PDF", renderer.includes('"UK_STATUTORY_PAY_RECORDS"'));
+}
+
 // Japan (Bug 39, 2026-12-17): the employee declarations per employee and tax year.
 {
   const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");

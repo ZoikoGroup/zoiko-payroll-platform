@@ -13,6 +13,18 @@ export const BELGIUM_COMPLIANCE_PATH = "/payroll/compliances?tab=be";
 // Countries whose generated forms show cents and can be generated again from the preview.
 // NZ / IE / HK / AE forms (2027-01-01) too.
 export const FORM_COUNTRIES = new Set([...CARIBBEAN_COUNTRIES, "BE", "NZ", "IE", "HK", "AE"]);
+// Countries whose generated reports show amounts with pence / cents on screen, as their form PDFs do: the form countries
+// and the UK, Canada, the US and Australia (Bugs 30-32, 2027-01-01: £770 on screen vs £769.50 on the PDF).
+export const CENTS_COUNTRIES = new Set([...FORM_COUNTRIES, "UK", "GB", "CA", "US", "AU"]);
+// A UK form that carries its own sections shows those only: the template's fields (the strip at the top) would repeat
+// them, and on a whole-run report list per-employee fields as blank / £0 (Bugs 29-32, 2027-01-01).
+export const showsOwnSectionsOnly = (report) => ["UK", "GB"].includes(report?.jurisdictionCountry)
+  && (report?.renderedData?.formSections || []).length > 0;
+// Reconciliation rows by name, not by their stored key ("grossPay").
+const RECONCILIATION_LABELS = { grossPay: "Gross pay", totalDeductions: "Total deductions", totalNet: "Net pay",
+  netPay: "Net pay", tds: "Income tax", totalEmployerCost: "Total employer cost" };
+export const reconciliationLabel = (field) => RECONCILIATION_LABELS[field]
+  || String(field || "").replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
 // A country's own Compliance Centre tab (NZ / IE / HK / AE forms, 2027-01-01: New Zealand and Hong Kong keep their
 // employer and employee registrations there).
 export const compliancePath = (country) => `/payroll/compliances?tab=${String(country || "").toLowerCase()}`;
