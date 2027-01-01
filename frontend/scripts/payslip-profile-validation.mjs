@@ -78,5 +78,15 @@ check("employer EPS split is never shown with the PF total",
   eq(inps.employerRows({ employerPf: 3000, employerEps: 2083, employerPfResidual: 917 }).map((r) => r.amount), [917, 2083]));
 check("India payslips open the India view", stub.includes("<IndiaPayslipView payslip={payslip}"));
 
+// Shared identity (2027-01-01): every payslip shows the organisation's own logo (or its initials), Zoiko Payroll only as "Powered by".
+const brand = await import(pathToFileURL(resolve(SRC, "modules/payroll/PaySlips/payslipBranding.js")).href);
+check("shared initials rule", brand.initials("Tester-India 2") === "TI" && brand.initials("") === "?" && inps.initials === brand.initials);
+check("organisation logo: its own uploaded image only",
+  brand.organisationLogo({ logo_data_uri: "data:image/png;base64,AAA" }) === "data:image/png;base64,AAA"
+  && brand.organisationLogo({ logo_data_uri: "data:image/svg+xml;base64,AAA" }) === null && brand.organisationLogo(null) === null);
+check("bank account masked to the last four", brand.maskedAccount("1234 5678 9012") === "****9012" && brand.maskedAccount("") === null);
+const inView = readFileSync(resolve(SRC, "modules/payroll/PaySlips/IndiaPayslipView.jsx"), "utf-8");
+check("India screen uses the shared masthead and footer", inView.includes("<OrgIdentity ") && inView.includes("<PoweredBy "));
+
 if (failures.length) { console.error(`payslip-profile validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("payslip-profile validation passed");

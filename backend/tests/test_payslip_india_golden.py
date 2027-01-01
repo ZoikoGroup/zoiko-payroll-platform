@@ -221,3 +221,24 @@ def test_india_payslip_download_works_for_an_organisation_with_a_logo(db, organi
     db.commit()
     pdf = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
     assert pdf[:5] == b"%PDF-" and "MONTHLY PAYSLIP" in _pdf_text(pdf)
+
+
+def test_every_payslip_reads_only_its_own_organisations_logo(db, organization):
+    """Shared identity (payslip_branding, 2027-01-01): the logo comes from the payslip's own organisation, so one customer's
+    logo can never be drawn on another customer's payslip; no organisation / no logo -> None (the initials badge)."""
+    from app.modules.organizations.models import Organization
+    from app.modules.payroll import india_payslip_pdf, payslip_branding
+
+    other = Organization(organization_name="Other Org", organization_code="OTHERORG", logo_path="logos/other.png")
+    db.add(other)
+    organization.logo_path = "logos/mine.png"
+    db.commit()
+    assert payslip_branding.organisation_logo_ref(db, organization.id) == "logos/mine.png"
+    assert payslip_branding.organisation_logo_ref(db, other.id) == "logos/other.png"
+    organization.logo_path = None
+    db.commit()
+    assert payslip_branding.organisation_logo_ref(db, organization.id) is None, "never falls back to another organisation's logo"
+    assert payslip_branding.organisation_logo_ref(db, None) is None
+    # India uses the shared helpers (one rule for every country).
+    assert india_payslip_pdf.initials is payslip_branding.initials and india_payslip_pdf.fit_line is payslip_branding.fit_line
+    assert india_payslip_pdf._logo_image is payslip_branding.logo_image

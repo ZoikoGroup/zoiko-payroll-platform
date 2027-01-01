@@ -24,10 +24,8 @@ from __future__ import annotations
 
 import io
 import logging
-import re
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -39,9 +37,9 @@ LIGHT = "#EEF3FA"
 BORDER = "#D5DEEA"
 MUTED = "#5B6B7F"
 PEACH = "#FDEEE3"                     # employer contribution amounts
-# A JPEG (flattened on white): reportlab embeds JPEG bytes as they are, while a PNG is re-compressed with the host's zlib, which made the
-# PDF bytes differ between Windows and the Linux CI / production image.
-POWERED_BY_LOGO = Path(__file__).resolve().parents[2] / "email_assets" / "zoikopayroll-logo-footer.jpg"
+# The organisation's logo / initials badge, fit-to-width text and the Powered-by footer logo are shared by every country's payslip.
+from app.modules.payroll.payslip_branding import POWERED_BY_LOGO, fit_line, initials  # noqa: E402,F401
+from app.modules.payroll.payslip_branding import logo_image as _logo_image  # noqa: E402,F401
 
 # Earnings every India payslip shows, even at 0.00 (zone E), in this order; anything else follows.
 _FIXED_EARNINGS = (("basic", "Basic pay"), ("hra", "House rent allowance"), ("special", "Special allowance"),
@@ -140,28 +138,6 @@ def guardian_row(compliance_fields: Optional[dict]) -> Optional[tuple]:
     if not name or not relationship:
         return None
     return (f"{relationship}'s name", name)
-
-
-def initials(company_name: Optional[str]) -> str:
-    """The badge letters when no logo is uploaded: the first letter of the first two words ("Tester-India 2" -> "TI",
-    "Zoiko Industries Ltd" -> "ZI"); words that start with a digit are used only when there is no other word."""
-    words = [w for w in re.split(r"[\W_]+", company_name or "") if w]
-    lettered = [w for w in words if w[0].isalpha()] or words
-    return "".join(w[0] for w in lettered[:2]).upper() or "?"
-
-
-def fit_line(text: str, font: str, max_width: float, size: float, smallest: float):
-    """(text, size) so `text` fits on one line of `max_width` points: the size shrinks to `smallest`, then the text is cut
-    with "…". Never wraps."""
-    from reportlab.pdfbase.pdfmetrics import stringWidth
-    text = str(text or "").strip()
-    while size > smallest and stringWidth(text, font, size) > max_width:
-        size -= 0.5
-    if stringWidth(text, font, size) <= max_width:
-        return text, size
-    while text and stringWidth(text + "…", font, size) > max_width:
-        text = text[:-1]
-    return text.rstrip() + "…", size
 
 
 def _fmt_date(value) -> str:
@@ -295,59 +271,14 @@ def check_totals(earnings: list, deductions: list, data: dict) -> None:
                                    short="; ".join(shorts))
 
 
-def _logo_image(logo_ref: Optional[str], max_width: float, max_height: float):
-    """The organisation's uploaded logo as a platypus Image no larger than max_width x max_height, or None (no logo, SVG,
-    missing or unreadable upload). Every step - reading, decoding, sizing - is inside the guard: a logo never blocks the
-    payslip. The upload is re-encoded as PNG first, so any format Pillow reads (PNG, JPEG, WEBP, CMYK JPEG...) is drawn,
-    and a huge upload is shrunk. (Before 2026-12-31 an ImageReader was handed to platypus Image, which only takes a file
-    name or a file object, so EVERY payslip of an organisation with a logo failed.)"""
-    if not logo_ref or str(logo_ref).lower().endswith(".svg"):
-        return None
-    try:
-        from PIL import Image as PILImage
-        from reportlab.platypus import Image
-
-        from app.core import object_storage
-        with PILImage.open(io.BytesIO(object_storage.read_bytes(logo_ref))) as src:
-            img = src.convert("RGBA")
-        img.thumbnail((1200, 1200))
-        iw, ih = img.size
-        if not iw or not ih:
-            return None
-        png = io.BytesIO()
-        img.save(png, format="PNG")
-        png.seek(0)
-        scale = min(max_width / iw, max_height / ih)
-        flowable = Image(png, width=iw * scale, height=ih * scale)
-        flowable.hAlign = "LEFT"
-        return flowable
-    except Exception as exc:                       # a missing or unreadable upload never blocks the payslip
-        logger.warning("India payslip: organisation logo not drawn (%s)", type(exc).__name__)
-        return None
-
-
 # ── small vector drawings: the initials badge and the section icons (no image files) ───────────────────────────────
 def _flowables():
     """The badge and icon flowable classes (built on first use so reportlab is imported only when a PDF is drawn)."""
     from reportlab.lib import colors
     from reportlab.platypus import Flowable
 
-    class Badge(Flowable):
-        """A navy rounded square with the company's initials in white: the logo spot when no logo is uploaded."""
-
-        def __init__(self, text, size, font, fill):
-            super().__init__()
-            self.text, self.size, self.font, self.fill = text, size, font, fill
-            self.width = self.height = size
-
-        def draw(self):
-            c, s = self.canv, self.size
-            c.setFillColor(self.fill)
-            c.roundRect(0, 0, s, s, s * 0.18, stroke=0, fill=1)
-            c.setFillColor(colors.white)
-            font_size = s * (0.42 if len(self.text) > 1 else 0.5)
-            c.setFont(self.font, font_size)
-            c.drawCentredString(s / 2, s / 2 - font_size * 0.35, self.text)
+    from app.modules.payroll.payslip_branding import badge_class
+    Badge = badge_class()
 
     class Icon(Flowable):
         """A small line icon: calendar, person, clock, wallet, shield, people."""
@@ -430,6 +361,7 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
 
     from app.modules.payroll import pdf_fonts
     from app.modules.payroll.money_format import format_money
+    from app.modules.payroll.payslip_branding import draw_powered_by
 
     if rl_config.invariant:
         # reportlab's repeatable-output mode (the byte-pin tests): a fixed time and issue date, so the bytes depend only on
@@ -480,15 +412,9 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
 
     # A. masthead: logo, or the initials badge + the name on one line | divider | title; orange rule below
     left_width = width * 0.46
-    logo = _logo_image(logo_ref, 55 * mm, 16 * mm)
-    if logo is not None:
-        left = logo
-    else:
-        badge = 12 * mm
-        name, size = fit_line(company_name, bold, left_width - badge - 6 * mm, 14, 8.5)
-        left = tight(Table([[Badge(initials(company_name), badge, bold, navy),
-                             Paragraph(escape(name), style("cn", size, bold, navy, leading=size * 1.15))]],
-                           colWidths=[badge + 3 * mm, left_width - badge - 3 * mm]))
+    from app.modules.payroll.payslip_branding import masthead_identity
+    left = masthead_identity(company_name, logo_ref, left_width, bold, navy, logo_width=55 * mm, logo_height=16 * mm,
+                             badge_size=12 * mm)
     month_label = period_start.strftime("%B %Y").upper()
     title = [p("MONTHLY PAYSLIP", style("tt", 18, bold, navy, leading=21)),
              p(f"INDIA · {month_label}", style("ts", 9, bold, muted, leading=12))]
@@ -638,27 +564,13 @@ def render(data: dict, *, period_start: date, period_end: date, company_name: st
     reference = data.get("payslipNumber") or f"PS-{data.get('id')}"
     issuer, _ = fit_line(company_name, regular, 60 * mm, 7, 7)
     issued_text = f"Issued by {issuer} · Detailed statutory wage-slip data available in secure employee record · Powered by"
-    logo_h = 3.6 * mm
-    logo_w = logo_h * 606 / 216 if POWERED_BY_LOGO.is_file() else 0
-
     def footer(canvas, doc):
         canvas.saveState()
         canvas.setStrokeColor(orange)
         canvas.setLineWidth(1)
         canvas.line(14 * mm, 17 * mm, A4[0] - 14 * mm, 17 * mm)
         canvas.setFillColor(muted)
-        size = 7
-        while size > 5.5 and stringWidth(issued_text, regular, size) + logo_w + 2 > width:
-            size -= 0.25
-        canvas.setFont(regular, size)
-        text_w = stringWidth(issued_text, regular, size)
-        x = (A4[0] - (text_w + (logo_w + 1.5 * mm if logo_w else 0))) / 2
-        canvas.drawString(x, 12 * mm, issued_text if logo_w else issued_text + " Zoiko Payroll")
-        if logo_w:
-            try:
-                canvas.drawImage(str(POWERED_BY_LOGO), x + text_w + 1.5 * mm, 12 * mm - 1.1 * mm, logo_w, logo_h)
-            except Exception:                      # the footer logo never blocks the payslip
-                pass
+        draw_powered_by(canvas, issued_text, y=12 * mm, page_width=A4[0], max_width=width, font=regular)
         canvas.setFont(regular, 7)
         canvas.drawCentredString(A4[0] / 2, 7.5 * mm, f"Generated {generated} · Payslip {reference} · Page {doc.page}")
         canvas.restoreState()

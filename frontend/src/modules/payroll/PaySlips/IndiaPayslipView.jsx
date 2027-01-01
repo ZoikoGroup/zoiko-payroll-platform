@@ -10,9 +10,11 @@ import { formatMoneyForCountry } from "../../../utils/currency";
 import { payslipPaymentModeText } from "../Payroll_Employees/bankFieldsFor";
 import { useOptionalOrganization } from "../../../context/OrganizationContext";
 import {
-  amountInWords, deductionRows, earningRows, employerRows, guardianRow, initials, overtimeHours, payPeriodText, totalsFix,
+  amountInWords, deductionRows, earningRows, employerRows, guardianRow, overtimeHours, payPeriodText, totalsFix,
   totalsProblems, workLocation,
 } from "./indiaPayslip";
+import { organisationLogo } from "./payslipBranding";
+import { OrgIdentity, PoweredBy } from "./PayslipIdentity";
 
 const NAVY = "#0B2545";
 const ORANGE = "#E8712B";
@@ -83,7 +85,7 @@ export default function IndiaPayslipView({ payslip, onClose, company = null }) {
   const fmt = (n) => formatMoneyForCountry(Number(n) || 0, "INR", "IN");
   const companyName = company?.name?.trim() || org?.name || "Employer";
   const companyAddress = company?.address?.trim() || "Registered address to be confirmed";
-  const logo = org?.logo_data_uri || null;
+  const logo = organisationLogo(org);
   const state = workLocation(payslip, company);
   const earnings = earningRows(payslip);
   const deductions = deductionRows(payslip, state);
@@ -139,15 +141,7 @@ export default function IndiaPayslipView({ payslip, onClose, company = null }) {
             {/* A. masthead: logo, or the initials badge + name | divider | title; orange rule */}
             <header className="flex flex-col gap-3 border-b-[3px] pb-3 sm:flex-row sm:items-center" style={{ borderColor: ORANGE }}>
               <div className="flex min-w-0 items-center gap-3 sm:w-[46%] sm:border-r sm:border-[#D5DEEA] sm:pr-4">
-                {logo
-                  ? <img src={logo} alt={`${companyName} logo`} className="h-14 max-w-[220px] object-contain object-left" />
-                  : (
-                    <>
-                      <span aria-hidden="true" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[9px] text-lg font-bold text-white"
-                        style={{ backgroundColor: NAVY }}>{initials(companyName)}</span>
-                      <p className="min-w-0 truncate text-xl font-bold" style={{ color: NAVY }} title={companyName}>{companyName}</p>
-                    </>
-                  )}
+                <OrgIdentity companyName={companyName} logo={logo} color={NAVY} />
               </div>
               <div className="sm:pl-2">
                 <p className="text-2xl font-extrabold tracking-tight sm:text-3xl" style={{ color: NAVY }}>MONTHLY PAYSLIP</p>
@@ -257,10 +251,7 @@ export default function IndiaPayslipView({ payslip, onClose, company = null }) {
 
             {/* I. issuance */}
             <footer className="mt-6 border-t pt-2 text-center text-[11px] text-[#5B6B7F]" style={{ borderColor: ORANGE }}>
-              <p className="flex flex-wrap items-center justify-center gap-1">
-                <span>Issued by {companyName} · Detailed statutory wage-slip data available in secure employee record · Powered by</span>
-                <img src="/zoikopayroll-logo-email.png" alt="Zoiko Payroll" className="inline h-4 w-auto" />
-              </p>
+              <PoweredBy text={`Issued by ${companyName} · Detailed statutory wage-slip data available in secure employee record`} />
               <p>Payslip {payslip.payslipNumber || `PS-${payslip.id}`}</p>
             </footer>
           </div>

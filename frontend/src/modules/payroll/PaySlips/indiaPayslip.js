@@ -43,13 +43,8 @@ export function guardianRow(complianceFields) {
   return name && relationship ? [`${relationship}'s name`, name] : null;
 }
 
-/** The badge letters when no logo is uploaded (the same rule as the PDF): first letter of the first two words;
- *  "Tester-India 2" -> "TI", "Zoiko Industries Ltd" -> "ZI". Words starting with a digit only when there is no other. */
-export function initials(companyName) {
-  const words = String(companyName || "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  const lettered = words.filter((w) => /^\p{L}/u.test(w));
-  return (lettered.length ? lettered : words).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
-}
+// The badge letters when no logo is uploaded: shared by every country's payslip (payslipBranding.js).
+export { initials } from "./payslipBranding.js";
 
 /** "01–30 Nov 2026"; across months "15 Oct–14 Nov 2026"; across years "15 Dec 2026–14 Jan 2027" (the same as the PDF). */
 export function payPeriodText(start, end) {
