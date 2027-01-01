@@ -1060,8 +1060,11 @@ def test_shared_holiday_calendar_is_seeded_from_the_hk_pack(db, hk):
     assert all(r.category == "Statutory" and r.country == "HK" for r in rows)
     assert db.query(PayrollHoliday).filter(PayrollHoliday.organization_id == hk.org.id,
                                            PayrollHoliday.country == "HK").count() == len(rows)
-    # No Labour Department calendar for 2031 in the pack: nothing is invented.
-    assert service._seed_holidays_for_country(db, hk.org.id, "HK", 2031) == []
+    # No Labour Department calendar for 2031 in the pack: the built-in backup (Phase 5b, 2027-01-01) gives only the days a rule fixes
+    # exactly (fixed dates, Easter). Moon-calendar days are written in per year, so none is guessed for 2031.
+    later = service._seed_holidays_for_country(db, hk.org.id, "HK", 2031)
+    assert later and all(r.category == "National" for r in later)
+    assert not any("Lunar" in r.name or "Ching Ming" in r.name or "Tuen Ng" in r.name or "expected date" in r.name for r in later)
 
 
 def test_every_hk_route_is_role_gated():

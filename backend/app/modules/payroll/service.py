@@ -29981,6 +29981,17 @@ def _resolve_holiday_date(entry: dict, year: int) -> date:
         return _nth_weekday_of_month(year, entry["month"], entry["weekday"], entry["n"])
     if rule == "easter_offset":
         return _easter_sunday(year) + timedelta(days=entry["offset_days"])
+    if rule == "weekday_on_or_after":
+        # e.g. Sweden's Midsummer Eve = the Friday from 19 June; All Saints' Day = the Saturday from 31 October. weekday None = the first
+        # day from that date that is not a Sunday (Hong Kong's first weekday after Christmas Day).
+        start = date(year, entry["month"], entry["day"])
+        if entry["weekday"] is None:
+            return start + timedelta(days=1) if start.weekday() == 6 else start
+        return start + timedelta(days=(entry["weekday"] - start.weekday()) % 7)
+    if rule == "weekday_on_or_before":
+        # e.g. Canada's Victoria Day = the Monday on or before 24 May.
+        end = date(year, entry["month"], entry["day"])
+        return end - timedelta(days=(end.weekday() - entry["weekday"]) % 7)
     if rule == "first_monday_unless_friday":
         # St Brigid's Day (Ireland): the first Monday in February, EXCEPT when
         # 1 February itself falls on a Friday, in which case the holiday is
@@ -29993,6 +30004,30 @@ def _resolve_holiday_date(entry: dict, year: int) -> date:
     raise ValueError(f"Unknown holiday date rule: {rule}")
 
 
+# Phase 5b (2027-01-01): holidays added for the 22 live jurisdictions carry "since": 2027, so every year up to 2026 stays exactly as it
+# was seeded. "substitute" (applied from 2027, _SUBSTITUTES_FROM):
+#   next_weekday  - on a Saturday or Sunday the next weekday that is not already a holiday is a day off too ("(substitute day)");
+#   sunday_monday - only a Sunday moves, to the next free weekday;
+#   us_observed   - US federal rule: Saturday -> the Friday before, Sunday -> the Monday after ("(observed)"); 1 January 2028 on a
+#                   Saturday is observed on Friday 31 December 2027.
+# "move": do_law - Dominican Republic Law 139-97: on a Tuesday / Wednesday the holiday moves to the Monday before, on a Thursday /
+#   Friday to the Monday after (the date itself moves; weekends and Mondays stay).
+# Moon-calendar holidays are per year in _HOLIDAYS_BY_YEAR, named "(expected date)": the government may move them by a day.
+_SUBSTITUTES_FROM = 2027
+
+
+def _f(name, month, day, **kw):
+    return {"name": name, "rule": "fixed", "month": month, "day": day, "since": 2027, **kw}
+
+
+def _e(name, offset, **kw):
+    return {"name": name, "rule": "easter_offset", "offset_days": offset, "since": 2027, **kw}
+
+
+def _n(name, month, weekday, n, **kw):
+    return {"name": name, "rule": "nth_weekday", "month": month, "weekday": weekday, "n": n, "since": 2027, **kw}
+
+
 # weekday: Monday=0 .. Sunday=6 (matches date.weekday()).
 _DEFAULT_HOLIDAYS_BY_COUNTRY = {
     "IN": [
@@ -30002,35 +30037,56 @@ _DEFAULT_HOLIDAYS_BY_COUNTRY = {
         {"name": "Independence Day", "rule": "fixed", "month": 8, "day": 15},
         {"name": "Gandhi Jayanti", "rule": "fixed", "month": 10, "day": 2},
         {"name": "Christmas", "rule": "fixed", "month": 12, "day": 25},
+        _e("Good Friday", -2),
     ],
     "US": [
-        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
+        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1, "substitute": "us_observed"},
         {"name": "Memorial Day", "rule": "nth_weekday", "month": 5, "weekday": 0, "n": -1},
-        {"name": "Independence Day", "rule": "fixed", "month": 7, "day": 4},
+        {"name": "Independence Day", "rule": "fixed", "month": 7, "day": 4, "substitute": "us_observed"},
         {"name": "Labor Day", "rule": "nth_weekday", "month": 9, "weekday": 0, "n": 1},
         {"name": "Thanksgiving", "rule": "nth_weekday", "month": 11, "weekday": 3, "n": 4},
-        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
+        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25, "substitute": "us_observed"},
+        _n("Martin Luther King Jr. Day", 1, 0, 3),
+        _n("Washington's Birthday", 2, 0, 3),
+        _f("Juneteenth", 6, 19, substitute="us_observed"),
+        _n("Columbus Day", 10, 0, 2),
+        _f("Veterans Day", 11, 11, substitute="us_observed"),
     ],
+    # England and Wales (Scotland and Northern Ireland have their own bank holidays).
     "UK": [
-        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
+        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1, "substitute": "next_weekday"},
         {"name": "Good Friday", "rule": "easter_offset", "offset_days": -2},
         {"name": "Early May Bank Holiday", "rule": "nth_weekday", "month": 5, "weekday": 0, "n": 1},
         {"name": "Summer Bank Holiday", "rule": "nth_weekday", "month": 8, "weekday": 0, "n": -1},
-        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
+        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25, "substitute": "next_weekday"},
+        _e("Easter Monday", 1),
+        _n("Spring Bank Holiday", 5, 0, -1),
+        _f("Boxing Day", 12, 26, substitute="next_weekday"),
     ],
+    # National holidays (Labour Day and other state holidays vary by state and are added by the organisation).
     "AU": [
-        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
-        {"name": "Australia Day", "rule": "fixed", "month": 1, "day": 26},
+        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1, "substitute": "next_weekday"},
+        {"name": "Australia Day", "rule": "fixed", "month": 1, "day": 26, "substitute": "next_weekday"},
         {"name": "ANZAC Day", "rule": "fixed", "month": 4, "day": 25},
-        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
-        {"name": "Boxing Day", "rule": "fixed", "month": 12, "day": 26},
+        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25, "substitute": "next_weekday"},
+        {"name": "Boxing Day", "rule": "fixed", "month": 12, "day": 26, "substitute": "next_weekday"},
+        _e("Good Friday", -2),
+        _e("Easter Saturday", -1),
+        _e("Easter Monday", 1),
+        _n("King's Birthday", 6, 0, 2),
     ],
+    # Federal statutory holidays (Canada Labour Code); provinces add their own.
     "CA": [
-        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
-        {"name": "Canada Day", "rule": "fixed", "month": 7, "day": 1},
+        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1, "substitute": "next_weekday"},
+        {"name": "Canada Day", "rule": "fixed", "month": 7, "day": 1, "substitute": "next_weekday"},
         {"name": "Labour Day", "rule": "nth_weekday", "month": 9, "weekday": 0, "n": 1},
         {"name": "Thanksgiving", "rule": "nth_weekday", "month": 10, "weekday": 0, "n": 2},
-        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
+        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25, "substitute": "next_weekday"},
+        _e("Good Friday", -2),
+        {"name": "Victoria Day", "rule": "weekday_on_or_before", "month": 5, "day": 24, "weekday": 0, "since": 2027},
+        _f("National Day for Truth and Reconciliation", 9, 30, substitute="next_weekday"),
+        _f("Remembrance Day", 11, 11, substitute="next_weekday"),
+        _f("Boxing Day", 12, 26, substitute="next_weekday"),
     ],
     "DE": [
         {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
@@ -30063,7 +30119,175 @@ _DEFAULT_HOLIDAYS_BY_COUNTRY = {
         {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
         {"name": "St Stephen's Day", "rule": "fixed", "month": 12, "day": 26},
     ],
+    "SE": [
+        _f("New Year's Day", 1, 1), _f("Epiphany", 1, 6), _e("Good Friday", -2), _e("Easter Monday", 1), _f("May Day", 5, 1),
+        _e("Ascension Day", 39), _f("National Day", 6, 6),
+        {"name": "Midsummer Eve", "rule": "weekday_on_or_after", "month": 6, "day": 19, "weekday": 4, "since": 2027},
+        {"name": "All Saints' Day", "rule": "weekday_on_or_after", "month": 10, "day": 31, "weekday": 5, "since": 2027},
+        _f("Christmas Eve", 12, 24), _f("Christmas Day", 12, 25), _f("Boxing Day", 12, 26), _f("New Year's Eve", 12, 31),
+    ],
+    # UAE private sector (Cabinet resolution): fixed days here, the Islamic ones per year in _HOLIDAYS_BY_YEAR.
+    "AE": [_f("New Year's Day", 1, 1), _f("Commemoration Day", 12, 1), _f("National Day", 12, 2), _f("National Day (second day)", 12, 3)],
+    # Saudi Arabia private sector: fixed days here, the two Eids per year. Backup when the pack has no rows for the year.
+    "SA": [_f("Founding Day", 2, 22), _f("National Day", 9, 23)],
+    # Backups for the pack countries, used only when the country's pack has no holidays for the year.
+    "HK": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _e("Good Friday", -2), _e("Day after Good Friday", -1),
+        _e("Easter Monday", 1), _f("Labour Day", 5, 1, substitute="sunday_monday"),
+        _f("HKSAR Establishment Day", 7, 1, substitute="sunday_monday"), _f("National Day", 10, 1, substitute="sunday_monday"),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"),
+        # Hong Kong counts Saturday as a weekday: the first day after 25 December that is not a Sunday.
+        {"name": "First weekday after Christmas Day", "rule": "weekday_on_or_after", "month": 12, "day": 26, "weekday": None, "since": 2027},
+    ],
+    "ZA": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Human Rights Day", 3, 21, substitute="sunday_monday"),
+        _e("Good Friday", -2), _e("Family Day", 1), _f("Freedom Day", 4, 27, substitute="sunday_monday"),
+        _f("Workers' Day", 5, 1, substitute="sunday_monday"), _f("Youth Day", 6, 16, substitute="sunday_monday"),
+        _f("National Women's Day", 8, 9, substitute="sunday_monday"), _f("Heritage Day", 9, 24, substitute="sunday_monday"),
+        _f("Day of Reconciliation", 12, 16, substitute="sunday_monday"), _f("Christmas Day", 12, 25, substitute="sunday_monday"),
+        _f("Day of Goodwill", 12, 26, substitute="sunday_monday"),
+    ],
+    # National holidays (regional anniversary days are added by the organisation); Matariki per year.
+    "NZ": [
+        _f("New Year's Day", 1, 1, substitute="next_weekday"), _f("Day after New Year's Day", 1, 2, substitute="next_weekday"),
+        _f("Waitangi Day", 2, 6, substitute="next_weekday"), _e("Good Friday", -2), _e("Easter Monday", 1),
+        _f("ANZAC Day", 4, 25, substitute="next_weekday"), _n("King's Birthday", 6, 0, 1), _n("Labour Day", 10, 0, 4),
+        _f("Christmas Day", 12, 25, substitute="next_weekday"), _f("Boxing Day", 12, 26, substitute="next_weekday"),
+    ],
+    "BE": [
+        _f("New Year's Day", 1, 1), _e("Easter Monday", 1), _f("Labour Day", 5, 1), _e("Ascension Day", 39), _e("Whit Monday", 50),
+        _f("National Day", 7, 21), _f("Assumption Day", 8, 15), _f("All Saints' Day", 11, 1), _f("Armistice Day", 11, 11),
+        _f("Christmas Day", 12, 25),
+    ],
+    "DO": [
+        _f("New Year's Day", 1, 1), _f("Epiphany", 1, 6, move="do_law"), _f("Day of Our Lady of Altagracia", 1, 21),
+        _f("Duarte Day", 1, 26, move="do_law"), _f("Independence Day", 2, 27), _e("Good Friday", -2),
+        _f("Labour Day", 5, 1, move="do_law"), _e("Corpus Christi", 60), _f("Restoration Day", 8, 16, move="do_law"),
+        _f("Our Lady of Mercedes Day", 9, 24), _f("Constitution Day", 11, 6, move="do_law"), _f("Christmas Day", 12, 25),
+    ],
+    "BB": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Errol Barrow Day", 1, 21, substitute="sunday_monday"),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _f("National Heroes Day", 4, 28, substitute="sunday_monday"),
+        _f("May Day", 5, 1, substitute="sunday_monday"), _e("Whit Monday", 50), _f("Emancipation Day", 8, 1, substitute="sunday_monday"),
+        _n("Kadooment Day", 8, 0, 1), _f("Independence Day", 11, 30, substitute="sunday_monday"),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"), _f("Boxing Day", 12, 26, substitute="sunday_monday"),
+    ],
+    "BS": [
+        _f("New Year's Day", 1, 1, substitute="next_weekday"), _f("Majority Rule Day", 1, 10, substitute="next_weekday"),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _e("Whit Monday", 50), _n("Randol Fawkes Labour Day", 6, 4, 1),
+        _f("Independence Day", 7, 10, substitute="next_weekday"), _n("Emancipation Day", 8, 0, 1), _n("National Heroes Day", 10, 0, 2),
+        _f("Christmas Day", 12, 25, substitute="next_weekday"), _f("Boxing Day", 12, 26, substitute="next_weekday"),
+    ],
+    "KY": [
+        _f("New Year's Day", 1, 1, substitute="next_weekday"), _n("National Heroes Day", 1, 0, 4), _e("Ash Wednesday", -46),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _n("Discovery Day", 5, 0, 3), _n("King's Birthday", 6, 0, 3),
+        _n("Constitution Day", 7, 0, 1), _n("Remembrance Day", 11, 0, 2),
+        _f("Christmas Day", 12, 25, substitute="next_weekday"), _f("Boxing Day", 12, 26, substitute="next_weekday"),
+    ],
+    "PR": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Three Kings Day", 1, 6, substitute="sunday_monday"),
+        _n("Martin Luther King Jr. Day", 1, 0, 3), _n("Presidents' Day", 2, 0, 3), _f("Emancipation Day", 3, 22, substitute="sunday_monday"),
+        _e("Good Friday", -2), _n("Memorial Day", 5, 0, -1), _f("Independence Day", 7, 4, substitute="sunday_monday"),
+        _f("Constitution Day", 7, 25, substitute="sunday_monday"), _n("Labor Day", 9, 0, 1), _n("Columbus Day", 10, 0, 2),
+        _f("Veterans Day", 11, 11, substitute="sunday_monday"), _f("Discovery of Puerto Rico", 11, 19, substitute="sunday_monday"),
+        _n("Thanksgiving", 11, 3, 4), _f("Christmas Day", 12, 25, substitute="sunday_monday"),
+    ],
+    "TT": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Spiritual Baptist Liberation Day", 3, 30, substitute="sunday_monday"),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _f("Indian Arrival Day", 5, 30, substitute="sunday_monday"),
+        _e("Corpus Christi", 60), _f("Labour Day", 6, 19, substitute="sunday_monday"), _f("Emancipation Day", 8, 1, substitute="sunday_monday"),
+        _f("Independence Day", 8, 31, substitute="sunday_monday"), _f("Republic Day", 9, 24, substitute="sunday_monday"),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"), _f("Boxing Day", 12, 26, substitute="sunday_monday"),
+    ],
+    "JM": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _e("Ash Wednesday", -46), _e("Good Friday", -2), _e("Easter Monday", 1),
+        _f("Labour Day", 5, 23, substitute="sunday_monday"), _f("Emancipation Day", 8, 1, substitute="sunday_monday"),
+        _f("Independence Day", 8, 6, substitute="sunday_monday"), _n("National Heroes Day", 10, 0, 3),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"), _f("Boxing Day", 12, 26, substitute="sunday_monday"),
+    ],
+    "GY": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Republic Day", 2, 23, substitute="sunday_monday"),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _f("Labour Day", 5, 1, substitute="sunday_monday"),
+        _f("Arrival Day", 5, 5, substitute="sunday_monday"), _f("Independence Day", 5, 26, substitute="sunday_monday"),
+        _n("CARICOM Day", 7, 0, 1), _f("Emancipation Day", 8, 1, substitute="sunday_monday"),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"), _f("Boxing Day", 12, 26, substitute="sunday_monday"),
+    ],
 }
+
+
+# Moon-calendar and other per-year holidays (Phase 5b, 2027-01-01), from the published 2027 calendars. "(expected date)": the
+# government fixes the day when the moon is sighted and may move it by a day; an admin can correct it on the Holidays page.
+_X = " (expected date)"
+_HOLIDAYS_BY_YEAR = {
+    "IN": {2027: (((3, 10), "Eid ul-Fitr" + _X), ((3, 22), "Holi" + _X), ((5, 17), "Eid al-Adha (Bakrid)" + _X),
+                  ((5, 20), "Buddha Purnima" + _X), ((10, 9), "Dussehra" + _X), ((10, 29), "Diwali" + _X),
+                  ((11, 14), "Guru Nanak Jayanti" + _X))},
+    "AE": {2027: (((3, 9), "Eid al-Fitr holiday" + _X), ((3, 10), "Eid al-Fitr" + _X), ((3, 11), "Eid al-Fitr holiday" + _X),
+                  ((5, 16), "Arafat Day" + _X), ((5, 17), "Eid al-Adha" + _X), ((5, 18), "Eid al-Adha holiday" + _X),
+                  ((5, 19), "Eid al-Adha holiday" + _X), ((6, 6), "Islamic New Year" + _X), ((8, 15), "Prophet's Birthday" + _X))},
+    "SA": {2027: (((3, 10), "Eid al-Fitr" + _X), ((3, 11), "Eid al-Fitr holiday" + _X), ((3, 12), "Eid al-Fitr holiday" + _X),
+                  ((3, 13), "Eid al-Fitr holiday" + _X), ((5, 16), "Arafat Day" + _X), ((5, 17), "Eid al-Adha" + _X),
+                  ((5, 18), "Eid al-Adha holiday" + _X), ((5, 19), "Eid al-Adha holiday" + _X))},
+    "HK": {2027: (((2, 6), "Lunar New Year's Day" + _X), ((2, 8), "Third day of Lunar New Year" + _X),
+                  ((2, 9), "Fourth day of Lunar New Year (second day falls on a Sunday)" + _X), ((4, 5), "Ching Ming Festival" + _X),
+                  ((5, 13), "Birthday of the Buddha" + _X), ((6, 9), "Tuen Ng Festival" + _X),
+                  ((9, 16), "Day following the Mid-Autumn Festival" + _X), ((10, 8), "Chung Yeung Festival" + _X))},
+    # Matariki: the date is set in the Te Kāhui o Matariki Public Holiday Act 2022 schedule.
+    "NZ": {2027: (((6, 25), "Matariki"),)},
+    "TT": {2027: (((3, 10), "Eid ul-Fitr" + _X), ((10, 29), "Divali" + _X))},
+    "GY": {2027: (((3, 22), "Phagwah" + _X), ((5, 17), "Eid ul-Adha" + _X), ((8, 15), "Youman Nabi" + _X),
+                  ((10, 29), "Deepavali" + _X))},
+}
+
+
+def _do_law_move(d: date) -> date:
+    """Dominican Republic Law 139-97: Tuesday / Wednesday -> the Monday before; Thursday / Friday -> the Monday after."""
+    wd = d.weekday()
+    if wd in (1, 2):
+        return d - timedelta(days=wd)
+    if wd in (3, 4):
+        return d + timedelta(days=7 - wd)
+    return d
+
+
+def _rule_holidays(country: str, year: int) -> list:
+    """[(date, name)] from the rule table, the per-year table and (from 2027) the substitute / observed days. Two holidays on one date
+    are one row with both names."""
+    entries = [e for e in _DEFAULT_HOLIDAYS_BY_COUNTRY.get(country, []) if e.get("since", 0) <= year]
+    found = []
+    for e in entries:
+        d = _resolve_holiday_date(e, year)
+        if e.get("move") == "do_law" and year >= _SUBSTITUTES_FROM:
+            d = _do_law_move(d)
+        found.append((d, e["name"], e))
+    for (m, d), name in _HOLIDAYS_BY_YEAR.get(country, {}).get(year, ()):
+        found.append((date(year, m, d), name, {}))
+    taken = {d for d, _n, _e in found}
+    extra = []
+    if year >= _SUBSTITUTES_FROM:
+        for d, name, e in sorted(found, key=lambda x: x[0]):
+            kind = e.get("substitute")
+            if kind == "us_observed":
+                if e.get("month") == 1 and e.get("day") == 1 and date(year + 1, 1, 1).weekday() == 5:
+                    extra.append((date(year, 12, 31), f"{name} {year + 1} (observed)"))
+                if d.weekday() in (5, 6):
+                    obs = d - timedelta(days=1) if d.weekday() == 5 else d + timedelta(days=1)
+                    if obs.year == year:
+                        extra.append((obs, f"{name} (observed)"))
+            elif kind in ("next_weekday", "sunday_monday") and d.weekday() in ((5, 6) if kind == "next_weekday" else (6,)):
+                sub = d + timedelta(days=1)
+                while sub.weekday() >= 5 or sub in taken:
+                    sub += timedelta(days=1)
+                taken.add(sub)
+                extra.append((sub, f"{name} (substitute day)"))
+    by_date: dict = {}
+    for d, name in [(d, n) for d, n, _e in found] + extra:
+        if d.year != year:
+            continue
+        by_date.setdefault(d, [])
+        if name not in by_date[d]:
+            by_date[d].append(name)
+    return [(d, " / ".join(names)) for d, names in sorted(by_date.items())]
 
 
 # Singapore's 11 gazetted public holidays (Employment Act) fall on lunar /
@@ -30122,8 +30346,11 @@ def official_holidays(db: Session, country: str, year: int) -> tuple:
     if country == "SG":
         return "National", [(date(year, m, d), name) for (m, d), name in _SG_GAZETTED_PUBLIC_HOLIDAYS.get(year, ())]
     if jurisdiction_hooks.has_module(country):
-        return "Statutory", [(date.fromisoformat(h["date"]), h["name"]) for h in jurisdiction_hooks.call(country, "pack_holidays", db, year)]
-    return "National", [(_resolve_holiday_date(d, year), d["name"]) for d in _DEFAULT_HOLIDAYS_BY_COUNTRY.get(country, [])]
+        pack = [(date.fromisoformat(h["date"]), h["name"]) for h in jurisdiction_hooks.call(country, "pack_holidays", db, year)]
+        if pack:
+            return "Statutory", pack
+        # Phase 5b (2027-01-01): the country's pack has no holidays for this year (many packs end 31 Dec 2026): the built-in list.
+    return "National", _rule_holidays(country, year)
 
 
 def _seed_holidays_for_country(db: Session, organization_id: int, country: str, year: int) -> List[PayrollHoliday]:
