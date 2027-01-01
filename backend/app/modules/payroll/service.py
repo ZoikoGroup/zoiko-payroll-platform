@@ -47457,7 +47457,9 @@ def us_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
     other deductions are the rest of total deductions. The SSN is never included."""
     from app.modules.organizations.models import Organization
 
-    employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == item.employee_id).first()
+    from app.core.authz.scopes import organization_scoped
+
+    employee = organization_scoped(db, PayrollEmployee, item.organization_id).filter(PayrollEmployee.id == item.employee_id).first()
     org = db.query(Organization).filter(Organization.id == item.organization_id).first()
     year_start = date(run.pay_date.year, 1, 1)
     earlier = (
