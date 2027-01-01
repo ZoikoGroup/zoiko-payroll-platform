@@ -454,3 +454,300 @@ def nz_acc_sections(rows: list, cap: float, year_label: str, classification_unit
          "rows": table, "note": "Inland Revenue passes these earnings to ACC, which invoices the employer levy; the "
                                 "earners' levy is deducted through PAYE."}],
         "warnings": warnings, "totals": totals}
+
+
+# ── Hong Kong (NZ / IE / HK / AE forms P4) ────────────────────────────────────────────────────────────────────────
+HK_RECORDS_FIX = "Payroll -> Reports -> Hong Kong -> Statutory records"
+HK_FILING_FIX = "Payroll -> Compliance Centre -> Hong Kong"
+HK_MPF_MIN_INCOME, HK_MPF_MAX_INCOME, HK_MPF_EMPLOYEE_CAP = 7100.0, 30000.0, 1500.0
+HK_EMPLOYER_IDS = (("employer_ird_file_number", "IRD employer's file number"),
+                   ("employer_br_number", "Business Registration number"),
+                   ("employer_empf_account", "eMPF employer account"))
+
+
+def hk_employer_ids(employer: dict, keys=("employer_ird_file_number", "employer_br_number")) -> list:
+    return [(k, label, employer.get(k)) for k, label in HK_EMPLOYER_IDS if k in keys]
+
+
+def hk_file_yourself(label: str, channel: str) -> dict:
+    """The one line every HK form keeps from the earlier disclosure: Zoiko prepares the form, the employer files it."""
+    return warning("INFO", "HK_FILE_YOURSELF", f"Zoiko prepares the {label} from your payroll but does not send it: "
+                   f"file it yourself {channel}.")
+
+
+def hk_employer_checks(employer: dict, keys=("employer_ird_file_number", "employer_br_number")) -> list:
+    missing = [label for k, label in HK_EMPLOYER_IDS if k in keys and not employer.get(k)]
+    if not missing:
+        return []
+    return [warning("WARNING", "HK_EMPLOYER_ID_MISSING",
+                    f"Your {' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not on file. Add "
+                    f"{'it' if len(missing) == 1 else 'them'} under {EMPLOYER_FIX}.")]
+
+
+def hk_bir56a_sections(employer: dict, employees: list, reported: float, committed: float, ya: str) -> dict:
+    """BIR56A employer's return: the IR56B returns prepared for the year of assessment and the reconciliation of the
+    remuneration reported to payroll. employees: [{employeeId, employeeName, status, message, errors}]."""
+    table = [{"employeeId": e["employeeId"], "employee": e["employeeName"], "status": e.get("status") or NOT_RECORDED,
+              "note": "; ".join(e.get("errors") or []) or e.get("message") or ""} for e in employees]
+    reported, committed = money(reported), money(committed)
+    reportable = [e for e in employees if (e.get("status") or "").upper() != "SUPPRESSED"]
+    rows = [{"key": "ya", "label": "Year of assessment", "value": ya},
+            {"key": "count", "label": "IR56B returns", "value": len(reportable)},
+            {"key": "reported", "label": "Total income reported on IR56B", "value": reported, "type": "currency"},
+            {"key": "payroll", "label": "Total pay in finalized payroll", "value": committed, "type": "currency"},
+            {"key": "difference", "label": "Difference", "value": money(reported - committed), "type": "currency"}]
+    warnings = []
+    if abs(reported - committed) >= 0.01:
+        warnings.append(warning("WARNING", "HK_BIR56A_NOT_RECONCILED",
+                                f"The IR56B returns total {reported:,.2f} but finalized payroll for {ya} is "
+                                f"{committed:,.2f}. Check each employee's IR56B before filing."))
+    with_errors = [e for e in employees if e.get("errors")]
+    if with_errors:
+        warnings.append(warning("WARNING", "HK_IR56B_ERRORS", f"The IR56B for {names(with_errors)} has details "
+                                f"missing (see the table). Complete them under {EMPLOYEE_FIX}.", with_errors))
+    if not employees:
+        warnings.append(no_pay("Hong Kong", f"year of assessment {ya}"))
+    return {"formSections": [
+        {"key": "summary", "title": "Employer's Return (BIR56A)", "kind": "fields", "rows": rows,
+         "note": "IRD issues the BIR56A on the first working day of April; file it with the IR56B returns within one "
+                 "month."},
+        {"key": "returns", "title": "IR56B returns", "kind": "table",
+         "columns": [["employee", "Employee", "text"], ["status", "Status", "text"], ["note", "Notes", "text"]],
+         "rows": table}], "warnings": warnings, "totals": {"reported": reported, "committed": committed}}
+
+
+def _hk_label(key: str) -> str:
+    return str(key).replace("_", " ").strip().capitalize()
+
+
+def hk_ir56b_sections(employee: dict, reported: dict, mpf: dict, ya: str) -> dict:
+    """IR56B for one employee: identity, employment period, each income item reported and the MPF contributions."""
+    who = [{"employeeId": employee.get("id"), "employeeName": employee["name"]}]
+    income = [{"item": _hk_label(k), "amount": money(v)} for k, v in sorted(reported.items())]
+    total = money(sum(r["amount"] for r in income))
+    if income:
+        income.append({"item": "Total income", "amount": total, "total": True})
+    warnings = []
+    if not employee.get("hkidOnFile"):
+        warnings.append(warning("WARNING", "HK_HKID_MISSING", f"No HKID or passport number is on file for "
+                                f"{employee['name']}. Add it under {EMPLOYEE_FIX}.", who))
+    return {"formSections": [
+        {"key": "employee", "title": "Employee", "kind": "fields", "rows": [
+            {"key": "name", "label": "Employee", "value": employee["name"]},
+            {"key": "hkid", "label": "HKID / passport", "value": employee.get("hkid") or NOT_RECORDED},
+            {"key": "period", "label": "Employment in the year", "value": f"{employee['start']} to {employee['end']}"},
+            {"key": "ya", "label": "Year of assessment", "value": ya}]},
+        {"key": "income", "title": "Income", "kind": "table",
+         "columns": [["item", "Income", "text"], ["amount", "Amount (HK$)", "currency"]], "rows": income},
+        {"key": "mpf", "title": "MPF mandatory contributions", "kind": "fields", "rows": [
+            {"key": "relevant", "label": "Relevant income", "value": money(mpf.get("relevant")), "type": "currency"},
+            {"key": "employee", "label": "Employee contributions", "value": money(mpf.get("employee")),
+             "type": "currency"},
+            {"key": "employer", "label": "Employer contributions", "value": money(mpf.get("employer")),
+             "type": "currency"}],
+         "note": "Employee MPF contributions are deductible in the employee's own tax return (up to HK$18,000)."}],
+        "warnings": warnings, "totals": {"income": total}}
+
+
+HK_NOTICE_TITLES = {"IR56E": "Commencement of employment (IR56E)", "IR56F": "Cessation of employment (IR56F)",
+                    "IR56G": "Departure from Hong Kong (IR56G)"}
+HK_NOTICE_RULES = {"IR56E": "File within 3 months of the start date.",
+                   "IR56F": "File at least 1 month before the employee stops working.",
+                   "IR56G": "File at least 1 month before the employee leaves Hong Kong, and hold back money due to "
+                            "them for one month after filing."}
+
+
+def hk_notice_sections(form_type: str, employee: dict, case: dict, hold: dict, today) -> dict:
+    """IR56E / IR56F / IR56G employee notification rendered from its reporting case."""
+    who = [{"employeeId": employee.get("id"), "employeeName": employee["name"]}]
+    rows = [{"key": "employee", "label": "Employee", "value": employee["name"]},
+            {"key": "hkid", "label": "HKID / passport", "value": employee.get("hkid") or NOT_RECORDED},
+            {"key": "event", "label": "Event date", "value": case.get("eventDate") or NOT_RECORDED},
+            {"key": "due", "label": "File by", "value": case.get("dueDate") or NOT_RECORDED},
+            {"key": "status", "label": "Filing status", "value": case.get("status") or NOT_RECORDED}]
+    if form_type != "IR56E":
+        rows += [{"key": "income", "label": "Income for the period", "value": money(case.get("reportedTotal")),
+                  "type": "currency"},
+                 {"key": "period", "label": "Income period", "value": f"{case.get('periodStart') or '-'} to "
+                                                                      f"{case.get('periodEnd') or '-'}"}]
+    sections = [{"key": "notice", "title": HK_NOTICE_TITLES.get(form_type, form_type), "kind": "fields", "rows": rows,
+                 "note": HK_NOTICE_RULES.get(form_type)}]
+    warnings = []
+    if not employee.get("hkidOnFile"):
+        warnings.append(warning("WARNING", "HK_HKID_MISSING", f"No HKID or passport number is on file for "
+                                f"{employee['name']}. Add it under {EMPLOYEE_FIX}.", who))
+    if form_type == "IR56G":
+        sections.append({"key": "hold", "title": "Money held back", "kind": "fields", "rows": [
+            {"key": "state", "label": "Hold", "value": hold.get("state") or "No hold recorded"},
+            {"key": "amount", "label": "Amount held", "value": money(hold.get("amount")), "type": "currency"},
+            {"key": "until", "label": "Held until", "value": hold.get("expiry") or NOT_RECORDED}]})
+        if not hold.get("state"):
+            warnings.append(warning("WARNING", "HK_IR56G_NO_HOLD", f"No money is being held back for {employee['name']}. "
+                                    f"Start the tax-clearance hold under {HK_FILING_FIX} -> Tax clearance.", who))
+    due, status = case.get("dueDate"), (case.get("status") or "").upper()
+    if due and today and due < today.isoformat() and status not in ("SUBMITTED", "ACCEPTED", "FILED"):
+        warnings.append(warning("WARNING", "HK_NOTICE_LATE", f"This {form_type} was due on {due} and is not recorded "
+                                f"as filed. File it now and record it under {HK_FILING_FIX} -> IRD filings."))
+    return {"formSections": sections, "warnings": warnings}
+
+
+EMPF_COLUMNS = [["employee", "Member", "text"], ["hkid", "HKID", "text"], ["relevant", "Relevant income", "currency"],
+                ["employer", "Employer", "currency"], ["employee_mc", "Employee", "currency"],
+                ["total", "Total", "currency"], ["flag", "Check", "text"]]
+
+
+def hk_empf_sections(members: list, payments: list, contribution_day: str, period_label: str) -> dict:
+    """eMPF remittance for a contribution period: each member's relevant income and mandatory contributions, the
+    HK$7,100 / HK$30,000 limits, and the payment to the trustee against the contribution day."""
+    table, below, over, errors = [], [], [], []
+    for m in members:
+        relevant, er, ee = money(m.get("relevantIncome")), money(m.get("employerMandatory")), money(m.get("employeeMandatory"))
+        flag = ""
+        if relevant < HK_MPF_MIN_INCOME and ee > 0:
+            flag = "Employee pays nothing below HK$7,100"
+            below.append(m)
+        elif ee > HK_MPF_EMPLOYEE_CAP + 0.005:
+            flag = "Above the HK$1,500 maximum"
+            over.append(m)
+        if m.get("errors"):
+            flag = "; ".join(filter(None, [flag] + list(m["errors"])))
+            errors.append(m)
+        table.append({"employeeId": m.get("employeeId"), "employee": m.get("name") or m.get("employeeName"),
+                      "hkid": m.get("hkid") or NOT_RECORDED, "relevant": relevant, "employer": er,
+                      "employee_mc": ee, "total": money(er + ee), "flag": flag})
+    totals = {k: money(sum(r[k] for r in table)) for k in ("relevant", "employer", "employee_mc", "total")}
+    if table:
+        table.append(_total_row(table, ("relevant", "employer", "employee_mc", "total"), blanks=("hkid", "flag")))
+    for m in members:
+        m.setdefault("employeeName", m.get("name"))
+    warnings = []
+    if below:
+        warnings.append(warning("WARNING", "HK_MPF_BELOW_MINIMUM", f"{names(below)} earned less than HK$7,100 but an "
+                                "employee contribution was deducted. Check the payslip before remitting."))
+    if over:
+        warnings.append(warning("WARNING", "HK_MPF_OVER_MAXIMUM", f"The employee contribution for {names(over)} is "
+                                "above the HK$1,500 monthly maximum. Check the payslip before remitting."))
+    if errors:
+        warnings.append(warning("WARNING", "HK_MPF_MEMBER_DETAILS", f"Member details are missing for {names(errors)}. "
+                                f"Complete them under {EMPLOYEE_FIX}.", errors))
+    paid, balance, result, pay_warnings = payment_check("MPF remittance", totals["total"], payments,
+                                                        "the MPF trustee", HK_RECORDS_FIX, period_label)
+    late = [p for p in payments if contribution_day and str((p.data or {}).get("paidDate") or "") > contribution_day]
+    if late:
+        warnings.append(warning("WARNING", "HK_MPF_LATE", f"The payment to the trustee was made after the contribution "
+                                f"day ({contribution_day}). A 5% contribution surcharge applies; MPFA will send a "
+                                "Notice of Default Contribution."))
+    return {"formSections": [
+        {"key": "members", "title": f"MPF contributions - {period_label}", "kind": "table", "columns": EMPF_COLUMNS,
+         "rows": table, "note": "Employer and employee each pay 5% of relevant income (employee nothing below "
+                                "HK$7,100; both capped at HK$1,500 from HK$30,000)."},
+        {"key": "payment", "title": "Payment to the trustee", "kind": "fields", "rows": [
+            {"key": "due", "label": "Amount due", "value": totals["total"], "type": "currency"},
+            {"key": "day", "label": "Contribution day", "value": contribution_day or NOT_RECORDED},
+            {"key": "paid", "label": "Amount paid", "value": paid if paid is not None else NOT_RECORDED,
+             "type": "currency" if paid is not None else None},
+            {"key": "balance", "label": "Balance", "value": balance, "type": "currency" if balance != NOT_RECORDED else None},
+            {"key": "result", "label": "Result", "value": result}]},
+        {"key": "payments", "title": "Payments recorded", "kind": "table", "columns": PAYMENT_COLUMNS,
+         "rows": payment_rows(payments)}],
+        "warnings": warnings + pay_warnings + ([] if members else [no_pay("Hong Kong", period_label)]),
+        "totals": totals}
+
+
+IR56M_NATURES = {"COMMISSION": "Commission", "FEES": "Fees", "ROYALTY": "Royalties", "OTHER": "Other"}
+
+
+def hk_ir56m_sections(payees: list, ya: str) -> dict:
+    """IR56M: payments to people who are not employees (commission, fees, royalties), one line per payee and kind,
+    from the payees recorded under Statutory records."""
+    table, no_id = [], []
+    for p in payees:
+        d = p.data or {}
+        table.append({"payee": d.get("payeeName"), "id": mask_id(d.get("idNumber")) if d.get("idNumber") else
+                      (d.get("businessRegistration") or NOT_RECORDED),
+                      "nature": IR56M_NATURES.get(d.get("nature"), d.get("nature") or NOT_RECORDED),
+                      "period": f"{d.get('periodFrom') or '-'} to {d.get('periodTo') or '-'}",
+                      "amount": money(d.get("amount"))})
+        if not d.get("idNumber") and not d.get("businessRegistration"):
+            no_id.append({"employeeName": d.get("payeeName")})
+    total = money(sum(r["amount"] for r in table))
+    if table:
+        table.append(_total_row(table, ("amount",), label_key="payee", blanks=("id", "nature", "period")))
+    warnings = []
+    if no_id:
+        warnings.append(warning("WARNING", "HK_IR56M_ID_MISSING", f"No HKID or business registration number is "
+                                f"recorded for {names(no_id)}. Add it under {HK_RECORDS_FIX}."))
+    if not payees:
+        warnings.append(warning("INFO", "HK_IR56M_NONE", f"No payments to non-employees are recorded for {ya}: no "
+                                f"IR56M is needed. Record any commission, fees or royalties under {HK_RECORDS_FIX}."))
+    return {"formSections": [{"key": "payees", "title": f"Payments to persons other than employees - {ya}",
+                              "kind": "table", "rows": table, "columns": [
+                                  ["payee", "Payee", "text"], ["id", "HKID / BR number", "text"],
+                                  ["nature", "Paid for", "text"], ["period", "Period", "text"],
+                                  ["amount", "Amount (HK$)", "currency"]],
+                              "note": "Filed with the BIR56A for the same year of assessment."}],
+            "warnings": warnings, "totals": {"amount": total, "payees": len(payees)}}
+
+
+def hk_enrolment_sections(rows: list, period_label: str, period_end: str) -> dict:
+    """MPF enrolment: new employees and the 60-day window to enrol them in a scheme.
+    rows: [{employeeId, employeeName, started, deadline, scheme, exemption}]."""
+    table, overdue, pending = [], [], []
+    for r in rows:
+        if r.get("scheme"):
+            status = "Enrolled"
+        elif r.get("exemption") and r["exemption"] != "NONE":
+            status = f"Exempt ({_hk_label(r['exemption'])})"
+        elif r["deadline"] < period_end:
+            status = "Overdue"
+            overdue.append(r)
+        else:
+            status = f"Enrol by {r['deadline']}"
+            pending.append(r)
+        table.append({"employeeId": r["employeeId"], "employee": r["employeeName"], "started": r["started"],
+                      "deadline": r["deadline"], "scheme": r.get("scheme") or NOT_RECORDED, "status": status})
+    warnings = []
+    if overdue:
+        warnings.append(warning("WARNING", "HK_MPF_ENROLMENT_OVERDUE", f"{names(overdue)} were not enrolled within 60 "
+                                f"days of starting. Enrol them now and record the scheme under {EMPLOYEE_FIX}.",
+                                overdue))
+    if pending:
+        warnings.append(warning("INFO", "HK_MPF_ENROLMENT_DUE", f"{names(pending)} still need enrolling in an MPF "
+                                f"scheme; record the scheme under {EMPLOYEE_FIX}.", pending))
+    if not rows:
+        warnings.append(warning("INFO", "HK_NO_NEW_EMPLOYEES", f"No employee started in the 60 days to the end of "
+                                f"{period_label}: nobody needs enrolling."))
+    return {"formSections": [{"key": "enrolment", "title": f"MPF enrolment - {period_label}", "kind": "table",
+                              "rows": table, "columns": [
+                                  ["employee", "Employee", "text"], ["started", "Started", "text"],
+                                  ["deadline", "Enrol by", "text"], ["scheme", "Scheme", "text"],
+                                  ["status", "Status", "text"]],
+                              "note": "Enrol each employee within 60 days of the start of employment (employees "
+                                      "on contracts under 60 days are exempt)."}],
+            "warnings": warnings, "totals": {"employees": len(rows), "overdue": len(overdue)}}
+
+
+def hk_mpf_termination_sections(rows: list, period_label: str, notify_by: str) -> dict:
+    """MPF termination: employees who left in the month, their last contributions, and the notice to the trustee.
+    rows: [{employeeId, employeeName, terminated, reason, relevant, employer, employee}]."""
+    table = [{"employeeId": r["employeeId"], "employee": r["employeeName"], "terminated": r["terminated"],
+              "reason": _hk_label(r["reason"]) if r.get("reason") else NOT_RECORDED,
+              "relevant": money(r.get("relevant")), "employer": money(r.get("employer")),
+              "employee_mc": money(r.get("employee"))} for r in rows]
+    if table:
+        table.append(_total_row(table, ("relevant", "employer", "employee_mc"), blanks=("terminated", "reason")))
+    no_reason = [r for r in rows if not r.get("reason")]
+    warnings = []
+    if no_reason:
+        warnings.append(warning("WARNING", "HK_TERMINATION_REASON_MISSING", f"No reason for leaving is recorded for "
+                                f"{names(no_reason)}. Add it under {EMPLOYEE_FIX}.", no_reason))
+    if not rows:
+        warnings.append(warning("INFO", "HK_NO_LEAVERS", f"No employee left in {period_label}: no termination notice "
+                                "is needed."))
+    return {"formSections": [{"key": "leavers", "title": f"MPF termination of employment - {period_label}",
+                              "kind": "table", "rows": table, "columns": [
+                                  ["employee", "Employee", "text"], ["terminated", "Last day", "text"],
+                                  ["reason", "Reason", "text"], ["relevant", "Last relevant income", "currency"],
+                                  ["employer", "Employer", "currency"], ["employee_mc", "Employee", "currency"]],
+                              "note": f"Tell the trustee by {notify_by} (the 10th of the month after the last day)."}],
+            "warnings": warnings, "totals": {"leavers": len(rows)}}

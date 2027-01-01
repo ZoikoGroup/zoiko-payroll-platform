@@ -3283,6 +3283,13 @@ export const generateHkBir56a = (reportTemplateId, yearOfAssessment) =>
   api.post(`${HK}/reports/bir56a`, { report_template_id: reportTemplateId, year_of_assessment: yearOfAssessment });
 export const generateHkIr56b = (reportTemplateId, employeeId, yearOfAssessment) =>
   api.post(`${HK}/reports/ir56b`, { report_template_id: reportTemplateId, employee_id: employeeId, year_of_assessment: yearOfAssessment });
+// NZ / IE / HK / AE forms P4 (2027-01-01): IR56M per year of assessment; MPF enrolment and termination per month.
+export const generateHkIr56m = (reportTemplateId, yearOfAssessment) =>
+  api.post(`${HK}/reports/ir56m`, { report_template_id: reportTemplateId, year_of_assessment: yearOfAssessment });
+export const generateHkMpfEnrolment = ({ reportTemplateId, year, month }) =>
+  api.post(`${HK}/reports/mpf-enrolment`, { report_template_id: reportTemplateId, year, month });
+export const generateHkMpfTermination = ({ reportTemplateId, year, month }) =>
+  api.post(`${HK}/reports/mpf-termination`, { report_template_id: reportTemplateId, year, month });
 export const generateHkIr56Notification = (reportTemplateId, caseId) =>
   api.post(`${HK}/reports/ir56-notification`, { report_template_id: reportTemplateId, case_id: caseId });
 export const generateHkEmpfRemittance = (reportTemplateId, submissionId) =>

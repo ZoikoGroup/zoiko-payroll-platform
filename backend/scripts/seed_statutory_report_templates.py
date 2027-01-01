@@ -3066,7 +3066,7 @@ def seed_puerto_rico(db):
 
 
 def seed_hong_kong(db):
-    """The seven Hong Kong report templates and the BIR56A / IR56B filing
+    """The ten Hong Kong report templates (seven, plus IR56M and MPF enrolment / termination from NZ / IE / HK / AE forms P4) and the BIR56A / IR56B filing
     calendar rows, seeded through the same validated service functions every
     other jurisdiction uses. Exposed as its own function (rather than inlined
     in run()) so a test can seed Hong Kong in isolation without paying for - or
@@ -3343,6 +3343,36 @@ def seed_hong_kong(db):
                 ("evidence_hash", "Calculation evidence hash", "text", "PAYSLIP_ITEM", "gross_pay", None),
             ]),
         ],
+    )
+
+    # NZ / IE / HK / AE forms P4 (2027-01-01): the three new Category A + B forms of the 2026 specimen pack.
+    print("Seeding Hong Kong IR56M, MPF enrolment and MPF termination (2026 specimen pack; Draft)...")
+    _seed_template(
+        db, template_key="HK-IR56M", name="IR56M - Payments to Persons Other Than Employees",
+        report_type="HK_IR56M", country="HK", reporting_year="2026/27", document_scope="AGGREGATE",
+        description="Per year of assessment: commission, fees and royalties paid to people who are not employees, from the payees recorded under Statutory records. Filed with the BIR56A.",
+        regulatory_authority='Inland Revenue Department (IRD)',
+        effective_from=date(2026, 4, 1),
+        source_references="Hong Kong specimen pack 2026, Categories A and B",
+        components=[_hk_employer, ("payees", "Payments to Non-Employees", [("payee_count", "Payees", "number", "PAYSLIP_ITEM", "gross_pay", None), ("total_amount", "Total paid", "currency", "PAYSLIP_ITEM", "gross_pay", None)])],
+    )
+    _seed_template(
+        db, template_key="HK-MPF-ENROLMENT", name="MPF Enrolment (60-day window)",
+        report_type="HK_MPF_ENROLMENT", country="HK", reporting_year="2026", document_scope="AGGREGATE",
+        description="Monthly: each new employee, the date to enrol them in an MPF scheme (60 days from the start of employment), and the scheme recorded or the exemption held.",
+        regulatory_authority='Mandatory Provident Fund Schemes Authority (MPFA)',
+        effective_from=date(2026, 1, 1),
+        source_references="Hong Kong specimen pack 2026, Categories A and B",
+        components=[_hk_employer, ("enrolment", "MPF Enrolment", [("employee_count", "Employees in the window", "number", "PAYSLIP_ITEM", "gross_pay", None), ("overdue_count", "Overdue", "number", "PAYSLIP_ITEM", "gross_pay", None)])],
+    )
+    _seed_template(
+        db, template_key="HK-MPF-TERMINATION", name="MPF Termination of Employment",
+        report_type="HK_MPF_TERMINATION", country="HK", reporting_year="2026", document_scope="AGGREGATE",
+        description="Monthly: each employee who left, their last relevant income and contributions, and the date to tell the trustee (the 10th of the next month).",
+        regulatory_authority='Mandatory Provident Fund Schemes Authority (MPFA)',
+        effective_from=date(2026, 1, 1),
+        source_references="Hong Kong specimen pack 2026, Categories A and B",
+        components=[_hk_employer, ("leavers", "MPF Termination", [("leaver_count", "Leavers", "number", "PAYSLIP_ITEM", "gross_pay", None)])],
     )
 
     # Hong Kong filing calendar (ZP-HK-ENG-001 §7, HK-011). BIR56A / IR56B

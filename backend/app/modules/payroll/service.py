@@ -12669,6 +12669,10 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "NZ_KIWISAVER_RECON": [("employer_info", "Employer Information"), ("kiwisaver", "KiwiSaver and ESCT"),
                            ("totals", "Month Totals")],
     "NZ_ACC_EARNINGS": [("employer_info", "Employer Information"), ("acc", "Liable Earnings")],
+    # NZ / IE / HK / AE forms P4 (2027-01-01): Hong Kong.
+    "HK_IR56M": [("employer_info", "Employer Information"), ("payees", "Payments to Non-Employees")],
+    "HK_MPF_ENROLMENT": [("employer_info", "Employer Information"), ("enrolment", "MPF Enrolment")],
+    "HK_MPF_TERMINATION": [("employer_info", "Employer Information"), ("leavers", "MPF Termination")],
     "IE_PRSI_SCHEDULE": [
         ("employer_info", "Employer Information"),
         ("prsi", "PRSI by Sub-Class and Band"), ("totals", "PRSI Totals"),
@@ -14099,6 +14103,11 @@ _CATALOG_GENERATORS = {
     **{("NZ", t): "nz_month" for t in ("NZ_EMPLOYMENT_INFORMATION", "NZ_IR348", "NZ_IR349", "NZ_KIWISAVER_RECON")},
     ("NZ", "NZ_ACC_EARNINGS"): "nz_year",
     ("NZ", "NZ_IR346K"): "nz_employee",
+    # NZ / IE / HK / AE forms P4 (2027-01-01): Hong Kong's year-of-assessment returns and MPF month forms on the
+    # Reports page (IR56E/F/G and the eMPF remittance stay with their case / submission in the Compliance Centre).
+    **{("HK", t): "hk_ya" for t in ("HK_BIR56A", "HK_IR56M")},
+    ("HK", "HK_IR56B"): "hk_employee_ya",
+    **{("HK", t): "hk_month" for t in ("HK_MPF_ENROLMENT", "HK_MPF_TERMINATION")},
     # Sweden (Bug 34, 2026-12-16): AGI main statement and pension premiums per month, SLP reconciliation per year.
     **{("SE", t): "se_month" for t in ("SE_AGI_MAIN", "SE_PENSION_PREMIUM")},
     ("SE", "SE_SLP_ANNUAL"): "se_year",
@@ -27911,6 +27920,7 @@ MX_DEDICATED_GENERATOR_REPORT_TYPES = (
 _HK_DEDICATED_GENERATOR_REPORT_TYPES = (
     "HK_BIR56A", "HK_IR56B", "HK_IR56E", "HK_IR56F", "HK_IR56G",
     "HK_EMPF_REMITTANCE", "HK_MPF_CONTRIBUTION_RECORD", "HK_TERMINATION_STATEMENT",
+    "HK_IR56M", "HK_MPF_ENROLMENT", "HK_MPF_TERMINATION",        # NZ / IE / HK / AE forms P4 (2027-01-01)
 )
 
 

@@ -46,7 +46,9 @@ YA = "2025/26"
 MPF_PERIOD = "2026-05"
 
 HK_TYPES = ["HK_BIR56A", "HK_IR56B", "HK_IR56E", "HK_IR56F", "HK_IR56G",
-            "HK_EMPF_REMITTANCE", "HK_MPF_CONTRIBUTION_RECORD", "HK_TERMINATION_STATEMENT"]
+            "HK_EMPF_REMITTANCE", "HK_MPF_CONTRIBUTION_RECORD", "HK_TERMINATION_STATEMENT",
+            # NZ / IE / HK / AE forms P4 (2027-01-01)
+            "HK_IR56M", "HK_MPF_ENROLMENT", "HK_MPF_TERMINATION"]
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -223,7 +225,8 @@ def test_seed_script_seeds_every_hk_template_in_draft_and_a_bir56a_ird56b_calend
     templates = {t.template_key: t for t in db.query(ReportTemplate)
                  .filter(ReportTemplate.jurisdiction_country == "HK").all()}
     assert set(templates) == {"HK-BIR56A", "HK-IR56B", "HK-IR56E", "HK-IR56F", "HK-IR56G",
-                              "HK-EMPF-REMITTANCE", "HK-MPF-CONTRIBUTION-RECORD", "HK-TERMINATION-STATEMENT"}
+                              "HK-EMPF-REMITTANCE", "HK-MPF-CONTRIBUTION-RECORD", "HK-TERMINATION-STATEMENT",
+                              "HK-IR56M", "HK-MPF-ENROLMENT", "HK-MPF-TERMINATION"}
     assert {t.report_type for t in templates.values()} == set(HK_TYPES)
     # Seeded templates are INERT: a distinct Super Admin still has to approve,
     # publish and activate each one before an Organization can generate against it.
@@ -321,7 +324,7 @@ def test_every_hong_kong_report_type_is_offered_by_the_shared_component_catalog(
         # The per-employee employee documents are the ones the shared
         # certificate PDF renders, so they must be PER_EMPLOYEE.
         assert "employee_info" in {c["key"] for c in available} or report_type in (
-            "HK_BIR56A", "HK_EMPF_REMITTANCE")
+            "HK_BIR56A", "HK_EMPF_REMITTANCE", "HK_IR56M", "HK_MPF_ENROLMENT", "HK_MPF_TERMINATION")
 
 
 # ── RBAC / tenancy wiring ──────────────────────────────────────────────────
@@ -450,11 +453,13 @@ def test_bir56a_discloses_the_internal_layout_and_claims_no_transmission(db, org
     _hk_payslip(db, organization.id, emp, date(2026, 3, 31), gross="15000")
     t = _seeded(db, "HK-BIR56A")
 
-    gaps = " ".join(hong_kong_service.generate_hong_kong_bir56a(db, organization.id, t.id, YA).rendered_data["knownGaps"])
-    assert "not the IRD" in gaps
-    assert "not archived in this build" in gaps
-    assert "nothing is transmitted" in gaps
-    assert "G2" in gaps
+    # NZ / IE / HK / AE forms P4 (2027-01-01): the specimen layout replaced the developer knownGaps; the return still
+    # says plainly that Zoiko sends nothing to IRD.
+    data = hong_kong_service.generate_hong_kong_bir56a(db, organization.id, t.id, YA).rendered_data
+    assert "knownGaps" not in data
+    (note,) = [w for w in data["validation"] if w["code"] == "HK_FILE_YOURSELF"]
+    assert "does not send it" in note["message"] and "IRD" in note["message"]
+    assert data["formSections"][0]["title"] == "Employer's Return (BIR56A)"
 
 
 def test_bir56a_is_regenerable_evidence_not_an_overwrite(db, organization):
@@ -508,7 +513,8 @@ def test_ir56b_is_a_per_employee_report_with_a_masked_identity_and_a_case_link(d
     assert values["employee_hkid"] != "Z1234567"
     assert values["employee_hkid"].endswith("4567")
     assert "Z1234567" not in str(report.rendered_data)
-    assert "MASKED" in " ".join(report.rendered_data["knownGaps"])
+    hkid = {r["key"]: r["value"] for r in report.rendered_data["formSections"][0]["rows"]}["hkid"]
+    assert hkid.endswith("4567") and hkid != "Z1234567"
 
     # The case is the filing tracker and points at the report.
     from app.modules.payroll.models import HongKongIrdReportingCase
@@ -707,9 +713,9 @@ def test_empf_remittance_represents_the_submission_and_links_it(db, organization
     assert "Z1234567" not in str(report.rendered_data)
     assert submission.generated_report_id == report.id
 
-    gaps = " ".join(report.rendered_data["knownGaps"])
-    assert "voluntary contributions are NOT in the first release" in gaps
-    assert "not the IRD" in gaps
+    assert "knownGaps" not in report.rendered_data
+    assert any(w["code"] == "HK_FILE_YOURSELF" and "eMPF" in w["message"] for w in report.rendered_data["validation"])
+    assert report.rendered_data["formSections"][0]["rows"][0]["relevant"] == 20000.0
 
 
 def test_empf_remittance_is_tenant_isolated(db, organization):
@@ -917,3 +923,62 @@ def test_hk_generators_write_reports_a_tenant_cannot_see_across_orgs(db, organiz
     db.commit()
     with pytest.raises(NotFoundException):
         service.get_generated_report(db, other.id, report.id)
+
+
+# ── NZ / IE / HK / AE forms P4 (2027-01-01): the 2026 specimen pack ──────────
+
+def test_hk_specimen_ir56m_mpf_enrolment_termination_and_remittance_checks(db, organization):
+    from types import SimpleNamespace
+
+    from app.modules.payroll import apac_me_reports as am
+    from app.modules.payroll import hong_kong_service, statutory_records
+
+    _active_pack(db, organization)
+    _employer(db, organization)
+
+    # IR56M: one payee recorded under Statutory records; due with the BIR56A (1 May 2027 is a Saturday).
+    statutory_records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-27", data={
+        "payeeName": "Wong Design Ltd", "businessRegistration": "12345678", "nature": "FEES", "amount": 48000,
+        "periodFrom": "2026-04-01", "periodTo": "2027-03-31"})
+    ir56m = hong_kong_service.generate_hong_kong_ir56m(db, organization.id, _seeded(db, "HK-IR56M").id,
+                                                       "2026/27").rendered_data
+    line = ir56m["formSections"][0]["rows"][0]
+    assert (line["payee"], line["nature"], line["amount"]) == ("Wong Design Ltd", "Fees", 48000.0)
+    assert ir56m["dueDate"] == "2027-05-03"
+    assert any(w["code"] == "HK_FILE_YOURSELF" for w in ir56m["validation"])
+
+    # MPF enrolment: joined 20 October 2026, so enrol by 18 December; overdue in the December report.
+    _employee(db, organization.id, "HK-OLD")                                    # joined 2025: not in the window
+    new = _employee(db, organization.id, "HK-NEW", date_of_joining=date(2026, 10, 20))
+    t = _seeded(db, "HK-MPF-ENROLMENT")
+    nov = hong_kong_service.generate_hong_kong_mpf_enrolment(db, organization.id, t.id, 2026, 11).rendered_data
+    (row,) = nov["formSections"][0]["rows"]
+    assert (row["employee"], row["deadline"], row["status"]) == (new.name, "2026-12-18", "Enrol by 2026-12-18")
+    dec = hong_kong_service.generate_hong_kong_mpf_enrolment(db, organization.id, t.id, 2026, 12).rendered_data
+    (overdue,) = [w for w in dec["validation"] if w["code"] == "HK_MPF_ENROLMENT_OVERDUE"]
+    assert overdue["fix"] == "employee" and overdue["employees"] == [{"id": new.id, "name": new.name}]
+
+    # MPF termination: left 15 November with a last month at the HK$30,000 maximum; tell the trustee by 10 December.
+    leaver = _employee(db, organization.id, "HK-LEFT", date_of_leaving=date(2026, 11, 15))
+    _hk_payslip(db, organization.id, leaver, date(2026, 11, 15), gross="36000", relevant_income="30000",
+                employer_pension="1500", employee_pension="1500")
+    term = hong_kong_service.generate_hong_kong_mpf_termination(
+        db, organization.id, _seeded(db, "HK-MPF-TERMINATION").id, 2026, 11).rendered_data
+    first = term["formSections"][0]["rows"][0]
+    assert (first["terminated"], first["relevant"], first["employer"], first["employee_mc"]) == (
+        "2026-11-15", 30000.0, 1500.0, 1500.0)
+    assert term["dueDate"] == "2026-12-10"
+    assert any(w["code"] == "HK_TERMINATION_REASON_MISSING" for w in term["validation"])
+
+    # eMPF remittance checks: Chan (HK$36,000 basic, relevant income capped at HK$30,000) pays HK$1,500 each side;
+    # an employee below HK$7,100 pays nothing; a payment after the contribution day carries the 5% surcharge.
+    members = [{"employeeId": 1, "name": "Chan Tai Man", "relevantIncome": "30000", "employerMandatory": "1500",
+                "employeeMandatory": "1500"},
+               {"employeeId": 2, "name": "Lee Siu Ming", "relevantIncome": "6500", "employerMandatory": "325",
+                "employeeMandatory": "325"}]
+    late = [SimpleNamespace(data={"paidDate": "2026-12-14", "amount": 3650})]
+    built = am.hk_empf_sections(members, late, "2026-12-10", "2026-11")
+    codes = {w["code"] for w in built["warnings"]}
+    assert built["totals"]["total"] == 3650.0
+    assert {"HK_MPF_BELOW_MINIMUM", "HK_MPF_LATE"} <= codes and "HK_MPF_OVER_MAXIMUM" not in codes
+    assert {r["key"]: r["value"] for r in built["formSections"][1]["rows"]}["result"] == "Paid in full"

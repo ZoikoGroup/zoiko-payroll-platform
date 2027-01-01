@@ -4999,6 +4999,52 @@ def generate_hong_kong_ir56b(
     )
 
 
+# NZ / IE / HK / AE forms P4 (2027-01-01): IR56M per year of assessment, MPF enrolment and termination per month.
+@payroll_router.post(
+    "/hong-kong/reports/ir56m", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Hong Kong IR56M payments to persons other than employees for a year of assessment",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def generate_hong_kong_ir56m(
+    data: HongKongBir56aGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return hong_kong_service.generate_hong_kong_ir56m(
+        db, current_user.organization_id, data.report_template_id, data.year_of_assessment, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/hong-kong/reports/mpf-enrolment", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Hong Kong MPF enrolment report for a month (the 60-day enrolment window)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def generate_hong_kong_mpf_enrolment(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return hong_kong_service.generate_hong_kong_mpf_enrolment(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/hong-kong/reports/mpf-termination", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Hong Kong MPF termination of employment report for a month",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def generate_hong_kong_mpf_termination(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return hong_kong_service.generate_hong_kong_mpf_termination(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
 @payroll_router.post(
     "/hong-kong/reports/ir56-notification", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a Hong Kong IR56E / IR56F / IR56G employee notification from its reporting case",

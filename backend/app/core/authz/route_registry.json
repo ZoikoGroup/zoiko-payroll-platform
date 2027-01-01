@@ -10137,6 +10137,7 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items"
    ],
    "overridden": false
@@ -10190,6 +10191,27 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/hong-kong/reports/ir56m",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "ir56m",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/hong-kong/reports/mpf-contribution-record",
    "data_class": "worker",
    "action": "create",
@@ -10203,6 +10225,50 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/hong-kong/reports/mpf-enrolment",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "mpf-enrolment",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/hong-kong/reports/mpf-termination",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "mpf-termination",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_statutory_profiles",
     "payroll_employees",
     "payroll_generated_reports",
     "payslip_items"

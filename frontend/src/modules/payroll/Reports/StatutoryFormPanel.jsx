@@ -92,6 +92,11 @@ import {
   generateNzKiwiSaverReconciliation,
   generateNzAccEarnings,
   generateNzIr346k,
+  generateHkBir56a,
+  generateHkIr56b,
+  generateHkIr56m,
+  generateHkMpfEnrolment,
+  generateHkMpfTermination,
   generateSeAgiMain,
   generateSePensionPremium,
   generateSeSlpAnnual,
@@ -179,6 +184,8 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //                             A47:001 Employee Declaration per employee
 //   nz_month / nz_year / nz_employee  New Zealand EI, IR348, IR349, KiwiSaver per month / ACC earnings per tax year
 //                              (the year it ends) / IR346K per employee
+//   hk_ya / hk_month / hk_employee_ya  Hong Kong BIR56A, IR56M per year of assessment / MPF enrolment and termination
+//                              per month / IR56B per employee and year of assessment
 //   ie_month / ie_employee    Ireland Revenue monthly statement, monthly return, payment record per month / RPN record
 //   se_month / se_year        Sweden AGI main statement and pension premiums per month / SLP reconciliation per year
 //   sg_year                   Singapore IR8A Appendix 8A (benefits-in-kind) per income year
@@ -366,6 +373,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         au_employee_year: generateAuIncomeStatement, bs_employee_year: generateBsNibAnnualStatement,
         tt_employee_year: generateTtTd4, jm_employee_year: generateJmC7, za_employee_year: generateZaIrp5, be_employee_year: generateBe28110,
         ie_employee_year: generateIeEds,
+        hk_employee_ya: ({ reportTemplateId, employeeId, taxYear }) => generateHkIr56b(reportTemplateId, employeeId, taxYear),
         us_w2: generateUsW2, us_w2c: generateUsW2c, us_w4: generateUsW4Record,
       };
       const byEmployee = {
@@ -542,6 +550,10 @@ export const PERIOD_GENERATORS = {
   NZ_IR349: ["month", generateNzIr349],
   NZ_KIWISAVER_RECON: ["month", generateNzKiwiSaverReconciliation],
   NZ_ACC_EARNINGS: ["year", generateNzAccEarnings],
+  HK_BIR56A: ["year", (p) => generateHkBir56a(p.reportTemplateId, p.reportingYear)],
+  HK_IR56M: ["year", (p) => generateHkIr56m(p.reportTemplateId, p.reportingYear)],
+  HK_MPF_ENROLMENT: ["month", generateHkMpfEnrolment],
+  HK_MPF_TERMINATION: ["month", generateHkMpfTermination],
   IE_PRSI_SCHEDULE: ["month", generateIePrsiReconciliation],
   IE_MFF_SCHEDULE: ["month", generateIePensionRecord],
   IE_MONTHLY_RETURN: ["month", generateIeMonthlyReturn],
@@ -739,7 +751,8 @@ function PeriodFormPanel({ form, onGenerated }) {
     setStatus("generating");
     setMessage("");
     try {
-      const payload = { reportTemplateId: selected.templateId, year: Number(year) };
+      // reportingYear: the template's own year as written (Hong Kong: the year of assessment "2025/26").
+      const payload = { reportTemplateId: selected.templateId, year: Number(year), reportingYear: year };
       if (kind !== "year") payload[kind] = Number(period);
       if (taxYearMonths && Number(period) >= 3) payload.year = Number(year) - 1;
       const report = await generate(payload);
@@ -795,7 +808,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
     "uk_employee", "fr_employee", "nl_employee", "bb_employee", "bb_a47", "ie_employee", "nz_employee", "jp_employee", "sa_employee",
     "au_employee_year", "au_employee", "us_w2", "us_w2c", "us_w4", "bs_employee_year", "tt_employee_year", "jm_employee_year",
-    "za_employee_year", "be_employee_year", "ie_employee_year",
+    "za_employee_year", "be_employee_year", "ie_employee_year", "hk_employee_ya",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -833,7 +846,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "nz_month", "nz_year", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year", "be_month", "be_quarter", "be_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "do_year", "ky_month", "tt_month", "tt_year", "jm_month", "jm_year", "gy_month", "fr_month", "bb_month", "bb_year", "ie_month", "nz_month", "nz_year", "hk_ya", "hk_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_month", "pr_quarter", "pr_year", "ca_year", "ca_month", "us_quarter", "us_year", "za_month", "za_year", "be_month", "be_quarter", "be_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
