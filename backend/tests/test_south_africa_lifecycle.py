@@ -16,7 +16,7 @@ from app.modules.payroll.models import (
     PayrollZaPayrollOverride, PayrollZaTaxDirective,
 )
 
-from tests._za_run_helpers import APPROVER, PREPARER, THIRD, employee, payslip, run
+from tests._za_run_helpers import APPROVER, PREPARER, employee, payslip, run
 
 
 def _codes(found):
@@ -122,11 +122,10 @@ def test_frozen_context_carries_the_phase_9_inputs():
 
 
 # ── four-eyes exceptions (ZA-016) ───────────────────────────────────────────
-def test_first_payroll_and_bank_history_are_exceptions(db, organization, september):
-    r, e1, _item = september
-    # nothing committed yet in the tax year, so EMP501 is READY (no imbalance)
-    assert _codes(lifecycle.za_run_exceptions(db, r)) == [
-        ("BANK_CHANGE_HISTORY_UNAVAILABLE", None), ("FIRST_OR_LAST_PAYROLL", e1.id)]
+def test_a_first_payroll_has_no_checks(db, organization, september):
+    r, _e1, _item = september
+    # One approver since 2026-12-31: first payroll and bank-change history are no longer flagged; EMP501 is READY.
+    assert lifecycle.za_run_exceptions(db, r) == []
 
 
 def test_committed_payroll_without_an_emp201_is_a_reconciliation_imbalance(db, organization, september):
@@ -134,8 +133,7 @@ def test_committed_payroll_without_an_emp201_is_a_reconciliation_imbalance(db, o
     old = run(db, organization, date(2026, 8, 31), status="Paid")
     payslip(db, organization, old, e1)
     found = _codes(lifecycle.za_run_exceptions(db, r))
-    assert ("RECONCILIATION_IMBALANCE", None) in found
-    assert ("FIRST_OR_LAST_PAYROLL", e1.id) not in found
+    assert found == [("RECONCILIATION_IMBALANCE", None)]
 
 
 def test_business_exceptions_are_detected(db, organization):
@@ -153,11 +151,14 @@ def test_business_exceptions_are_detected(db, organization):
     item.za_calculation_snapshot = {**snap, "frozenContext": frozen}
     item.net_pay = Decimal("-1")
     db.flush()
-    codes = {c for c, _e in _codes(lifecycle.za_run_exceptions(db, r))}
-    assert {"NEGATIVE_NET", "MANUAL_DIRECTIVE", "RETRO_ACROSS_TAX_YEARS", "LARGE_VARIABLE_PAY"} <= codes
+    found = lifecycle.za_run_exceptions(db, r)
+    codes = {e["code"] for e in found}
+    assert {"NEGATIVE_NET", "MANUAL_DIRECTIVE", "RETRO_ACROSS_TAX_YEARS"} <= codes
+    assert "LARGE_VARIABLE_PAY" not in codes          # no threshold configured: variable pay is not flagged
+    assert {e["employeeName"] for e in found} == {e1.name}
 
 
-def test_last_payroll_and_override_present(db, organization):
+def test_override_present_and_no_last_payroll_check(db, organization):
     old = run(db, organization, date(2026, 8, 31), status="Paid")
     emp = employee(db, organization, "ZA-L", date_of_leaving=date(2026, 9, 15))
     payslip(db, organization, old, emp)
@@ -166,26 +167,27 @@ def test_last_payroll_and_override_present(db, organization):
     item.za_calculation_snapshot = {**item.za_calculation_snapshot, "za_overrides_applied": 1}
     db.flush()
     found = {c: e for c, e in _codes(lifecycle.za_run_exceptions(db, r))}
-    assert found["FIRST_OR_LAST_PAYROLL"] == emp.id and found["OVERRIDE_PRESENT"] == emp.id
+    assert found["OVERRIDE_PRESENT"] == emp.id and "FIRST_OR_LAST_PAYROLL" not in found
 
 
-def test_approval_refused_until_every_exception_is_approved(db, organization, september):
-    r, _e1, _item = september
-    with pytest.raises(HTTPException) as exc:
-        svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, APPROVER)
-    assert exc.value.status_code == 409 and "2 exception(s)" in exc.value.detail
-    _approve_all(db, organization, r)
-    svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, APPROVER)
+def test_one_person_approves_and_open_checks_are_recorded_as_notes(db, organization, september):
+    r, _e1, item = september
+    item.net_pay = Decimal("-1")                    # a check is open: it is a note, never a gate
+    db.flush()
+    svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, PREPARER)
     stored = r.za_approval_fingerprint
     assert stored["fingerprint"] == lifecycle.za_approval_fingerprint(db, r)["fingerprint"]
-    assert stored["approvedBy"] == APPROVER and len(stored["exceptions"]) == 2
+    assert stored["approvedBy"] == PREPARER
+    assert [n["code"] for n in stored["notesAtApproval"]] == ["NEGATIVE_NET"]
 
 
-def test_the_preparer_cannot_approve_an_exception(db, organization, september):
-    r, _e1, _item = september
+def test_the_preparer_may_mark_a_check_reviewed(db, organization, september):
+    r, _e1, item = september
+    item.net_pay = Decimal("-1")
+    db.flush()
     key = lifecycle.za_run_exceptions(db, r)[0]["key"]
-    with pytest.raises(BadRequestException, match="second person"):
-        lifecycle.approve_za_run_exception(db, organization.id, r.id, key=key, approver_id=PREPARER)
+    out = lifecycle.approve_za_run_exception(db, organization.id, r.id, key=key, approver_id=PREPARER)
+    assert out["approved"]["approvedBy"] == PREPARER
 
 
 def test_unknown_exception_key_is_404(db, organization, september):
@@ -195,25 +197,18 @@ def test_unknown_exception_key_is_404(db, organization, september):
         lifecycle.approve_za_run_exception(db, organization.id, r.id, key="NEGATIVE_NET:999", approver_id=APPROVER)
 
 
-def test_a_payload_changed_after_approval_needs_a_fresh_second_approval(db, organization, september):
+def test_a_payload_changed_after_approval_is_a_note_and_the_same_person_re_approves(db, organization, september):
     r, _e1, item = september
-    _approve_all(db, organization, r)
-    svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, APPROVER)
+    svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, PREPARER)
+    first = r.za_approval_fingerprint["fingerprint"]
     r.status = "Review"                                         # sent back and recalculated
     item.net_pay = item.net_pay - 1
     db.flush()
     drift = [e for e in lifecycle.za_run_exceptions(db, r) if e["code"] == "PAYLOAD_CHANGED_AFTER_APPROVAL"]
     assert len(drift) == 1 and not drift[0]["approved"]
-    with pytest.raises(HTTPException, match="PAYLOAD_CHANGED_AFTER_APPROVAL"):
-        svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, APPROVER)
-    lifecycle.approve_za_run_exception(db, organization.id, r.id, key=drift[0]["key"], approver_id=THIRD)
-    svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, APPROVER)
-    # a further change produces a NEW key, so the old approval never covers it
-    r.status = "Review"
-    item.net_pay = item.net_pay - 1
-    db.flush()
-    again = [e for e in lifecycle.za_run_exceptions(db, r) if e["code"] == "PAYLOAD_CHANGED_AFTER_APPROVAL"]
-    assert again[0]["key"] != drift[0]["key"] and not again[0]["approved"]
+    svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, PREPARER)   # re-approval binds the new payslips
+    assert r.za_approval_fingerprint["fingerprint"] != first
+    assert not [e for e in lifecycle.za_run_exceptions(db, r) if e["code"] == "PAYLOAD_CHANGED_AFTER_APPROVAL"]
 
 
 # ── commit (PAID) ───────────────────────────────────────────────────────────
@@ -236,6 +231,32 @@ def test_commit_writes_the_eti_ledger_once(db, organization):
     assert (rows[0].payslip_item_id, rows[0].eti_amount, rows[0].claim_month) == \
         (item.id, Decimal("1500.00"), date(2026, 9, 1))
     assert r.za_approval_fingerprint["committedAt"]
+
+
+def test_weekly_eti_is_one_monthly_claim_on_the_month_to_date(db, organization):
+    # Four weekly payslips of R1,250 / 40 hours in September: each claims ETI on the month to date and replaces the
+    # month's ledger row, so September ends with ONE claim on R5,000 / 160 hours = R1,500 (F3), not 4 x a week.
+    emp = employee(db, organization, "ZA-WEEKLY-ETI")
+    amounts = []
+    for day in (4, 11, 18, 25):
+        r = run(db, organization, date(2026, 9, day))
+        mtd = svc._za_eti_month_to_date(db, organization.id, emp.id, r.pay_date, exclude_run_id=r.id)
+        item = payslip(db, organization, r, emp, "f3_eti_first_twelve_months_r5000_is_r1500", pay_frequency="Weekly",
+                       gross="1250", basic="1250", za_eti_paid_hours="40", pay_date=r.pay_date.isoformat(),
+                       za_eti_month_to_date=mtd)
+        amounts.append(item.za_calculation_snapshot["za_eti"]["amount"])
+        svc._za_before_run_transition(db, r, PayrollStatus.APPROVED, APPROVER)
+        r.status = "Authorized"
+        svc._za_before_run_transition(db, r, PayrollStatus.PAID, APPROVER)
+        r.status = "Paid"
+        db.flush()
+    rows = db.query(PayrollZaEtiLedgerEntry).filter_by(employee_id=emp.id).order_by(PayrollZaEtiLedgerEntry.id).all()
+    live = [x for x in rows if x.status != "REVERSED"]
+    assert len(rows) == 4 and len(live) == 1
+    assert (live[0].remuneration, live[0].paid_hours, live[0].eti_amount) == \
+        (Decimal("5000.00"), Decimal("160.00"), Decimal("1500.00"))
+    assert amounts[-1] == "1500.00" and amounts[0] != amounts[-1]
+    assert live[0].reverses_id == rows[2].id
 
 
 def test_commit_without_eligible_eti_writes_no_ledger_row(db, organization):
@@ -295,15 +316,13 @@ def _propose(db, organization, r, emp, **kw):
     return lifecycle.propose_za_override(db, organization.id, r.id, data, PREPARER)
 
 
-def test_override_records_before_from_the_snapshot_and_needs_a_second_person(db, organization, september):
+def test_override_records_before_from_the_snapshot_and_its_maker_may_approve(db, organization, september):
     r, e1, item = september
     row = _propose(db, organization, r, e1)
     assert (row.before_value, row.after_value, row.status, row.payslip_item_id) == \
         (Decimal("11075.58"), Decimal("11000.00"), "PROPOSED", item.id)
-    with pytest.raises(BadRequestException, match="someone other"):
-        lifecycle.approve_za_override(db, organization.id, row.id, PREPARER)
-    lifecycle.approve_za_override(db, organization.id, row.id, APPROVER)
-    assert row.status == "APPROVED" and row.approved_by_id == APPROVER
+    lifecycle.approve_za_override(db, organization.id, row.id, PREPARER)       # one person (2026-12-31)
+    assert row.status == "APPROVED" and row.approved_by_id == PREPARER and row.created_by_id == PREPARER
     with pytest.raises(BadRequestException, match="already APPROVED"):
         _propose(db, organization, r, e1)
     lifecycle.withdraw_za_override(db, organization.id, row.id)

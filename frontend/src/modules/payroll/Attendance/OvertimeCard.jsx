@@ -2,7 +2,7 @@
 import { Clock } from "lucide-react";
 import { Toggle } from "../PayrollPolicy/policyUi";
 import { formatMinutes } from "./overtimeView";
-import { categoryName, overtimeRateText, thresholdText } from "./attendancePreview";
+import { DAY_RESULT_LABELS, categoryName, overtimeRateText, thresholdText } from "./attendancePreview";
 
 const label = "text-[10px] font-bold uppercase tracking-widest text-foreground-muted";
 
@@ -43,10 +43,10 @@ export default function OvertimeCard({ view, loading, failed, asked, hasTimes, e
             Overtime is on, but no rate or day/week counting is set for {m.country || "this country"}, so it is not paid. {policyLink}
           </Note>
         ))}
-        {view.shortCategories?.map((c) => (
-          <Note key={c.category} tone="warning" testId="short-day-note">
-            {formatMinutes(view.workedMinutes ?? 0)} worked is below the {categoryName(c.category)} minimum of {formatMinutes(c.minimumMinutes)}. These are short days:
-            after saving, choose full day, half day or unpaid leave for them in Attendance › Summary › Review short days. Until then they are paid as full days.
+        {view.dayResults?.filter((c) => c.result !== "full").map((c) => (
+          <Note key={c.category} tone="warning" testId="day-result-note">
+            {formatMinutes(view.workedMinutes ?? 0)} worked: {DAY_RESULT_LABELS[c.result].toLowerCase()} for {categoryName(c.category)}
+            {c.result === "half" ? " (half a day unpaid)" : " (the whole day unpaid)"}. {c.rule}. An admin can change a day in Attendance › Summary › Day overrides.
           </Note>
         ))}
         {view.managed.length > 0 && (

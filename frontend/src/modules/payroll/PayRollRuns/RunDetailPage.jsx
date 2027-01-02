@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import RunsTable from "./RunsTable";
 import { withDeductionColumns } from "./reviewDeductions";
-import { blockedBannerText, totalsWithoutAttendanceGaps, withAttendanceGate } from "./reviewBlocked";
+import { blockedBannerText, calculationStatusOf, totalsWithoutAttendanceGaps, withAttendanceGate } from "./reviewBlocked";
 import ApproveRunButton from "./ApproveRunButton";
 import AttendanceReadinessPanel from "./AttendanceReadinessPanel";
 import ReadinessPanelWithTools from "./ReadinessPanelWithTools";
@@ -430,7 +430,7 @@ function Step1Configure({ config, onConfigChange, period, onNext, calculationMod
   );
 }
 
-function Step2Review({ config, periodError, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, previewError, totals, loading, previewProgress, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
+function Step2Review({ config, periodError, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, previewError, totals, loading, previewProgress, creatingRun = false, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
   const isSimple = calculationMode === "simple";
   // The figures are shown only when both checks for this period actually ran:
   // totals next to a failed check look approved when they are not.
@@ -439,9 +439,22 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
   const checksDone = !checksFailed && readinessStatus === "ready" && (!attendance || Boolean(attendance.readiness));
   // Selected employees the server preview came back without, each with the
   // reason when the wizard can tell (a joining date after the period start).
+  // Pending / Calculating / Failed per row while (or after) the batched preview runs.
+  const calcStatusOf = useMemo(() => calculationStatusOf({
+    loading,
+    progress: previewProgress,
+    failedBatches: previewData?.failedBatches,
+    previewFailed: !previewData && Boolean(previewError),
+    failedMessage: previewError?.detail,
+    selectedIds: selectedEmployees,
+  }), [loading, previewProgress, previewData, previewError, selectedEmployees]);
   const missingFromPreview = useMemo(() => {
     if (!previewData?.employees || loading) return [];
-    const returned = new Set(previewData.employees.map((e) => String(e.employeeId)));
+    // Employees of a failed batch are shown as Failed rows (with the reason), not as "skipped by the engine".
+    const returned = new Set([
+      ...previewData.employees.map((e) => String(e.employeeId)),
+      ...(previewData.failedBatches || []).flatMap((b) => b.ids.map(String)),
+    ]);
     const byId = new Map(employees.map((e) => [String(e.id), e]));
     const end = isoDay(config?.periodEnd);
     return selectedEmployees
@@ -480,8 +493,31 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
   // use: once unchecked, there'd be no row left to re-check). Totals reflect
   // whatever set the last preview/Recalculate ran for, same as before.
   const enrichedRows = useMemo(() => {
+    // A row without figures: waiting for its batch (Pending / Calculating), lost by a failed request (Failed), or not
+    // part of the calculation at all (an unticked employee: Not calculated).
+    const withoutFigures = (emp) => {
+      const calc = calcStatusOf(emp.id);
+      return {
+        ...emp,
+        country: emp.countryCode || emp.country_code || emp.country || jurisdictionCountry,
+        currency: getCurrencyForJurisdiction(emp.countryCode || emp.country_code || emp.country || jurisdictionCountry)?.code,
+        // No server figures for this row: NOT calculated (never a plausible gross = net shown as "Ready").
+        notCalculated: true,
+        calcStatus: calc?.status || null,
+        calcMessage: calc?.message || null,
+        monthlyGross: null,
+        monthlyTax: null,
+        monthlyContributions: null,
+        monthlyNet: null,
+        taxSlabRate: "—",
+        monthlyExtra: 0,
+      };
+    };
     if (previewData?.employees) {
-      return previewData.employees.map((e) => ({
+      const returned = new Set(previewData.employees.map((e) => String(e.employeeId)));
+      // Rows still waiting for their batch, or whose batch failed, stay listed below the calculated ones.
+      const waiting = employees.filter((emp) => !returned.has(String(emp.id)) && calcStatusOf(emp.id)).map(withoutFigures);
+      return [...previewData.employees.map((e) => ({
         id: e.employeeId,
         name: e.employeeName,
         country: e.country || e.countryCode || jurisdictionCountry,
@@ -492,10 +528,8 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
         overtimeLabel: e.overtimeLabel,
         // Bug 48: why overtime worked in the period was not paid (no rate / waiting for approval / switched off), with where to fix it.
         overtimeNote: e.overtimeNote || null,
-        // Short days review: days below the category minimum hours with no choice yet (paid as full days).
+        // Half-day rule: how many half days and days under the half-day hours were deducted from the hours worked.
         shortDaysNote: e.shortDaysNote || null,
-        // Plan C: hours worked under the expected day (standard day or category hours). Shown only, never deducted.
-        hoursShortNote: e.hoursShortfall?.note || null,
         monthlyTax: e.monthlyTax,
         federalIncomeTax: e.federalIncomeTax,
         stateIncomeTax: e.stateIncomeTax,
@@ -520,23 +554,11 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
         raw: e,
         // Overtime is extra pay on top of the monthly gross: shown in Extra / Benefits (the server's monthlyGross includes it).
         monthlyExtra: Number(e.overtime) || 0,
-      }));
+      })), ...waiting];
     }
-    return employees.map((emp) => ({
-      ...emp,
-      country: emp.countryCode || emp.country_code || emp.country || jurisdictionCountry,
-      currency: getCurrencyForJurisdiction(emp.countryCode || emp.country_code || emp.country || jurisdictionCountry)?.code,
-      // No server preview exists (it failed or has not run): these rows are
-      // NOT calculated. Never show a plausible gross = net as "Ready".
-      notCalculated: true,
-      monthlyGross: null,
-      monthlyTax: null,
-      monthlyContributions: null,
-      monthlyNet: null,
-      taxSlabRate: "—",
-      monthlyExtra: 0,
-    }));
-  }, [employees, previewData, jurisdictionCountry, currencyForEmployee]);
+    // No server preview yet (still running, failed, or not started).
+    return employees.map(withoutFigures);
+  }, [employees, previewData, jurisdictionCountry, currencyForEmployee, calcStatusOf]);
   // QA BUG-001: every deduction the preview returns gets a column (see reviewDeductions.js), so
   // Gross - income tax - shown deductions = Net for every country, not only those with a fixed list.
   // Bug 16: employees with missing attendance (and no override) show no pay and are not in the totals.
@@ -564,8 +586,22 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
           <h2 className="text-[15px] font-bold text-foreground">Review Calculations</h2>
           <p className="text-[13px] text-foreground-muted mt-0.5">Server-side preview — what you approve is exactly what gets persisted</p>
         </div>
-        {loading && <div className="flex items-center gap-2 text-[13px] text-foreground-muted"><Loader2 size={13} className="animate-spin text-info" /> {previewProgress ? `Calculating ${previewProgress.done} of ${previewProgress.total} employees…` : "Loading..."}</div>}
       </div>
+
+      {loading && (
+        <div role="status" aria-live="polite" data-testid="calculating-banner"
+             className="flex items-center gap-3 rounded-[14px] border border-info/30 bg-info/10 px-4 py-3">
+          <Loader2 size={16} className="flex-shrink-0 animate-spin text-info" />
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-foreground">Calculating payroll for employees. Please wait…</p>
+            <p className="text-[12px] text-foreground-muted">
+              {previewProgress
+                ? `${previewProgress.done} of ${previewProgress.total} employees calculated. Rows fill in as each group is ready.`
+                : "Loading employees…"}
+            </p>
+          </div>
+        </div>
+      )}
 
       {periodError && (
         <p role="alert" className="rounded-[14px] border border-error/30 bg-error/10 px-4 py-3 text-[13px] font-semibold text-error">{periodError}</p>
@@ -592,7 +628,18 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
         advice={`${JOINER_ADVICE} Then go Back and calculate again.`}
       />
 
-      {isMultiCountry ? (
+      {loading ? (
+        // The totals wait for every employee: a half-finished total is never shown as the run's total.
+        <div data-testid="totals-skeleton" aria-hidden="true"
+             className={`grid gap-3 ${isSimple ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"}`}>
+          {Array.from({ length: isSimple ? 3 : 5 }, (_, i) => (
+            <div key={i} className="bg-surface border border-border rounded-[18px] p-3 flex flex-col items-center gap-2">
+              <span className="h-2.5 w-20 animate-pulse rounded bg-border" />
+              <span className="h-4 w-24 animate-pulse rounded bg-border" />
+            </div>
+          ))}
+        </div>
+      ) : isMultiCountry ? (
         <MultiCountryTotals totalsByCountry={totalsByCountry} isSimple={isSimple} />
       ) : (
       <div className={`grid gap-3 ${isSimple ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"}`}>
@@ -676,15 +723,15 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
       </>)}
 
       <div className="flex items-center justify-between pt-1">
-        <button onClick={onBack} className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary">
+        <button onClick={onBack} disabled={creatingRun} className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary disabled:opacity-50 disabled:cursor-not-allowed">
           <ArrowLeft size={14} /> Back
         </button>
         <div className="flex items-center gap-2">
-          <button onClick={onRecalculate} disabled={loading} className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary disabled:opacity-50">
-            <RefreshCw size={14} /> {loading ? "Refreshing…" : "Recalculate"}
+          <button onClick={onRecalculate} disabled={loading || creatingRun} aria-busy={loading} data-testid="recalculate" className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary disabled:opacity-50 disabled:cursor-not-allowed">
+            {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {loading ? "Recalculating…" : "Recalculate"}
           </button>
-          <button onClick={onNext} disabled={loading || totals.count === 0 || selectedBlockedCount > 0 || !checksDone || (attendance && !attendance.canProceed)} title={selectedBlockedCount > 0 ? `${selectedBlockedCount} selected employee(s) are blocked. Untick them (or fix the cause and Recalculate) to continue.` : attendance && !attendance.canProceed ? "Attendance must be complete (or overridden with a reason) before payroll can run" : undefined} className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50">
-            Approve & Continue <ArrowRight size={14} />
+          <button onClick={onNext} disabled={loading || creatingRun || totals.count === 0 || selectedBlockedCount > 0 || !checksDone || (attendance && !attendance.canProceed)} aria-busy={creatingRun} data-testid="approve-continue" title={loading ? "Wait until every employee is calculated" : selectedBlockedCount > 0 ? `${selectedBlockedCount} selected employee(s) are blocked or not calculated. Untick them (or fix the cause and Recalculate) to continue.` : attendance && !attendance.canProceed ? "Attendance must be complete (or overridden with a reason) before payroll can run" : undefined} className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0">
+            {creatingRun ? <><Loader2 size={14} className="animate-spin" /> Approving…</> : <>Approve & Continue <ArrowRight size={14} /></>}
           </button>
         </div>
       </div>
@@ -694,13 +741,14 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
 
 function Step3Approve({ config, totals, totalsByCountry = [], onBack, onNext, fmtCurrency, runId, calculationMode }) {
   const [confirmed, setConfirmed] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const isSimple = calculationMode === "simple";
   const isMultiCountry = totalsByCountry.length > 1;
   return (
     <div className="space-y-4">
       <div>
         <h2 className="text-[15px] font-bold text-foreground">Final Approval</h2>
-        <p className="text-[13px] text-foreground-muted mt-0.5">Authorize the payroll run for processing</p>
+        <p className="text-[13px] text-foreground-muted mt-0.5">Check the totals, then submit the run for review and approval</p>
       </div>
       <div className="bg-surface border border-border rounded-[18px] divide-y divide-border/50 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
         {[
@@ -729,26 +777,28 @@ function Step3Approve({ config, totals, totalsByCountry = [], onBack, onNext, fm
         <div className="flex items-start gap-3">
           <AlertTriangle size={16} className="mt-0.5 flex-shrink-0 text-warning" />
           <div>
-            <p className="text-xs font-bold text-warning">Irreversible Action</p>
-            <p className="text-[11px] text-warning/70 mt-0.5">Once submitted, this payroll run cannot be cancelled. Funds will be transferred to employee bank accounts on the scheduled pay date.</p>
+            <p className="text-xs font-bold text-warning">Submit for review</p>
+            <p className="text-[11px] text-warning/70 mt-0.5">Submitting sends this run from Draft to Review. No money is paid at this step: payment happens only after the run is approved, authorized and marked Paid.</p>
           </div>
         </div>
       </div>
       <label className="flex items-start gap-3 cursor-pointer group">
-        <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5 h-4 w-4 rounded border-border text-primary focus:ring-primary" />
-        <span className="text-[13px] font-medium text-foreground-muted">I confirm all payroll calculations are accurate and authorize this disbursement</span>
+        <input type="checkbox" checked={confirmed} disabled={submitting} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5 h-4 w-4 rounded border-border text-primary focus:ring-primary" />
+        <span className="text-[13px] font-medium text-foreground-muted">I confirm all payroll calculations are accurate and submit this run for review</span>
       </label>
       <div className="flex items-center justify-between pt-1">
-        <button onClick={onBack} className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary">
+        <button onClick={onBack} disabled={submitting} className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary disabled:opacity-50 disabled:cursor-not-allowed">
           <ArrowLeft size={14} /> Back
         </button>
-        <ApproveRunButton runId={runId} onApproved={() => onNext()} disabled={!confirmed || !runId} className={!confirmed ? "pointer-events-none" : ""} />
+        {/* The wizard's run is always a new Draft: the server refuses a second submit once it is in Review. */}
+        <ApproveRunButton runId={runId} expectedStatus="Draft" onApproved={() => onNext()} onAlreadyMoved={() => onNext()}
+          onBusyChange={setSubmitting} disabled={!confirmed || !runId} className={!confirmed ? "pointer-events-none" : ""} />
       </div>
     </div>
   );
 }
 
-export default function RunDetailPage({ step, config, onConfigChange, period, employees, jurisdiction, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, previewError, totals, loading, previewProgress, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
+export default function RunDetailPage({ step, config, onConfigChange, period, employees, jurisdiction, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, previewError, totals, loading, previewProgress, creatingRun = false, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
   const previewAttemptedRef = useRef(false);
   const readinessAttemptedRef = useRef(false);
   // Attendance check runs once when the Calculate step opens (Re-check /
@@ -787,7 +837,7 @@ export default function RunDetailPage({ step, config, onConfigChange, period, em
           setSelectedEmployees={setSelectedEmployees}
         />
       )}
-      {step === 2 && <Step2Review config={config} periodError={period.error} employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} previewError={previewError} totals={totals} loading={loading} previewProgress={previewProgress} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
+      {step === 2 && <Step2Review config={config} periodError={period.error} employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} previewError={previewError} totals={totals} loading={loading} previewProgress={previewProgress} creatingRun={creatingRun} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
       {step === 3 && <Step3Approve config={config} totals={totals} totalsByCountry={previewData?.totalsByCountry || []} onBack={onBack} onNext={onNext} fmtCurrency={fmtCurrency} runId={runId} calculationMode={calculationMode} />}
       {step === 4 && (
         <div className="flex flex-col items-center justify-center py-12 text-center">

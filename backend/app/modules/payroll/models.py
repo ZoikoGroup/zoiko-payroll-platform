@@ -2400,6 +2400,8 @@ class PayrollAttendanceRecord(Base):
     is_half_day       = Column(Boolean, default=False, nullable=False)
     # Overtime override for this day (migration d1a7e3c9f5b6): NULL = worked out from the hours, 0 = none, n = at most n minutes.
     overtime_minutes  = Column(Integer, nullable=True)
+    # Work on a public holiday / weekly off (Bug 3, 2027-01-01): normal (nothing extra) / ot_full (+1 day's salary) / ot_half (+half).
+    off_day_pay       = Column(String(10), nullable=False, default="normal", server_default="normal")
 
     created_at        = Column(DateTime(timezone=True), server_default=func.now())
     updated_at        = Column(DateTime(timezone=True), onupdate=func.now())
@@ -3807,6 +3809,20 @@ class GeneratedReport(Base):
     def __repr__(self):
         return f"<GeneratedReport org={self.organization_id} run={self.payroll_run_id} scope={self.scope_key} template={self.report_template_id} status={self.status}>"
 
+
+
+# "Action needed" for UK / Canada / US / Australia reports (2027-01-01): their warnings get the same `fix` target the
+# Caribbean forms set themselves, whichever generator saved the report.
+def _annotate_generated_report_actions(_mapper, _connection, target):
+    from app.modules.payroll.caribbean_reports import annotate_actions
+
+    annotated = annotate_actions(target.jurisdiction_country, target.rendered_data)
+    if annotated is not None:
+        target.rendered_data = annotated
+
+
+sa.event.listen(GeneratedReport, "before_insert", _annotate_generated_report_actions)
+sa.event.listen(GeneratedReport, "before_update", _annotate_generated_report_actions)
 
 class RtiSubmission(Base):
     """Submission-queue/status tracking for a GeneratedReport that is
@@ -11029,7 +11045,8 @@ class PayrollStatutoryRecord(Base):
                            "'DO_DGII_PAYMENT', 'DO_TSS_PAYMENT_RECORD', 'DO_IR17_ITEM', 'BB_PAYE_PAYMENT', "
                            "'BB_NIS_PAYMENT', 'BS_NIB_PAYMENT', 'BS_NIB_ARREARS_ITEM', 'KY_PENSION_REMITTANCE', "
                            "'KY_HEALTH_PREMIUM_PAYMENT', 'PR_HACIENDA_DEPOSIT', 'PR_IRS_DEPOSIT', 'TT_BIR_PAYMENT', "
-                           "'TT_NIB_PAYMENT', 'JM_SO1_PAYMENT', 'GY_GRA_PAYMENT', 'GY_NIS_PAYMENT')",
+                           "'TT_NIB_PAYMENT', 'JM_SO1_PAYMENT', 'GY_GRA_PAYMENT', 'GY_NIS_PAYMENT', "
+                           "'IE_REVENUE_PAYMENT', 'HK_MPF_PAYMENT', 'HK_IR56M_PAYEE', 'AE_GPSSA_PAYMENT')",
                            name="ck_statutory_record_type"),
         sa.Index("ix_payroll_statutory_records_org_type_period", "organization_id", "record_type", "period_key"),
     )

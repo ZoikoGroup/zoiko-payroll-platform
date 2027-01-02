@@ -49,6 +49,15 @@ def _fix_target(message: str):
     """Which screen a warning sends the administrator to, from the menu path its text names (None = nothing to enter)."""
     if "-> Statutory records" in message:
         return "records"
+    # Belgium forms (2026-12-31): the employer registration and the filings live in the Belgium Compliance Centre.
+    if "Compliance Centre -> Filings & settlement" in message:
+        return "filings"
+    if "Compliance Centre -> Employer registration" in message:
+        return "compliance"
+    # NZ / IE / HK / AE forms (2027-01-01): New Zealand and Hong Kong keep employer and employee registrations in
+    # their own Compliance Centre ("Payroll -> Compliance Centre -> New Zealand -> Employer profile").
+    if "Payroll -> Compliance Centre -> " in message:
+        return "compliance"
     if EMPLOYER_FIX in message:
         return "organization"
     if EMPLOYEE_FIX in message:
@@ -58,7 +67,7 @@ def _fix_target(message: str):
 
 def warning(level: str, code: str, message: str, who: list = ()) -> dict:
     """One check on a report. `who`: the employees it is about ({employeeId, employeeName}). A WARNING whose text names
-    where to enter the value also carries `fix` (employee / organization / records): the report preview turns it into
+    where to enter the value also carries `fix` (employee / organization / records / compliance / filings): the report preview turns it into
     "Action needed" with a button to that screen (2026-12-30)."""
     out = {"level": level, "code": code, "message": message}
     target = _fix_target(message) if level == "WARNING" else None
@@ -70,10 +79,68 @@ def warning(level: str, code: str, message: str, who: list = ()) -> dict:
     return out
 
 
+# UK / Canada / US / Australia ("Action needed", 2027-01-01). Their warnings name the screen in their own words
+# ("Employees → edit employee → SIN", "My Organization → Edit organization → Tax & registration → EIN",
+# "Reports → Canada → Statutory records → CRA remittance payment"); read those the same way. Only these countries.
+ACTION_COUNTRIES = ("UK", "GB", "CA", "US", "AU")
+
+
+def _loose_fix_target(message: str):
+    text = (message or "").replace("→", "->").lower()
+    if "statutory records" in text and "->" in text:
+        return "records"
+    if "edit organization" in text or "edit organisation" in text:
+        return "organization"
+    if "edit employee" in text or "employees -> " in text or "the employees import" in text:
+        return "employee"
+    return None
+
+
+def _named_people(data: dict) -> list:
+    """Every {employeeId, employeeName} the report itself lists: its employees block and its form-section rows."""
+    people = {}
+    for e in data.get("employees") or []:
+        if isinstance(e, dict) and e.get("employeeId") and e.get("employeeName"):
+            people[e["employeeId"]] = e["employeeName"]
+    for section in data.get("formSections") or []:
+        for row in (section.get("rows") if isinstance(section, dict) else None) or []:
+            if not isinstance(row, dict) or not row.get("employeeId"):
+                continue
+            name = row.get("employeeName") or row.get("employee") or row.get("payee") or row.get("name")
+            if isinstance(name, str) and name:
+                people.setdefault(row["employeeId"], name)
+    return [{"id": i, "name": n} for i, n in people.items()]
+
+
+def annotate_actions(country: str, data: dict):
+    """A copy of `data` whose WARNINGs name their fix (employee / organization / records), with the employees a warning
+    names by name, or None when nothing changes. Warnings already carrying `fix` are kept as they are."""
+    if (country or "").upper() not in ACTION_COUNTRIES or not isinstance(data, dict):
+        return None
+    validation = data.get("validation")
+    if not isinstance(validation, list):
+        return None
+    people, changed, out = None, False, []
+    for w in validation:
+        if isinstance(w, dict) and w.get("level") == "WARNING" and not w.get("fix"):
+            target = _loose_fix_target(w.get("message"))
+            if target:
+                w = {**w, "fix": target}
+                if target == "employee":
+                    people = _named_people(data) if people is None else people
+                    named = [p for p in people if p["name"] in (w.get("message") or "")]
+                    if named:
+                        w["employees"] = named
+                changed = True
+        out.append(w)
+    return {**data, "validation": out} if changed else None
+
+
 def is_incomplete(validation: list) -> bool:
     """True when a value the form itself needs (on the employee or the organization) is missing. A payment not recorded
     yet does not count: the form is complete before it is paid."""
-    return any(isinstance(w, dict) and w.get("fix") in ("employee", "organization") for w in validation or [])
+    return any(isinstance(w, dict) and w.get("fix") in ("employee", "organization", "compliance")
+               for w in validation or [])
 
 
 def payment_rows(payments: list) -> list:

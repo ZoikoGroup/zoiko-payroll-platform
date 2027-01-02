@@ -6,7 +6,7 @@ import { decideOvertime, describeAttendanceSaveError, getEmployeeRoster, preview
 import { parseAttendanceWorkbook } from "./uploadParser";
 import { buildAttendanceTemplate } from "./uploadTemplate";
 import { approvalsFromSheet, overtimeStateText, previewInBatches, problemRows, waitingMinutes } from "./attendancePreview";
-import { PreviewEmployees, PreviewTotals, ProblemList } from "./PreviewTables";
+import { MissingClockNote, PreviewEmployees, PreviewTotals, ProblemList } from "./PreviewTables";
 import { formatMinutes } from "./overtimeView";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -304,6 +304,7 @@ export default function UploadSheet({ addToast, scope, countrySuffix, records, w
                 {noted > 0 && <span className="ml-2 text-warning">· {noted} to double-check</span>}
               </p>
               <PreviewTotals preview={check.data} />
+              <MissingClockNote warnings={check.data.warnings} />
               <PreviewEmployees employees={check.data.employees} />
               <ProblemList problems={problems} title={`${badRows} row${badRows === 1 ? "" : "s"} with errors`} fileName={`attendance_upload_errors${countrySuffix}.xlsx`} />
               <div className="max-h-80 overflow-auto rounded-[14px] border border-border">

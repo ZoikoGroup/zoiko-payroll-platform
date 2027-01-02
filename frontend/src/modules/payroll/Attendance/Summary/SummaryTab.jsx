@@ -122,7 +122,7 @@ export default function SummaryTab({ range, employees, country, countryLabel, co
           {filtered && <button type="button" onClick={clearFilters} className="text-[12px] font-semibold text-foreground-muted underline">Clear filters</button>}
           <span className="ml-auto flex flex-wrap items-center gap-2">
             <button type="button" data-testid="summary-review-overtime" onClick={() => onReviewOvertime(range.end)} className="text-[12px] font-semibold text-primary">Review overtime</button>
-            {onReviewShortDays && <button type="button" data-testid="summary-review-short-days" onClick={() => onReviewShortDays(range.end)} className="text-[12px] font-semibold text-primary">Review short days</button>}
+            {onReviewShortDays && <button type="button" data-testid="summary-review-short-days" onClick={() => onReviewShortDays(range.end)} className="text-[12px] font-semibold text-primary">Day overrides</button>}
             {["Excel", "CSV", "PDF"].map((kind) => <button key={kind} type="button" onClick={() => exportAs(kind)} disabled={Boolean(exporting || notice) || !grid?.total} className={button}><Download size={13} />{exporting === kind ? "Preparing…" : kind}</button>)}
           </span>
         </div>
@@ -144,7 +144,7 @@ export default function SummaryTab({ range, employees, country, countryLabel, co
         ) : !grid ? <Skeleton />
           : (
             <div className={`space-y-4 ${loading ? "pointer-events-none opacity-50" : ""}`} aria-busy={loading}>
-              <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7" data-testid="summary-cards">
+              <div className={`grid grid-cols-2 gap-3 md:grid-cols-4 ${["xl:grid-cols-7", "xl:grid-cols-8", "xl:grid-cols-9"][(grid.totals.IN ? 1 : 0) + ((grid.totals.HW || 0) + (grid.totals.WW || 0) ? 1 : 0)]}`} data-testid="summary-cards">
                 {kpiCards({ totals: grid.totals, total: grid.total, chosen: ids.length, active: employees.length, periodDays, start: range.start, end: range.end }).map((c) => <Card key={c.id} card={c} active={Boolean(status) && status === c.filter} onFilter={toggleStatus} />)}
               </div>
               {grid.total === 0 ? (
@@ -197,7 +197,7 @@ export default function SummaryTab({ range, employees, country, countryLabel, co
           )}
 
       {opened?.item && opened.index >= 0 && (
-        <CellDetails key={`${openDay.employeeId}|${openDay.date}`} item={opened.item} day={grid.days[opened.index]} cell={opened.item.cells[opened.index]} manualOn={manualOn}
+        <CellDetails key={`${openDay.employeeId}|${openDay.date}`} item={opened.item} otBlocked={opened.item.offDayOtBlocked || ""} day={grid.days[opened.index]} cell={opened.item.cells[opened.index]} manualOn={manualOn}
           onSave={saveRecord} onClose={() => setOpenDay(null)} onReviewOvertime={(date) => { setOpenDay(null); onReviewOvertime(date); }} />
       )}
     </div>

@@ -63,8 +63,11 @@ function reportFilenameBase(generatedReport) {
 // table export below only lists the template's fields.
 export const INDIA_FORM_TYPES = ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138"];
 export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "FPS", "EPS", "UK_PAYE_PAYMENT", "UK_PENSION_AE",
+  "UK_STATUTORY_PAY_RECORDS",   // Bug 33 (2027-01-01): its records print on a form PDF
   "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A", "CA_RQ_RETURN", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A",
   "CA_T4A_SUMMARY", "CA_TD1_COMBINED",
+  // Canada declarations (Bugs 34/35/39/41, 2027-01-01): what is on the employee record, on a form PDF.
+  "CA_TD1", "CA_TD1_PROVINCIAL", "QC_TP1015_3", "CA_TD1X", "CA_CPT30", "CA_ADDITIONAL_TAX",
   // Australia specimen pack, Categories A and B (2026-12-24).
   "STP", "AU_STP_UPDATE", "AU_STP_FINALISATION", "AU_BAS", "AU_PAYROLL_TAX_RETURN", "AU_PAYDAY_SUPER", "SUPERSTREAM",
   "AU_SG_EXCEPTIONS", "AU_INCOME_STATEMENT", "AU_TFN_DECLARATION",
@@ -83,7 +86,15 @@ export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "FPS", "EPS"
   "GY_FORM_5", "GY_FORM_2", "GY_NIS_SCHEDULE", "GY_NIS_F200F6", "GY_NIS_F200F3",
   // South Africa specimen pack 2026/27, Categories A and B (2026-12-30).
   "ZA_EMP201", "ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL", "ZA_IRP5", "ZA_EMP601_701",
-  "ZA_UIF_DECLARATION", "ZA_UI19"];
+  "ZA_UIF_DECLARATION", "ZA_UI19",
+  // Belgium specimen pack 2026, Categories A and B (2026-12-31).
+  "BE_WHT_REGISTER", "BE_274", "BE_281_10", "BE_325_10", "BE_ONSS_EMPLOYEE", "BE_ONSS_EMPLOYER", "BE_DMFA",
+  "BE_ONSS_PAYMENT", "BE_HOLIDAY_CONTRIBUTION", "BE_SPECIAL_CONTRIBUTIONS",
+  // New Zealand, Ireland, Hong Kong and UAE specimen packs 2026, Categories A and B (2027-01-01).
+  "NZ_EMPLOYMENT_INFORMATION", "NZ_IR348", "NZ_IR349", "NZ_IR346K", "NZ_KIWISAVER_RECON", "NZ_ACC_EARNINGS",
+  "IE_PAYROLL_SUBMISSION", "IE_REVENUE_STATEMENT_MONTHLY", "IE_PRSI_SCHEDULE", "IE_MFF_SCHEDULE", "IE_EDS",
+  "HK_BIR56A", "HK_IR56B", "HK_IR56E", "HK_IR56F", "HK_IR56G", "HK_IR56M", "HK_EMPF_REMITTANCE", "HK_MPF_ENROLMENT",
+  "HK_MPF_TERMINATION", "AE_GPSSA_PENSION", "AE_HEALTH_REGISTER"];
 
 export function formPdfRegion(generatedReport) {
   const type = generatedReport?.reportType;

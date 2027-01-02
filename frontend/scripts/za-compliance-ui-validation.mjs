@@ -184,8 +184,9 @@ check("Every Phase 9 call goes to the South Africa tenant routes", () =>
    "/employees/${employeeId}/deduction-orders", "/payslips/${payslipId}/corrections", "/runs/${runId}/journal"]
     .every((p) => payrollService.includes("${ZA}" + p)));
 
-check("Exceptions and overrides are approved only through the API (no client-side approval state)", () =>
-  runChecks.includes("approveZaRunException(runId, r.key)") && runChecks.includes("approveZaOverride(r.id)") &&
+check("Run checks are read-only notes (one approver, 2026-12-31); overrides are approved only through the API", () =>
+  !runChecks.includes("approveZaRunException") && !/second person/i.test(runChecks) &&
+  runChecks.includes("approveZaOverride(r.id)") &&
   !/localStorage|sessionStorage/.test(runChecks) && !/approved\s*:\s*true/.test(runChecks));
 
 check("No BCEA premium multiplier or damage-deduction percentage is hard-coded", () =>

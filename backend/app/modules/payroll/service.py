@@ -12403,6 +12403,14 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "ZA_EMP601_701": [("employer_info", "Employer Information"), ("totals", "Cancellations and Changes")],
     "ZA_UIF_DECLARATION": [("employer_info", "Employer Information"), ("totals", "UIF Totals for the Month")],
     "ZA_UI19": [("employer_info", "Employer Information"), ("totals", "Starters and Leavers")],
+    # Belgium statutory forms (2026 specimen pack, Categories A and B; Belgium forms P1-P6, 2026-12-31).
+    **{t: [("employer_info", "Employer Information"), ("totals", label)] for t, label in (
+        ("BE_WHT_REGISTER", "Register Totals for the Month"), ("BE_274", "Form 274 Totals"),
+        ("BE_281_10", "Form 281.10 Amounts"), ("BE_325_10", "Form 325.10 Control Totals"),
+        ("BE_ONSS_EMPLOYEE", "Employee ONSS Totals"), ("BE_ONSS_EMPLOYER", "Employer ONSS Totals"),
+        ("BE_DMFA", "DmfA Totals for the Quarter"), ("BE_ONSS_PAYMENT", "ONSS Payment Totals"),
+        ("BE_HOLIDAY_CONTRIBUTION", "Holiday Contribution Totals"),
+        ("BE_SPECIAL_CONTRIBUTIONS", "Special Contribution Totals"))},
     "BB_TAMIS_MONTHLY_PAYE": [
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (PAYE / NIS / R&R Levy)"),
@@ -12647,6 +12655,27 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("earnings", "Earnings"), ("tax", "PAYE"), ("usc", "Universal Social Charge"),
         ("prsi", "PRSI"), ("pension", "PRSC Additional Pension"), ("totals", "Period Totals"),
     ],
+    # NZ / IE / HK / AE forms P2 (2027-01-01): Employment Detail Summary, per employee and tax year.
+    "IE_EDS": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+               ("eds", "Pay and Deductions for the Year")],
+    # NZ / IE / HK / AE forms P3 (2027-01-01): New Zealand.
+    "NZ_EMPLOYMENT_INFORMATION": [("employer_info", "Employer Information"), ("ei", "Employment Information"),
+                                  ("totals", "Month Totals")],
+    "NZ_IR348": [("employer_info", "Employer Information"), ("employees", "Employees"),
+                 ("deductions", "Employer Deductions")],
+    "NZ_IR349": [("employer_info", "Employer Information"), ("amendments", "Amended Employment Information")],
+    "NZ_IR346K": [("employer_info", "Employer Information"), ("employee_info", "New Employee"),
+                  ("kiwisaver", "KiwiSaver")],
+    "NZ_KIWISAVER_RECON": [("employer_info", "Employer Information"), ("kiwisaver", "KiwiSaver and ESCT"),
+                           ("totals", "Month Totals")],
+    "NZ_ACC_EARNINGS": [("employer_info", "Employer Information"), ("acc", "Liable Earnings")],
+    # NZ / IE / HK / AE forms P4 (2027-01-01): Hong Kong.
+    "HK_IR56M": [("employer_info", "Employer Information"), ("payees", "Payments to Non-Employees")],
+    # NZ / IE / HK / AE forms P5 (2027-01-01): United Arab Emirates.
+    "AE_GPSSA_PENSION": [("employer_info", "Employer Information"), ("totals", "Pension Contributions")],
+    "AE_HEALTH_REGISTER": [("employer_info", "Employer Information"), ("totals", "Health Insurance")],
+    "HK_MPF_ENROLMENT": [("employer_info", "Employer Information"), ("enrolment", "MPF Enrolment")],
+    "HK_MPF_TERMINATION": [("employer_info", "Employer Information"), ("leavers", "MPF Termination")],
     "IE_PRSI_SCHEDULE": [
         ("employer_info", "Employer Information"),
         ("prsi", "PRSI by Sub-Class and Band"), ("totals", "PRSI Totals"),
@@ -14054,6 +14083,11 @@ _CATALOG_GENERATORS = {
     **{("UK", t): "uk_tax_year" for t in ("UK_P32", "UK_P11D")},
     **{("CA", t): "ca_year" for t in ("CA_T4_SUMMARY", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A", "CA_T4A_SUMMARY")},
     ("CA", "CA_RQ_RETURN"): "ca_month",
+    # Bugs 36/37 (2027-01-01): T4, RL-1 and ROE are one certificate per employee (generate_uk_employee_report) and the
+    # PD7A one statement per remittance month (generate_ca_pd7a); the generic run generator summed every employee of a
+    # run into one report, Québec QPP / QPIP included, and its form PDF printed only the first employee.
+    **{("CA", t): "ca_certificate" for t in ("T4", "RL1", "ROE")},
+    ("CA", "PD7A"): "ca_pd7a",
     # France (Bugs 24/25, 2026-12-16): the PAS statement per month, the certificat de travail per employee.
     ("FR", "FR_PAS_MONTHLY"): "fr_month",
     ("FR", "FR_CERTIFICAT_TRAVAIL"): "fr_employee",
@@ -14067,7 +14101,23 @@ _CATALOG_GENERATORS = {
     ("BB", "BB_A47_001"): "bb_a47",
     # Ireland (Bugs 30/31, 2026-12-16): Revenue monthly forms per month, the RPN record per employee.
     **{("IE", t): "ie_month" for t in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD")},
+    # NZ / IE / HK / AE forms P2 (2027-01-01): PSR, PRSI reconciliation and pension record per month; EDS per
+    # employee and tax year.
+    **{("IE", t): "ie_month" for t in ("IE_PAYROLL_SUBMISSION", "IE_PRSI_SCHEDULE", "IE_MFF_SCHEDULE")},
+    ("IE", "IE_EDS"): "ie_employee_year",
     ("IE", "IE_RPN_RECORD"): "ie_employee",
+    # NZ / IE / HK / AE forms P3 (2027-01-01): New Zealand payday / monthly forms per month, ACC earnings per tax
+    # year, the IR346K per employee.
+    **{("NZ", t): "nz_month" for t in ("NZ_EMPLOYMENT_INFORMATION", "NZ_IR348", "NZ_IR349", "NZ_KIWISAVER_RECON")},
+    ("NZ", "NZ_ACC_EARNINGS"): "nz_year",
+    ("NZ", "NZ_IR346K"): "nz_employee",
+    # NZ / IE / HK / AE forms P4 (2027-01-01): Hong Kong's year-of-assessment returns and MPF month forms on the
+    # Reports page (IR56E/F/G and the eMPF remittance stay with their case / submission in the Compliance Centre).
+    **{("HK", t): "hk_ya" for t in ("HK_BIR56A", "HK_IR56M")},
+    ("HK", "HK_IR56B"): "hk_employee_ya",
+    **{("HK", t): "hk_month" for t in ("HK_MPF_ENROLMENT", "HK_MPF_TERMINATION")},
+    # NZ / IE / HK / AE forms P5 (2027-01-01): UAE pension contributions and the health insurance register per month.
+    **{("AE", t): "ae_month" for t in ("AE_GPSSA_PENSION", "AE_HEALTH_REGISTER")},
     # Sweden (Bug 34, 2026-12-16): AGI main statement and pension premiums per month, SLP reconciliation per year.
     **{("SE", t): "se_month" for t in ("SE_AGI_MAIN", "SE_PENSION_PREMIUM")},
     ("SE", "SE_SLP_ANNUAL"): "se_year",
@@ -14102,6 +14152,12 @@ _CATALOG_GENERATORS = {
     **{("ZA", t): "za_month" for t in ("ZA_EMP201", "ZA_UIF_DECLARATION", "ZA_UI19")},
     **{("ZA", t): "za_year" for t in ("ZA_EMP501_INTERIM", "ZA_EMP501_ANNUAL", "ZA_EMP601_701")},
     ("ZA", "ZA_IRP5"): "za_employee_year",
+    # Belgium forms (2026-12-31): month, quarter, income year, and the 281.10 per employee and income year.
+    **{("BE", t): "be_month" for t in ("BE_WHT_REGISTER", "BE_274", "BE_ONSS_EMPLOYEE", "BE_ONSS_EMPLOYER",
+                                       "BE_SPECIAL_CONTRIBUTIONS")},
+    **{("BE", t): "be_quarter" for t in ("BE_DMFA", "BE_ONSS_PAYMENT")},
+    **{("BE", t): "be_year" for t in ("BE_325_10", "BE_HOLIDAY_CONTRIBUTION")},
+    ("BE", "BE_281_10"): "be_employee_year",
 }
 
 
@@ -15049,6 +15105,12 @@ def _generate_uk_ca_certificate(db: Session, organization_id: int, template, emp
     rows = report_finalized_payslips(db, organization_id, ctx["periodStart"], ctx["periodEnd"],
                                      employee_id=employee.id, country_codes=ctx["countryCodes"])
     form = "RL-1" if template.report_type == "RL1" else template.report_type
+    if template.report_type == "RL1" and (ca_reports._province(employee) or "").upper() != "QC":
+        # Bug 36 (2027-01-01): an RL-1 is for an employee whose province of employment is Québec only.
+        raise BadRequestException(
+            f"RL-1 can't be produced for {employee.name}: it is only for employees whose province of employment is "
+            f"Québec ({ca_reports._province(employee) or 'no province set'}). Their T4 covers this pay. "
+            "Payroll is not affected.")
     warnings = list(ctx["warnings"])
     if not rows:
         message = (f"{employee.name} has no finalized payroll in {ctx['periodText']} (only Approved, Authorized, "
@@ -17069,6 +17131,81 @@ def _ca_td1_combined_sections(db: Session, organization_id: int, employee, poe: 
     return {"formDetails": details, "formSections": sections, "validation": warnings}
 
 
+def _ca_declaration_sections(db: Session, organization_id: int, report_type: str, employee, poe: Optional[str],
+                             body: dict, reporting_year: Optional[str]) -> dict:
+    """Bugs 34/35/39/41 (2027-01-01): the TD1, provincial TD1, TD1X, TP-1015.3-V, CPT30 and additional-tax statements
+    print what is on the employee record as the form's own details and sections (screen and form PDF), not only the
+    template's employer fields. Same values as `body`; nothing here changes a calculation."""
+    from app.modules.payroll import ca_reports
+
+    nr = ca_reports.NOT_RECORDED
+    year = str(reporting_year) if str(reporting_year or "").isdigit() else str(date.today().year)
+    money = lambda v: float(v) if v is not None else nr          # noqa: E731
+    details = [{"key": "employee", "label": "Employee", "value": employee.name},
+               {"key": "employeeCode", "label": "Employee code", "value": getattr(employee, "employee_code", None)},
+               {"key": "province", "label": "Province of employment", "value": poe or nr},
+               {"key": "year", "label": "Year", "value": year},
+               {"key": "onFile", "label": "Form on file", "value": "Yes" if body.get("onFile") else "No"}]
+    warnings: list = []
+    if report_type in ("CA_TD1", "CA_TD1_PROVINCIAL"):
+        combined = _ca_td1_combined_sections(db, organization_id, employee, poe, year)
+        keep = "federal" if report_type == "CA_TD1" else "provincial"
+        sections = [s for s in combined["formSections"] if s["key"] in (keep, "certification")]
+        if report_type == "CA_TD1":
+            warnings += combined["validation"]
+    elif report_type == "QC_TP1015_3":
+        sections = [{"key": "claim", "title": f"TP-1015.3-V {year} – Québec source deductions return", "kind": "rows",
+                     "rows": [{"key": "qcClaim", "label": "Total claim amount (Québec)", "type": "currency",
+                               "value": money(employee.qc_tp1015_claim_amount)}]}]
+    elif report_type == "CA_TD1X":
+        commission, expenses = employee.td1x_estimated_annual_commission, employee.td1x_estimated_annual_expenses
+        sections = [{"key": "commission", "title": f"TD1X {year} – Commission income and expenses", "kind": "rows",
+                     "rows": [{"key": "commission", "label": "Estimated annual commission income", "type": "currency",
+                               "value": money(commission)},
+                              {"key": "expenses", "label": "Estimated annual commission expenses", "type": "currency",
+                               "value": money(expenses)},
+                              {"key": "net", "label": "Estimated net commission income", "type": "currency",
+                               "value": (round(float(commission or 0) - float(expenses or 0), 2)
+                                         if commission is not None or expenses is not None else nr)}]}]
+    elif report_type == "CA_CPT30":
+        status = body.get("electionStatus") or "ACTIVE"
+        effective = body.get("effectiveDate")
+        dob = getattr(employee, "date_of_birth", None)
+        contributions = (f"Stopped from {effective}" if status == "STOPPED" and effective else "Stopped"
+                         if status == "STOPPED" else "Continue (no election to stop, or the election was revoked)")
+        sections = [{"key": "election", "title": f"CPT30 {year} – Election to stop / revoke CPP contributions",
+                     "kind": "rows", "rows": [
+                         {"key": "status", "label": "Election on file", "value": {
+                             "ACTIVE": "None – contributions continue", "STOPPED": "Election to stop contributions",
+                             "REVOKED": "Election revoked – contributions restart"}.get(status, status)},
+                         {"key": "effectiveDate", "label": "Effective date", "value": effective or nr},
+                         {"key": "dateOfBirth", "label": "Date of birth", "value": dob.isoformat() if dob else nr},
+                         {"key": "age", "label": "Age today",
+                          "value": body.get("ageToday") if body.get("ageToday") is not None else nr},
+                         {"key": "contributions", "label": "CPP contributions", "value": contributions}]}]
+        age = body.get("ageToday")
+        if status == "STOPPED" and age is not None and not 65 <= age < 70:
+            warnings.append({"level": "WARNING", "code": "CPT30_AGE",
+                             "message": f"{employee.name} is {age}. A CPT30 election can only stop CPP contributions "
+                                        "from 65 to 70 while the employee receives a CPP or QPP pension; check the "
+                                        "election before relying on it."})
+        if (poe or "").upper() == "QC":
+            warnings.append({"level": "INFO", "code": "CPT30_QUEBEC",
+                             "message": "Québec employees contribute to the QPP, which has no CPT30 election; this "
+                                        "statement only records what is on file."})
+    else:   # CA_ADDITIONAL_TAX
+        sections = [{"key": "additionalTax", "title": f"Additional tax deduction request {year}", "kind": "rows",
+                     "rows": [{"key": "perPay", "label": "Additional income tax to deduct each pay", "type": "currency",
+                               "value": money(employee.td1_additional_tax)},
+                              {"key": "frequency", "label": "Pay frequency",
+                               "value": getattr(employee, "pay_frequency", None) or nr},
+                              {"key": "source", "label": "Requested on",
+                               "value": "TD1 page 2 (Additional information) or a written request"}]}]
+    if body.get("note") and not any(w.get("code") == "TD1_NOT_ON_FILE" for w in warnings):
+        warnings.append({"level": "INFO", "code": "NOT_ON_FILE", "message": body["note"]})
+    return {"formDetails": details, "formSections": sections, "validation": warnings}
+
+
 def _ca_employee_form_body(report_type: str, employee, poe: Optional[str]) -> dict:
     if report_type in ("CA_TD1", "CA_TD1_COMBINED"):
         amount = employee.td1_claim_amount
@@ -17126,7 +17263,16 @@ def generate_ca_employee_form(
         )
     body = _ca_employee_form_body(report_type, employee, poe)
     combined = (_ca_td1_combined_sections(db, organization_id, employee, poe, template.reporting_year)
-                if report_type == "CA_TD1_COMBINED" else {})
+                if report_type == "CA_TD1_COMBINED"
+                else _ca_declaration_sections(db, organization_id, report_type, employee, poe, body,
+                                              template.reporting_year))
+    if not (values.get("employer_bn")
+            or employer_reference_value("ca_business_number", employer_registration_ids(db, organization_id))):
+        from app.modules.payroll.caribbean_reports import EMPLOYER_FIX, warning as _warning
+
+        combined = {**combined, "validation": list(combined.get("validation") or []) + [_warning(
+            "WARNING", "BUSINESS_NUMBER_MISSING",
+            f"Your CRA Business Number isn't set, so the form shows no employer number. Add it under {EMPLOYER_FIX}.")]}
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
         "employer": values,
@@ -20789,12 +20935,24 @@ def generate_ie_revenue_statement(db: Session, organization_id: int, report_temp
                                   actor_id: Optional[int] = None) -> GeneratedReport:
     """Revenue monthly statement: the employer's PAYE, USC, PRSI and LPT liability for the month built from the month's
     finalized payroll (what the payroll submissions reported), with the ROS deadline."""
+    from app.modules.payroll import apac_me_reports as am, statutory_records
+
     template = _do_month_template(db, report_template_id, "IE_REVENUE_STATEMENT_MONTHLY", "generate_ie_revenue_statement")
     liabilities = _ie_month_liabilities(db, organization_id, year, month)
     rendered = _do_month_base(db, template, year, month, _ie_box_values(db, organization_id, liabilities))
+    # NZ / IE / HK / AE forms P2 (2027-01-01): the specimen layout, matched to the Revenue payments recorded.
+    label, due = _do_month_label(year, month), ie_monthly_due_date(year, month)
+    payments = statutory_records.active_records(db, organization_id, "IE_REVENUE_PAYMENT", f"{year}-{month:02d}")
+    built = am.ie_statement_sections(liabilities, payments, label)
+    name, reg = _ie_employer(db, organization_id)
+    rendered.update({
+        "amountDue": built["totals"]["due"],
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)], label, due),
+        "formSections": built["formSections"], "validation": am.ie_missing_registration(reg) + built["warnings"],
+    })
     rendered.update({
         "liabilities": liabilities,
-        "dueDate": ie_monthly_due_date(year, month).isoformat(),
+        "dueDate": due.isoformat(),
         "notes": ["Revenue's own monthly statement is generated in ROS from the payroll submissions; compare it with "
                   "these figures before accepting it. Deadline: the 23rd of the next month via ROS (the 14th otherwise).",
                   "MyFutureFund contributions are shown for information: they are not a Revenue liability."],
@@ -21419,6 +21577,11 @@ def _uk_employment_allowance_for_year(db: Session, organization_id: int, tax_yea
                                                          "this tax year, taken off employer NI month by month."}
 
 
+_UK_STATUTORY_PAY_NAMES = {"SMP": "Statutory Maternity Pay", "SPP": "Statutory Paternity Pay", "SAP": "Statutory Adoption Pay",
+                           "SHPP": "Statutory Shared Parental Pay", "SPBP": "Statutory Parental Bereavement Pay",
+                           "SNCP": "Statutory Neonatal Care Pay"}
+
+
 def generate_uk_statutory_pay_records(db: Session, organization_id: int, report_template_id: int, tax_year: str,
                                       actor_id: Optional[int] = None) -> GeneratedReport:
     """Statutory pay records for a tax year: every UK employee's statutory family / bereavement leave with its HMRC pay
@@ -21453,10 +21616,30 @@ def generate_uk_statutory_pay_records(db: Session, organization_id: int, report_
     by_type: dict = {}
     for r in rows:
         by_type[r["payType"]] = round(by_type.get(r["payType"], 0.0) + (r["totalAmount"] or 0.0), 2)
-    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-    box_values = {"employer_name": company.name if company else None, "total_records": len(rows),
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "total_records": len(rows),
                   "total_statutory_pay": round(sum(by_type.values()), 2)}
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    paye_reference = employer_registration_ids(db, organization_id).get("paye_reference") or None
+    # Bug 33 (2027-01-01): the records themselves on the screen and the form PDF, not only the count and the total.
+    names = _UK_STATUTORY_PAY_NAMES
+    not_calculated = "Not calculated"
+    table = [{**r, "payType": f"{r['payType']} – {names.get(str(r['payType']).upper(), '')}".strip(" –"),
+              "totalAmount": r["totalAmount"] if r["totalAmount"] is not None else not_calculated,
+              "note": r["note"] or ("-" if r["totalAmount"] is not None else "No reason recorded")} for r in rows]
+    by_type_rows = [{"payType": f"{k} – {names.get(str(k).upper(), '')}".strip(" –"),
+                     "records": sum(1 for r in rows if r["payType"] == k), "total": v} for k, v in sorted(by_type.items())]
+    if by_type_rows:
+        by_type_rows.append({"payType": "Total", "records": len(rows), "total": box_values["total_statutory_pay"]})
+    validation = [] if rows else [{
+        "level": "INFO", "code": "NO_STATUTORY_PAY",
+        "message": f"No statutory maternity, paternity, adoption, shared parental, bereavement or neonatal care pay "
+                   f"falls in tax year {tax_year}. These records come from approved leave that has a statutory pay "
+                   "type; nothing needs to be entered here if no one took such leave."}]
+    if any(r["totalAmount"] is None for r in rows):
+        validation.append({
+            "level": "INFO", "code": "NOT_CALCULATED",
+            "message": "A total shown as Not calculated could not be worked out when the leave was approved; the note "
+                       "on that line gives the reason."})
     rendered = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
         "employer": values,
@@ -21464,7 +21647,25 @@ def generate_uk_statutory_pay_records(db: Session, organization_id: int, report_
         "employerTotals": box_values,
         "records": rows,
         "totalsByPayType": by_type,
-        "notes": ["A total of None means the amount could not be calculated at approval; the note gives the reason."],
+        "formDetails": [{"key": "taxYear", "label": "Tax year", "value": tax_year},
+                        {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "payeReference", "label": "Employer PAYE reference", "value": paye_reference},
+                        {"key": "records", "label": "Records", "value": len(rows)},
+                        {"key": "total", "label": "Total statutory pay", "type": "currency",
+                         "value": box_values["total_statutory_pay"]}],
+        "formSections": [
+            {"key": "records", "title": "Statutory pay records", "kind": "table",
+             "columns": [["employeeName", "Employee", "text"], ["employeeCode", "Code", "text"],
+                         ["payType", "Pay type", "text"], ["startDate", "Start", "date"], ["endDate", "End", "date"],
+                         ["status", "Status", "text"], ["averageWeeklyEarnings", "Average weekly earnings", "currency"],
+                         ["totalAmount", "Total", "currency"], ["note", "Note", "text"]],
+             "rows": table,
+             "note": "The total is the amount fixed when the leave was approved. Recovery from HMRC is claimed on the EPS."},
+            {"key": "byPayType", "title": "Totals by pay type", "kind": "table",
+             "columns": [["payType", "Pay type", "text"], ["records", "Records", "number"], ["total", "Total", "currency"]],
+             "rows": by_type_rows},
+        ],
+        "validation": validation,
     }
     return _save_period_report(db, organization_id, template, start, end, tax_year, tax_year, rendered, actor_id)
 
@@ -21550,11 +21751,17 @@ def generate_uk_p11d(db: Session, organization_id: int, report_template_id: int,
     else:
         class_1a = {"eligible": True, "reason": "", "charge_amount": Decimal("0")}
     built = uk_reports.p11d_sections(benefits, employees, class_1a)
+    from app.modules.payroll.caribbean_reports import warning as report_warning
+
     validation = []
     if not benefits:
-        validation.append({"level": "INFO", "code": "NO_BENEFITS",
-                           "message": f"No P11D benefits are recorded for {tax_year}. If benefits or expenses were "
-                                      "provided, add them under Reports → UK → Statutory records → P11D benefit."})
+        # Bug 29 (2027-01-01): the P11D reads only the benefits entered under Statutory records, so an empty year is an
+        # "Action needed" with the button to that screen, not a note at the foot of the form.
+        validation.append(report_warning(
+            "WARNING", "NO_BENEFITS",
+            f"No P11D benefits are recorded for {tax_year}, so the P11D and P11D(b) show nil. If benefits or expenses "
+            "were provided, add each one under Reports -> UK -> Statutory records -> P11D benefit and generate again. "
+            "If none were provided, no P11D is needed."))
     if not class_1a.get("eligible"):
         validation.append({"level": "WARNING", "code": "CLASS_1A_RATE_MISSING",
                            "message": f"Class 1A NICs can't be shown: {class_1a.get('reason')}. A Super Admin needs to "
@@ -21571,6 +21778,9 @@ def generate_uk_p11d(db: Session, organization_id: int, report_template_id: int,
         "formDetails": [{"key": "taxYear", "label": "Tax year", "value": tax_year},
                         {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
                         {"key": "payeReference", "label": "Employer PAYE reference", "value": paye_reference},
+                        {"key": "benefitsRecorded", "label": "Benefits recorded",
+                         "value": (f"{len(benefits)} for {built['employees']} employee{'' if built['employees'] == 1 else 's'}"
+                                   if benefits else f"None recorded for {tax_year}")},
                         {"key": "dueDate", "label": "P11D and P11D(b) due", "value": date(start_year + 1, 7, 6).isoformat()},
                         {"key": "class1aDue", "label": "Class 1A NICs payment due (electronic)",
                          "value": date(start_year + 1, 7, 22).isoformat()}],
@@ -21642,6 +21852,12 @@ def generate_ca_t4_summary(db: Session, organization_id: int, report_template_id
 
 
 # ── Canada P2 (2026-12-22): Revenu Québec source deductions return + RL-1 Summary ───────────────────────────────
+def _ca_run_label(run) -> str:
+    """A payroll run as people name it: its period label, else its first month, else its number."""
+    return ((getattr(run, "period_label", None) or "").strip()
+            or (run.period_start.strftime("%b %Y") if getattr(run, "period_start", None) else f"Run #{run.id}"))
+
+
 def _ca_rows_and_provinces(db: Session, organization_id: int, start: date, end: date):
     """Finalized Canadian payslips paid in [start, end] and each employee's province."""
     from app.modules.payroll import ca_reports
@@ -21664,6 +21880,30 @@ def generate_ca_rq_return(db: Session, organization_id: int, report_template_id:
     rows, provinces = _ca_rows_and_provinces(db, organization_id, start, end)
     payments = statutory_records.active_records(db, organization_id, "CA_RQ_REMITTANCE_PAYMENT", f"{year}-{month:02d}")
     built = ca_reports.rq_return_sections(rows, provinces, payments, year, month)
+    # Bug 40 (2027-01-01): say which Québec runs the month covers (by pay date), and when it is nil because a run for
+    # this month was paid in another month, name that run and the month its amounts are in.
+    is_qc = lambda emp_id, provs: (provs.get(emp_id) or "").upper() == "QC"       # noqa: E731
+    runs_included = {}
+    for item, run, when in rows:
+        if run is not None and is_qc(item.employee_id, provinces):
+            runs_included.setdefault(run.id, f"{_ca_run_label(run)} (paid {when:%d %b %Y})")
+    built["formDetails"].append({"key": "runsIncluded", "label": "Payroll runs included (by pay date)",
+                                 "value": ", ".join(runs_included.values()) or "None"})
+    if not runs_included:
+        near, near_provinces = _ca_rows_and_provinces(db, organization_id, start - timedelta(days=62),
+                                                      end + timedelta(days=62))
+        elsewhere = {}
+        for item, run, when in near:
+            if (run is not None and is_qc(item.employee_id, near_provinces) and not start <= when <= end
+                    and getattr(run, "period_start", None) and getattr(run, "period_end", None)
+                    and run.period_start <= end and run.period_end >= start):
+                elsewhere.setdefault(run.id, f"{_ca_run_label(run)} was paid on {when:%d %B %Y}, so its amounts are "
+                                             f"on the {when:%B %Y} return")
+        if elsewhere:
+            built["warnings"] = [w for w in built["warnings"] if w.get("code") != "NO_QC_PAY"] + [{
+                "level": "INFO", "code": "NO_QC_PAY",
+                "message": f"No Québec employee was paid in {start:%B %Y}. Revenu Québec counts pay in the month it "
+                           f"is paid: {'; '.join(elsewhere.values())}. Generate that month's return instead."}]
     amounts = {r["key"]: r["total"] for r in built["formSections"][0]["rows"] if r.get("key")}
     box_values = {"employer_name": _report_employer_name(db, organization_id), "rq_id": rq_id,
                   "qpp_employee": amounts["qppEmployee"], "qpp_employer": amounts["qppEmployer"],
@@ -27862,6 +28102,7 @@ MX_DEDICATED_GENERATOR_REPORT_TYPES = (
 _HK_DEDICATED_GENERATOR_REPORT_TYPES = (
     "HK_BIR56A", "HK_IR56B", "HK_IR56E", "HK_IR56F", "HK_IR56G",
     "HK_EMPF_REMITTANCE", "HK_MPF_CONTRIBUTION_RECORD", "HK_TERMINATION_STATEMENT",
+    "HK_IR56M", "HK_MPF_ENROLMENT", "HK_MPF_TERMINATION",        # NZ / IE / HK / AE forms P4 (2027-01-01)
 )
 
 
@@ -28904,12 +29145,18 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             if is_active and period_start and period_end:
                 from app.modules.payroll.overtime_service import overtime_unpaid_note as _overtime_unpaid_note
                 _ot_note = _overtime_unpaid_note(db, organization_id, emp, emp_country, emp_rate_map, period_start, period_end, _ot_facts)
-            # Short days review (attendance phase 3): days below the category minimum that have no choice yet are paid in full; say so.
+            # Half-day rule (2026-12-31): the days deducted from the hours worked (half days, below the minimum), and any admin override.
             _short_note = None
             if is_active and period_start and period_end:
                 from app.modules.payroll import short_days as _short_days
                 _short_note = _short_days.run_note(*_short_days.pending_count(
                     db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end))
+                # Bug 3 (2027-01-01): holiday / weekly-off work and how it was paid (normal working day, OT full / half day).
+                _off_day = (_ot_facts or {}).get("offDayOt")
+                _holiday_note = _short_days.holiday_work_note(
+                    db, organization_id, emp, attendance_by_employee.get(emp.id, []), period_start, period_end,
+                    amount=Decimal(_off_day["amount"]) if _off_day else None)
+                _short_note = " ".join(t for t in (_short_note, _holiday_note) if t) or None
             # Plan C (2026-12-29): hours worked under the expected day (standard day or category hours, per the Working hours switch).
             # Information only: a shortfall is never deducted.
             _hours_short = None
@@ -29736,6 +29983,17 @@ def _resolve_holiday_date(entry: dict, year: int) -> date:
         return _nth_weekday_of_month(year, entry["month"], entry["weekday"], entry["n"])
     if rule == "easter_offset":
         return _easter_sunday(year) + timedelta(days=entry["offset_days"])
+    if rule == "weekday_on_or_after":
+        # e.g. Sweden's Midsummer Eve = the Friday from 19 June; All Saints' Day = the Saturday from 31 October. weekday None = the first
+        # day from that date that is not a Sunday (Hong Kong's first weekday after Christmas Day).
+        start = date(year, entry["month"], entry["day"])
+        if entry["weekday"] is None:
+            return start + timedelta(days=1) if start.weekday() == 6 else start
+        return start + timedelta(days=(entry["weekday"] - start.weekday()) % 7)
+    if rule == "weekday_on_or_before":
+        # e.g. Canada's Victoria Day = the Monday on or before 24 May.
+        end = date(year, entry["month"], entry["day"])
+        return end - timedelta(days=(end.weekday() - entry["weekday"]) % 7)
     if rule == "first_monday_unless_friday":
         # St Brigid's Day (Ireland): the first Monday in February, EXCEPT when
         # 1 February itself falls on a Friday, in which case the holiday is
@@ -29748,6 +30006,30 @@ def _resolve_holiday_date(entry: dict, year: int) -> date:
     raise ValueError(f"Unknown holiday date rule: {rule}")
 
 
+# Phase 5b (2027-01-01): holidays added for the 22 live jurisdictions carry "since": 2027, so every year up to 2026 stays exactly as it
+# was seeded. "substitute" (applied from 2027, _SUBSTITUTES_FROM):
+#   next_weekday  - on a Saturday or Sunday the next weekday that is not already a holiday is a day off too ("(substitute day)");
+#   sunday_monday - only a Sunday moves, to the next free weekday;
+#   us_observed   - US federal rule: Saturday -> the Friday before, Sunday -> the Monday after ("(observed)"); 1 January 2028 on a
+#                   Saturday is observed on Friday 31 December 2027.
+# "move": do_law - Dominican Republic Law 139-97: on a Tuesday / Wednesday the holiday moves to the Monday before, on a Thursday /
+#   Friday to the Monday after (the date itself moves; weekends and Mondays stay).
+# Moon-calendar holidays are per year in _HOLIDAYS_BY_YEAR, named "(expected date)": the government may move them by a day.
+_SUBSTITUTES_FROM = 2027
+
+
+def _f(name, month, day, **kw):
+    return {"name": name, "rule": "fixed", "month": month, "day": day, "since": 2027, **kw}
+
+
+def _e(name, offset, **kw):
+    return {"name": name, "rule": "easter_offset", "offset_days": offset, "since": 2027, **kw}
+
+
+def _n(name, month, weekday, n, **kw):
+    return {"name": name, "rule": "nth_weekday", "month": month, "weekday": weekday, "n": n, "since": 2027, **kw}
+
+
 # weekday: Monday=0 .. Sunday=6 (matches date.weekday()).
 _DEFAULT_HOLIDAYS_BY_COUNTRY = {
     "IN": [
@@ -29757,35 +30039,56 @@ _DEFAULT_HOLIDAYS_BY_COUNTRY = {
         {"name": "Independence Day", "rule": "fixed", "month": 8, "day": 15},
         {"name": "Gandhi Jayanti", "rule": "fixed", "month": 10, "day": 2},
         {"name": "Christmas", "rule": "fixed", "month": 12, "day": 25},
+        _e("Good Friday", -2),
     ],
     "US": [
-        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
+        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1, "substitute": "us_observed"},
         {"name": "Memorial Day", "rule": "nth_weekday", "month": 5, "weekday": 0, "n": -1},
-        {"name": "Independence Day", "rule": "fixed", "month": 7, "day": 4},
+        {"name": "Independence Day", "rule": "fixed", "month": 7, "day": 4, "substitute": "us_observed"},
         {"name": "Labor Day", "rule": "nth_weekday", "month": 9, "weekday": 0, "n": 1},
         {"name": "Thanksgiving", "rule": "nth_weekday", "month": 11, "weekday": 3, "n": 4},
-        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
+        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25, "substitute": "us_observed"},
+        _n("Martin Luther King Jr. Day", 1, 0, 3),
+        _n("Washington's Birthday", 2, 0, 3),
+        _f("Juneteenth", 6, 19, substitute="us_observed"),
+        _n("Columbus Day", 10, 0, 2),
+        _f("Veterans Day", 11, 11, substitute="us_observed"),
     ],
+    # England and Wales (Scotland and Northern Ireland have their own bank holidays).
     "UK": [
-        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
+        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1, "substitute": "next_weekday"},
         {"name": "Good Friday", "rule": "easter_offset", "offset_days": -2},
         {"name": "Early May Bank Holiday", "rule": "nth_weekday", "month": 5, "weekday": 0, "n": 1},
         {"name": "Summer Bank Holiday", "rule": "nth_weekday", "month": 8, "weekday": 0, "n": -1},
-        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
+        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25, "substitute": "next_weekday"},
+        _e("Easter Monday", 1),
+        _n("Spring Bank Holiday", 5, 0, -1),
+        _f("Boxing Day", 12, 26, substitute="next_weekday"),
     ],
+    # National holidays (Labour Day and other state holidays vary by state and are added by the organisation).
     "AU": [
-        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
-        {"name": "Australia Day", "rule": "fixed", "month": 1, "day": 26},
+        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1, "substitute": "next_weekday"},
+        {"name": "Australia Day", "rule": "fixed", "month": 1, "day": 26, "substitute": "next_weekday"},
         {"name": "ANZAC Day", "rule": "fixed", "month": 4, "day": 25},
-        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
-        {"name": "Boxing Day", "rule": "fixed", "month": 12, "day": 26},
+        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25, "substitute": "next_weekday"},
+        {"name": "Boxing Day", "rule": "fixed", "month": 12, "day": 26, "substitute": "next_weekday"},
+        _e("Good Friday", -2),
+        _e("Easter Saturday", -1),
+        _e("Easter Monday", 1),
+        _n("King's Birthday", 6, 0, 2),
     ],
+    # Federal statutory holidays (Canada Labour Code); provinces add their own.
     "CA": [
-        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
-        {"name": "Canada Day", "rule": "fixed", "month": 7, "day": 1},
+        {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1, "substitute": "next_weekday"},
+        {"name": "Canada Day", "rule": "fixed", "month": 7, "day": 1, "substitute": "next_weekday"},
         {"name": "Labour Day", "rule": "nth_weekday", "month": 9, "weekday": 0, "n": 1},
         {"name": "Thanksgiving", "rule": "nth_weekday", "month": 10, "weekday": 0, "n": 2},
-        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
+        {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25, "substitute": "next_weekday"},
+        _e("Good Friday", -2),
+        {"name": "Victoria Day", "rule": "weekday_on_or_before", "month": 5, "day": 24, "weekday": 0, "since": 2027},
+        _f("National Day for Truth and Reconciliation", 9, 30, substitute="next_weekday"),
+        _f("Remembrance Day", 11, 11, substitute="next_weekday"),
+        _f("Boxing Day", 12, 26, substitute="next_weekday"),
     ],
     "DE": [
         {"name": "New Year's Day", "rule": "fixed", "month": 1, "day": 1},
@@ -29818,7 +30121,175 @@ _DEFAULT_HOLIDAYS_BY_COUNTRY = {
         {"name": "Christmas Day", "rule": "fixed", "month": 12, "day": 25},
         {"name": "St Stephen's Day", "rule": "fixed", "month": 12, "day": 26},
     ],
+    "SE": [
+        _f("New Year's Day", 1, 1), _f("Epiphany", 1, 6), _e("Good Friday", -2), _e("Easter Monday", 1), _f("May Day", 5, 1),
+        _e("Ascension Day", 39), _f("National Day", 6, 6),
+        {"name": "Midsummer Eve", "rule": "weekday_on_or_after", "month": 6, "day": 19, "weekday": 4, "since": 2027},
+        {"name": "All Saints' Day", "rule": "weekday_on_or_after", "month": 10, "day": 31, "weekday": 5, "since": 2027},
+        _f("Christmas Eve", 12, 24), _f("Christmas Day", 12, 25), _f("Boxing Day", 12, 26), _f("New Year's Eve", 12, 31),
+    ],
+    # UAE private sector (Cabinet resolution): fixed days here, the Islamic ones per year in _HOLIDAYS_BY_YEAR.
+    "AE": [_f("New Year's Day", 1, 1), _f("Commemoration Day", 12, 1), _f("National Day", 12, 2), _f("National Day (second day)", 12, 3)],
+    # Saudi Arabia private sector: fixed days here, the two Eids per year. Backup when the pack has no rows for the year.
+    "SA": [_f("Founding Day", 2, 22), _f("National Day", 9, 23)],
+    # Backups for the pack countries, used only when the country's pack has no holidays for the year.
+    "HK": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _e("Good Friday", -2), _e("Day after Good Friday", -1),
+        _e("Easter Monday", 1), _f("Labour Day", 5, 1, substitute="sunday_monday"),
+        _f("HKSAR Establishment Day", 7, 1, substitute="sunday_monday"), _f("National Day", 10, 1, substitute="sunday_monday"),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"),
+        # Hong Kong counts Saturday as a weekday: the first day after 25 December that is not a Sunday.
+        {"name": "First weekday after Christmas Day", "rule": "weekday_on_or_after", "month": 12, "day": 26, "weekday": None, "since": 2027},
+    ],
+    "ZA": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Human Rights Day", 3, 21, substitute="sunday_monday"),
+        _e("Good Friday", -2), _e("Family Day", 1), _f("Freedom Day", 4, 27, substitute="sunday_monday"),
+        _f("Workers' Day", 5, 1, substitute="sunday_monday"), _f("Youth Day", 6, 16, substitute="sunday_monday"),
+        _f("National Women's Day", 8, 9, substitute="sunday_monday"), _f("Heritage Day", 9, 24, substitute="sunday_monday"),
+        _f("Day of Reconciliation", 12, 16, substitute="sunday_monday"), _f("Christmas Day", 12, 25, substitute="sunday_monday"),
+        _f("Day of Goodwill", 12, 26, substitute="sunday_monday"),
+    ],
+    # National holidays (regional anniversary days are added by the organisation); Matariki per year.
+    "NZ": [
+        _f("New Year's Day", 1, 1, substitute="next_weekday"), _f("Day after New Year's Day", 1, 2, substitute="next_weekday"),
+        _f("Waitangi Day", 2, 6, substitute="next_weekday"), _e("Good Friday", -2), _e("Easter Monday", 1),
+        _f("ANZAC Day", 4, 25, substitute="next_weekday"), _n("King's Birthday", 6, 0, 1), _n("Labour Day", 10, 0, 4),
+        _f("Christmas Day", 12, 25, substitute="next_weekday"), _f("Boxing Day", 12, 26, substitute="next_weekday"),
+    ],
+    "BE": [
+        _f("New Year's Day", 1, 1), _e("Easter Monday", 1), _f("Labour Day", 5, 1), _e("Ascension Day", 39), _e("Whit Monday", 50),
+        _f("National Day", 7, 21), _f("Assumption Day", 8, 15), _f("All Saints' Day", 11, 1), _f("Armistice Day", 11, 11),
+        _f("Christmas Day", 12, 25),
+    ],
+    "DO": [
+        _f("New Year's Day", 1, 1), _f("Epiphany", 1, 6, move="do_law"), _f("Day of Our Lady of Altagracia", 1, 21),
+        _f("Duarte Day", 1, 26, move="do_law"), _f("Independence Day", 2, 27), _e("Good Friday", -2),
+        _f("Labour Day", 5, 1, move="do_law"), _e("Corpus Christi", 60), _f("Restoration Day", 8, 16, move="do_law"),
+        _f("Our Lady of Mercedes Day", 9, 24), _f("Constitution Day", 11, 6, move="do_law"), _f("Christmas Day", 12, 25),
+    ],
+    "BB": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Errol Barrow Day", 1, 21, substitute="sunday_monday"),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _f("National Heroes Day", 4, 28, substitute="sunday_monday"),
+        _f("May Day", 5, 1, substitute="sunday_monday"), _e("Whit Monday", 50), _f("Emancipation Day", 8, 1, substitute="sunday_monday"),
+        _n("Kadooment Day", 8, 0, 1), _f("Independence Day", 11, 30, substitute="sunday_monday"),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"), _f("Boxing Day", 12, 26, substitute="sunday_monday"),
+    ],
+    "BS": [
+        _f("New Year's Day", 1, 1, substitute="next_weekday"), _f("Majority Rule Day", 1, 10, substitute="next_weekday"),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _e("Whit Monday", 50), _n("Randol Fawkes Labour Day", 6, 4, 1),
+        _f("Independence Day", 7, 10, substitute="next_weekday"), _n("Emancipation Day", 8, 0, 1), _n("National Heroes Day", 10, 0, 2),
+        _f("Christmas Day", 12, 25, substitute="next_weekday"), _f("Boxing Day", 12, 26, substitute="next_weekday"),
+    ],
+    "KY": [
+        _f("New Year's Day", 1, 1, substitute="next_weekday"), _n("National Heroes Day", 1, 0, 4), _e("Ash Wednesday", -46),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _n("Discovery Day", 5, 0, 3), _n("King's Birthday", 6, 0, 3),
+        _n("Constitution Day", 7, 0, 1), _n("Remembrance Day", 11, 0, 2),
+        _f("Christmas Day", 12, 25, substitute="next_weekday"), _f("Boxing Day", 12, 26, substitute="next_weekday"),
+    ],
+    "PR": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Three Kings Day", 1, 6, substitute="sunday_monday"),
+        _n("Martin Luther King Jr. Day", 1, 0, 3), _n("Presidents' Day", 2, 0, 3), _f("Emancipation Day", 3, 22, substitute="sunday_monday"),
+        _e("Good Friday", -2), _n("Memorial Day", 5, 0, -1), _f("Independence Day", 7, 4, substitute="sunday_monday"),
+        _f("Constitution Day", 7, 25, substitute="sunday_monday"), _n("Labor Day", 9, 0, 1), _n("Columbus Day", 10, 0, 2),
+        _f("Veterans Day", 11, 11, substitute="sunday_monday"), _f("Discovery of Puerto Rico", 11, 19, substitute="sunday_monday"),
+        _n("Thanksgiving", 11, 3, 4), _f("Christmas Day", 12, 25, substitute="sunday_monday"),
+    ],
+    "TT": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Spiritual Baptist Liberation Day", 3, 30, substitute="sunday_monday"),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _f("Indian Arrival Day", 5, 30, substitute="sunday_monday"),
+        _e("Corpus Christi", 60), _f("Labour Day", 6, 19, substitute="sunday_monday"), _f("Emancipation Day", 8, 1, substitute="sunday_monday"),
+        _f("Independence Day", 8, 31, substitute="sunday_monday"), _f("Republic Day", 9, 24, substitute="sunday_monday"),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"), _f("Boxing Day", 12, 26, substitute="sunday_monday"),
+    ],
+    "JM": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _e("Ash Wednesday", -46), _e("Good Friday", -2), _e("Easter Monday", 1),
+        _f("Labour Day", 5, 23, substitute="sunday_monday"), _f("Emancipation Day", 8, 1, substitute="sunday_monday"),
+        _f("Independence Day", 8, 6, substitute="sunday_monday"), _n("National Heroes Day", 10, 0, 3),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"), _f("Boxing Day", 12, 26, substitute="sunday_monday"),
+    ],
+    "GY": [
+        _f("New Year's Day", 1, 1, substitute="sunday_monday"), _f("Republic Day", 2, 23, substitute="sunday_monday"),
+        _e("Good Friday", -2), _e("Easter Monday", 1), _f("Labour Day", 5, 1, substitute="sunday_monday"),
+        _f("Arrival Day", 5, 5, substitute="sunday_monday"), _f("Independence Day", 5, 26, substitute="sunday_monday"),
+        _n("CARICOM Day", 7, 0, 1), _f("Emancipation Day", 8, 1, substitute="sunday_monday"),
+        _f("Christmas Day", 12, 25, substitute="sunday_monday"), _f("Boxing Day", 12, 26, substitute="sunday_monday"),
+    ],
 }
+
+
+# Moon-calendar and other per-year holidays (Phase 5b, 2027-01-01), from the published 2027 calendars. "(expected date)": the
+# government fixes the day when the moon is sighted and may move it by a day; an admin can correct it on the Holidays page.
+_X = " (expected date)"
+_HOLIDAYS_BY_YEAR = {
+    "IN": {2027: (((3, 10), "Eid ul-Fitr" + _X), ((3, 22), "Holi" + _X), ((5, 17), "Eid al-Adha (Bakrid)" + _X),
+                  ((5, 20), "Buddha Purnima" + _X), ((10, 9), "Dussehra" + _X), ((10, 29), "Diwali" + _X),
+                  ((11, 14), "Guru Nanak Jayanti" + _X))},
+    "AE": {2027: (((3, 9), "Eid al-Fitr holiday" + _X), ((3, 10), "Eid al-Fitr" + _X), ((3, 11), "Eid al-Fitr holiday" + _X),
+                  ((5, 16), "Arafat Day" + _X), ((5, 17), "Eid al-Adha" + _X), ((5, 18), "Eid al-Adha holiday" + _X),
+                  ((5, 19), "Eid al-Adha holiday" + _X), ((6, 6), "Islamic New Year" + _X), ((8, 15), "Prophet's Birthday" + _X))},
+    "SA": {2027: (((3, 10), "Eid al-Fitr" + _X), ((3, 11), "Eid al-Fitr holiday" + _X), ((3, 12), "Eid al-Fitr holiday" + _X),
+                  ((3, 13), "Eid al-Fitr holiday" + _X), ((5, 16), "Arafat Day" + _X), ((5, 17), "Eid al-Adha" + _X),
+                  ((5, 18), "Eid al-Adha holiday" + _X), ((5, 19), "Eid al-Adha holiday" + _X))},
+    "HK": {2027: (((2, 6), "Lunar New Year's Day" + _X), ((2, 8), "Third day of Lunar New Year" + _X),
+                  ((2, 9), "Fourth day of Lunar New Year (second day falls on a Sunday)" + _X), ((4, 5), "Ching Ming Festival" + _X),
+                  ((5, 13), "Birthday of the Buddha" + _X), ((6, 9), "Tuen Ng Festival" + _X),
+                  ((9, 16), "Day following the Mid-Autumn Festival" + _X), ((10, 8), "Chung Yeung Festival" + _X))},
+    # Matariki: the date is set in the Te Kāhui o Matariki Public Holiday Act 2022 schedule.
+    "NZ": {2027: (((6, 25), "Matariki"),)},
+    "TT": {2027: (((3, 10), "Eid ul-Fitr" + _X), ((10, 29), "Divali" + _X))},
+    "GY": {2027: (((3, 22), "Phagwah" + _X), ((5, 17), "Eid ul-Adha" + _X), ((8, 15), "Youman Nabi" + _X),
+                  ((10, 29), "Deepavali" + _X))},
+}
+
+
+def _do_law_move(d: date) -> date:
+    """Dominican Republic Law 139-97: Tuesday / Wednesday -> the Monday before; Thursday / Friday -> the Monday after."""
+    wd = d.weekday()
+    if wd in (1, 2):
+        return d - timedelta(days=wd)
+    if wd in (3, 4):
+        return d + timedelta(days=7 - wd)
+    return d
+
+
+def _rule_holidays(country: str, year: int) -> list:
+    """[(date, name)] from the rule table, the per-year table and (from 2027) the substitute / observed days. Two holidays on one date
+    are one row with both names."""
+    entries = [e for e in _DEFAULT_HOLIDAYS_BY_COUNTRY.get(country, []) if e.get("since", 0) <= year]
+    found = []
+    for e in entries:
+        d = _resolve_holiday_date(e, year)
+        if e.get("move") == "do_law" and year >= _SUBSTITUTES_FROM:
+            d = _do_law_move(d)
+        found.append((d, e["name"], e))
+    for (m, d), name in _HOLIDAYS_BY_YEAR.get(country, {}).get(year, ()):
+        found.append((date(year, m, d), name, {}))
+    taken = {d for d, _n, _e in found}
+    extra = []
+    if year >= _SUBSTITUTES_FROM:
+        for d, name, e in sorted(found, key=lambda x: x[0]):
+            kind = e.get("substitute")
+            if kind == "us_observed":
+                if e.get("month") == 1 and e.get("day") == 1 and date(year + 1, 1, 1).weekday() == 5:
+                    extra.append((date(year, 12, 31), f"{name} {year + 1} (observed)"))
+                if d.weekday() in (5, 6):
+                    obs = d - timedelta(days=1) if d.weekday() == 5 else d + timedelta(days=1)
+                    if obs.year == year:
+                        extra.append((obs, f"{name} (observed)"))
+            elif kind in ("next_weekday", "sunday_monday") and d.weekday() in ((5, 6) if kind == "next_weekday" else (6,)):
+                sub = d + timedelta(days=1)
+                while sub.weekday() >= 5 or sub in taken:
+                    sub += timedelta(days=1)
+                taken.add(sub)
+                extra.append((sub, f"{name} (substitute day)"))
+    by_date: dict = {}
+    for d, name in [(d, n) for d, n, _e in found] + extra:
+        if d.year != year:
+            continue
+        by_date.setdefault(d, [])
+        if name not in by_date[d]:
+            by_date[d].append(name)
+    return [(d, " / ".join(names)) for d, names in sorted(by_date.items())]
 
 
 # Singapore's 11 gazetted public holidays (Employment Act) fall on lunar /
@@ -29871,44 +30342,76 @@ def ensure_holidays_seeded(db: Session, organization_id: int, year: int, countri
             _seed_holidays_for_country(db, organization_id, country, year)
 
 
-def _seed_holidays_for_country(db: Session, organization_id: int, country: str, year: int) -> List[PayrollHoliday]:
+def official_holidays(db: Session, country: str, year: int) -> tuple:
+    """(category, [(date, name)]) the platform knows for one country and year, without saving anything: Singapore's gazetted dates, a
+    country module's pack holidays, else the rule table above. [] when none is known (a year not yet published: never a guess)."""
     if country == "SG":
-        # Gazetted dates (see _SG_GAZETTED_PUBLIC_HOLIDAYS): a year MOM has
-        # not published yet seeds nothing — never a guessed lunar date.
-        rows = [PayrollHoliday(organization_id=organization_id, country="SG", category="National",
-                               date=date(year, m, d), name=name)
-                for (m, d), name in _SG_GAZETTED_PUBLIC_HOLIDAYS.get(year, ())]
-        for row in rows:
-            db.add(row)
-        db.commit()
-        for row in rows:
-            db.refresh(row)
-        return rows
+        return "National", [(date(year, m, d), name) for (m, d), name in _SG_GAZETTED_PUBLIC_HOLIDAYS.get(year, ())]
     if jurisdiction_hooks.has_module(country):
-        rows = [PayrollHoliday(organization_id=organization_id, country=country, category="Statutory",
-                               date=date.fromisoformat(h["date"]), name=h["name"])
-                for h in jurisdiction_hooks.call(country, "pack_holidays", db, year)]
-        for row in rows:
-            db.add(row)
-        db.commit()
-        for row in rows:
-            db.refresh(row)
-        return rows
-    defaults = _DEFAULT_HOLIDAYS_BY_COUNTRY.get(country, [])
-    if not defaults:
+        pack = [(date.fromisoformat(h["date"]), h["name"]) for h in jurisdiction_hooks.call(country, "pack_holidays", db, year)]
+        if pack:
+            return "Statutory", pack
+        # Phase 5b (2027-01-01): the country's pack has no holidays for this year (many packs end 31 Dec 2026): the built-in list.
+    return "National", _rule_holidays(country, year)
+
+
+def _seed_holidays_for_country(db: Session, organization_id: int, country: str, year: int) -> List[PayrollHoliday]:
+    category, official = official_holidays(db, country, year)
+    if not official:
         import logging
         logging.getLogger("zoiko").warning(
             f"[payroll-seed] no default holidays available for country '{country}' — "
             f"org {organization_id} will have zero seeded holidays for {year} until configured manually."
         )
-    rows = []
-    for d in defaults:
-        row = PayrollHoliday(
-            organization_id=organization_id, country=country, category="National",
-            date=_resolve_holiday_date(d, year), name=d["name"],
-        )
+    rows = [PayrollHoliday(organization_id=organization_id, country=country, category=category, date=d, name=name) for d, name in official]
+    for row in rows:
         db.add(row)
-        rows.append(row)
+    db.commit()
+    for row in rows:
+        db.refresh(row)
+    return rows
+
+
+def _holiday_countries_for(db: Session, organization_id: int, country: Optional[str]) -> List[str]:
+    if country:
+        return [_normalize_country(country)]
+    from app.modules.billing.jurisdiction_entitlement import org_payroll_countries
+    return [c for c in (_normalize_country(x) for x in org_payroll_countries(db, organization_id) or []) if c]
+
+
+def holiday_coverage(db: Session, organization_id: int, year: int, country: Optional[str] = None) -> List[dict]:
+    """Phase 5 (2027-01-01): per payroll country, how many holidays are saved for `year` and which of the platform's official holidays
+    are not in the list ({date, name}). Seeds a country/year that has no rows yet, as the Holidays page does. A country with none
+    saved gets noHolidays=True: every day except the weekly off is then a working day. Never blocks anything."""
+    countries = _holiday_countries_for(db, organization_id, country)
+    if countries:
+        ensure_holidays_seeded(db, organization_id, year, countries)
+    out = []
+    for c in countries:
+        saved = {r[0] for r in db.query(PayrollHoliday.date).filter(
+            PayrollHoliday.organization_id == organization_id, PayrollHoliday.country.in_(_country_code_aliases(c)),
+            PayrollHoliday.date >= date(year, 1, 1), PayrollHoliday.date <= date(year, 12, 31)).all()}
+        _category, official = official_holidays(db, c, year)
+        missing = [{"date": d.isoformat(), "name": name} for d, name in sorted(official) if d not in saved]
+        out.append({"country": c, "year": year, "saved": len(saved), "official": len(official), "noHolidays": not saved,
+                    "officialMissing": missing})
+    return out
+
+
+def add_official_holidays(db: Session, organization_id: int, year: int, country: str) -> List[PayrollHoliday]:
+    """Add the official holidays of `country` for `year` that are not in the org's list yet (an admin's click). Existing rows, including
+    admin-edited names and Company holidays, are never changed; only dates with no row at all are added."""
+    c = _normalize_country(country)
+    if c not in _holiday_countries_for(db, organization_id, None):
+        raise BadRequestException(f"{c} is not one of your organization's payroll countries, so holidays can't be added for it.")
+    saved = {r[0] for r in db.query(PayrollHoliday.date).filter(
+        PayrollHoliday.organization_id == organization_id, PayrollHoliday.country.in_(_country_code_aliases(c)),
+        PayrollHoliday.date >= date(year, 1, 1), PayrollHoliday.date <= date(year, 12, 31)).all()}
+    category, official = official_holidays(db, c, year)
+    rows = [PayrollHoliday(organization_id=organization_id, country=c, category=category, date=d, name=name)
+            for d, name in official if d not in saved]
+    for row in rows:
+        db.add(row)
     db.commit()
     for row in rows:
         db.refresh(row)
@@ -30035,8 +30538,8 @@ _RUN_SCHEDULE_LABELS = {"Monthly": "Monthly", "Weekly": "Weekly", "Fortnightly":
 # Fortnightly leaves out UK (no fortnightly NI bands) and BS/GY/TT/BB (only
 # weekly or monthly contribution ceilings); Semi-Monthly is US only.
 _RUN_SCHEDULE_COUNTRIES = {
-    "Weekly": frozenset({"AU", "UK", "US", "IE", "BS", "BB", "KY", "DO", "GY", "JM", "TT", "PR"}),
-    "Fortnightly": frozenset({"AU", "US", "IE", "KY", "DO", "JM", "PR"}),
+    "Weekly": frozenset({"AU", "UK", "US", "IE", "BS", "BB", "KY", "DO", "GY", "JM", "TT", "PR", "ZA"}),
+    "Fortnightly": frozenset({"AU", "US", "IE", "KY", "DO", "JM", "PR", "ZA"}),
     "SemiMonthly": frozenset({"US"}),
 }
 
@@ -42240,6 +42743,11 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
         "incompleteEmployees": 0,
         "missing": [],
         "missingTruncated": False,
+        # Bug 2 (2027-01-01): present days with only a check-in or only a check-out that no admin has decided yet (Day overrides).
+        # They block payroll whatever the attendance-required setting, because a time WAS entered and half of it is missing.
+        "clockIncompleteDays": 0,
+        "clockIncomplete": [],
+        "holidayGaps": [],
     }
     if period_start and period_end and period_end < period_start:
         raise BadRequestException(
@@ -42301,8 +42809,55 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
     report["incompleteEmployees"] = len(missing_rows)
     report["missing"] = missing_rows[:_ATTENDANCE_REPORT_MAX_EMPLOYEES]
     report["missingTruncated"] = len(missing_rows) > _ATTENDANCE_REPORT_MAX_EMPLOYEES
-    report["ready"] = not (settings["required"] and missing_rows)
+    clock_rows = _undecided_clock_incomplete(db, organization_id, employees, period_start, period_end)
+    report["clockIncompleteDays"] = len(clock_rows)
+    report["clockIncomplete"] = clock_rows[:_ATTENDANCE_REPORT_MAX_EMPLOYEES]
+    report["ready"] = not ((settings["required"] and missing_rows) or clock_rows)
+    # Phase 5 (2027-01-01): countries of these employees with no public holidays saved for a year of the period. A note, never a block.
+    countries = sorted({_normalize_country((e.country_code or org_country or "").strip().upper()) for e in employees} - {"", None})
+    years = range(period_start.year, period_end.year + 1)
+    have = {(c, y) for c, y in (
+        (r[0], r[1].year) for r in db.query(PayrollHoliday.country, PayrollHoliday.date).filter(
+            PayrollHoliday.organization_id == organization_id, PayrollHoliday.date >= date(years[0], 1, 1),
+            PayrollHoliday.date <= date(years[-1], 12, 31)).all())}
+    have |= {(_normalize_country(c), y) for c, y in have}
+    report["holidayGaps"] = [{"country": c, "year": y} for c in countries for y in years if (c, y) not in have]
     return report
+
+
+def _undecided_clock_incomplete(db: Session, organization_id: int, employees, period_start, period_end) -> List[dict]:
+    """[{employeeId, employeeName, employeeCode, date, missing, text}] for present days in the period with only one clock time and no
+    hours (attendance_calc.missing_clock), before today, that have no Day overrides decision. Weekly offs and holidays are left out:
+    work on those days is never deducted. JSON-safe."""
+    from app.modules.payroll import attendance_calc
+    from app.modules.payroll import short_days as _short_days
+    from app.modules.payroll.policy.models import PayrollShortDayDecision
+    today = _org_today(db, organization_id)
+    by_id = {e.id: e for e in employees}
+    candidates = [r for r in db.query(PayrollAttendanceRecord).filter(
+        PayrollAttendanceRecord.organization_id == organization_id,
+        PayrollAttendanceRecord.employee_id.in_(list(by_id)),
+        PayrollAttendanceRecord.date >= period_start,
+        PayrollAttendanceRecord.date <= min(period_end, today - timedelta(days=1)),
+        PayrollAttendanceRecord.status == "present",
+    ).all() if attendance_calc.missing_clock(r)]
+    if not candidates:
+        return []
+    decided = {(emp_id, d) for emp_id, d in db.query(PayrollShortDayDecision.employee_id, PayrollShortDayDecision.work_date).filter(
+        PayrollShortDayDecision.organization_id == organization_id,
+        PayrollShortDayDecision.employee_id.in_(list({r.employee_id for r in candidates})),
+        PayrollShortDayDecision.work_date >= period_start, PayrollShortDayDecision.work_date <= period_end).all()}
+    rows = []
+    for r in sorted(candidates, key=lambda x: ((by_id[x.employee_id].name or ""), x.date)):
+        if (r.employee_id, r.date) in decided:
+            continue
+        if _short_days._calendar(db, organization_id, by_id[r.employee_id], period_start, period_end)(r.date):
+            continue
+        missing = attendance_calc.missing_clock(r)
+        emp = by_id[r.employee_id]
+        rows.append({"employeeId": emp.id, "employeeName": emp.name, "employeeCode": emp.employee_code, "date": r.date.isoformat(),
+                     "missing": missing, "text": attendance_calc.MISSING_CLOCK_TEXT[missing]})
+    return rows
 
 
 def enforce_attendance_readiness(db: Session, organization_id: int, period_start, period_end,
@@ -42329,10 +42884,17 @@ def enforce_attendance_readiness(db: Session, organization_id: int, period_start
                 f"An attendance override reason must be at least {_ATTENDANCE_OVERRIDE_MIN_REASON} characters."
             )
         return reason
-    count = report["incompleteEmployees"]
+    parts = []
+    if report["required"] and report["incompleteEmployees"]:
+        parts.append(f"Attendance is incomplete for {report['incompleteEmployees']} employee(s) in this pay period.")
+    clock = report.get("clockIncomplete") or []
+    if clock:
+        shown = "; ".join(f"{c['employeeName']}, {c['date']} {c['text'].lower()}" for c in clock[:3])
+        more = f" and {report['clockIncompleteDays'] - 3} more" if report["clockIncompleteDays"] > 3 else ""
+        parts.append(f"{report['clockIncompleteDays']} day(s) have a missing clock time ({shown}{more}). "
+                     "Enter the time in Attendance or decide the day in Attendance > Day overrides.")
     raise AttendanceIncompleteException(
-        f"Attendance is incomplete for {count} employee(s) in this pay period. Payroll can't run until "
-        "attendance is recorded for every working day, or an admin overrides with a reason.",
+        " ".join(parts) + " Payroll can't run until this is fixed, or an admin overrides with a reason.",
         trace=report,
     )
 
@@ -42571,6 +43133,12 @@ def _numbered_period_label(db: Session, organization_id: int, label: str, period
 
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
     enforce_run_period_not_future(db, organization_id, data.period_start, data.period_end)
+    if organization_id is not None:
+        # One run creation per organization at a time (row lock on the organization; a no-op on SQLite): two requests at
+        # the same moment (a double click, two tabs) used to both pass the "already generated" check below. The second
+        # now waits, then sees the first one's payslips and is refused by name.
+        from app.modules.organizations.models import Organization
+        db.query(Organization.id).filter(Organization.id == organization_id).with_for_update().all()
     # Resolve and store the calculation mode on the run for auditing
     calculation_mode = _resolve_calculation_mode(db, organization_id, data.calculation_mode)
 
@@ -43295,11 +43863,15 @@ def _run_has_country_payslips(db: Session, run: PayrollRun, country: str) -> boo
 
 def advance_payroll_run_status(
     db: Session, run_id: int, approver_id: int, organization_id: int = None,
-    background_tasks: "BackgroundTasks" = None,
+    background_tasks: "BackgroundTasks" = None, expected_status: Optional[str] = None,
 ) -> PayrollRun:
     """Moves a run one step forward in its lifecycle
     (Draft → Review → Approved → Authorized → Paid → Closed).
     Backs the single "Approve" button in the UI.
+
+    `expected_status` is the status the person saw when they pressed the button. When the run has already moved on
+    (a double click, a retry, another tab), the request is refused with 409 RUN_STATUS_CHANGED instead of moving the run
+    a second step. Without it the run moves one step, as before.
 
     Notification emails (and, for the Paid transition, payslip PDF generation)
     are dispatched via `background_tasks` when the caller provides one, so the
@@ -43307,9 +43879,17 @@ def advance_payroll_run_status(
     n-employee run. Falls back to running them inline if no background_tasks
     is passed (e.g. from a script or test)."""
     run = get_payroll_run_by_id(db, run_id, organization_id)
-    if _sg_run_has_payslips(db, run):
-        _sg_lock_run(db, run)
-        db.refresh(run)                   # the status another (serialised) caller may just have committed
+    # Every run (it was Singapore only): a second caller waits on the row lock (PostgreSQL SELECT … FOR UPDATE; a no-op on
+    # SQLite) and then sees the status the first caller committed.
+    db.query(PayrollRun.id).filter(PayrollRun.id == run.id).with_for_update().one()
+    db.refresh(run)
+    current_value = getattr(run.status, "value", run.status)
+    if expected_status and str(expected_status).strip().lower() != str(current_value).lower():
+        from app.core.exceptions import ZoikoException
+        raise ZoikoException(
+            status_code=http_status.HTTP_409_CONFLICT, error_code="RUN_STATUS_CHANGED",
+            message=f"This run is already {current_value} (it was {expected_status} on your screen), so it was not moved "
+                    "again. It was probably moved on a moment ago, by another click or in another tab.")
     current_idx = PAYROLL_STATUS_ORDER.index(run.status)
     if current_idx >= len(PAYROLL_STATUS_ORDER) - 1:
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail="This run has already reached its final status.")
@@ -45809,8 +46389,18 @@ def payslip_line_items_coded(data: dict, country: str):
     earnings_items.append(("special", _earning_labels["special"], data["specialAllowance"]))
     ov = float(data.get("overtime", 0) or 0)
     if ov > 0:
-        from app.modules.payroll.overtime_service import overtime_line_label as _ot_label
-        earnings_items.append(("overtime", _ot_label(data.get("overtimeCalculation")), ov))
+        from app.modules.payroll.overtime_service import overtime_line_label as _ot_label, off_day_ot_label as _off_label
+        _ot_calc = data.get("overtimeCalculation") or {}
+        _off = _ot_calc.get("offDayOt") if isinstance(_ot_calc, dict) else None
+        _off_amount = float(_off["amount"]) if _off else 0.0
+        if _off and 0 < _off_amount <= ov + 0.005:
+            # Bug 3 (2027-01-01): holiday / weekly-off OT (days x day's salary) is its own line, apart from hourly overtime.
+            _hourly = round(ov - _off_amount, 2)
+            if _hourly > 0:
+                earnings_items.append(("overtime", _ot_label({k: v for k, v in _ot_calc.items() if k != "offDayOt"}), _hourly))
+            earnings_items.append(("off_day_overtime", _off_label(_ot_calc), _off_amount))
+        else:
+            earnings_items.append(("overtime", _ot_label(data.get("overtimeCalculation")), ov))
     add_comp = float(data.get("additionalCompensation", 0) or 0)
     if add_comp > 0:
         # Singapore: this is exactly the CPF Additional Wages figure the
@@ -46378,7 +46968,7 @@ def _fr_payslip_details_view_or_none(db, data, item, run, company_name, company_
     return view
 
 
-def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address):
+def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address, logo_ref=None):
     from app.modules.payroll import uae_payslip_pdf as _ae
     snap = getattr(item, "ae_calculation_snapshot", None)
     if not snap:
@@ -46387,7 +46977,7 @@ def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_addres
     view = _ae.ae_payslip_view(data, snap, earnings, deductions, total_deductions=item.total_deductions, net_pay=item.net_pay,
                                company_name=company_name, company_address=company_address, period_label=run.period_label,
                                pay_date=run.pay_date)
-    return _ae.render_ae_payslip(view) if view is not None else None
+    return _ae.render_ae_payslip(view, logo_ref=logo_ref) if view is not None else None
 
 
 def _jp_test_banner_text(db: Session, payslip_id: int, organization_id: int = None) -> Optional[str]:
@@ -46569,6 +47159,8 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     country = _normalize_country(data.get("country"))
     if country == "UK":
         return _render_uk_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
+    if country == "US":
+        return _render_us_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
     # Mexico (Recibo de nómina v2.0): its own document — the default layout
     # below is India's (HRA, LOP, NEFT) and has no CFDI / payment states.
     if country == "MX" or (item.country_code or "").upper() == "MX":
@@ -46579,7 +47171,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # United Arab Emirates: lists the employee deduction lines the AE engine calculated (pension with base / rate), the employer
     # contributions in their own section, and "No deductions" when there are none; the generic layout if they do not reconcile.
     if country == "AE" or (item.country_code or "").upper() == "AE":
-        _ae_pdf = _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address)
+        from app.modules.payroll.payslip_branding import organisation_logo_ref as _org_logo_ref
+        _ae_pdf = _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address,
+                                                 logo_ref=_org_logo_ref(db, item.organization_id))
         if _ae_pdf is not None:
             return _ae_pdf
     # India (ZP-IN-PSL-001, 2026-12-31): its own wage slip in the spec's zone order (masthead with the logo, pay period, employee
@@ -46711,7 +47305,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     _fixed_h = (24 * mm + 14 * mm + 6 * mm + len(emp_rows) * row_h + 6 * mm + hdr_h + 3 * sum_row_h + 6 * mm + 8 * mm
                 + 2 * pd_row_h + min_gap_after_sub + min_gap_after_emp + min_gap_after_tables + min_gap_after_summary
                 + min_gap_after_net_words + min_gap_after_payment)
-    _room = (height - card_margin) - 10 * mm - _fixed_h
+    _room = (height - card_margin) - 16 * mm - _fixed_h
     if _table_rows * cell_h > _room:
         cell_h = max(6.5 * mm, _room / _table_rows)
     cell_text = 3.1 * mm * cell_h / (9.0 * mm)   # text baseline above the row's bottom edge: 3.1 mm at the standard 9 mm row
@@ -46734,7 +47328,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         + min_gap_after_sub + min_gap_after_emp + min_gap_after_tables
         + min_gap_after_summary + min_gap_after_net_words + min_gap_after_payment
     )
-    available_h = (height - card_margin) - 10 * mm
+    available_h = (height - card_margin) - 16 * mm          # above the footer ("Issued by ... Powered by", disclaimer)
     extra_h = max(0, available_h - total_min_content)
     per_gap = extra_h / 6 if extra_h > 0 else 0
 
@@ -46752,12 +47346,25 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     c.setFillColor(navy)
     c.rect(card_x, y - header_h, card_w, header_h, fill=True, stroke=False)
 
+    # The organisation's own logo (on a white panel) or its initials badge, then the name and address (payslip_branding,
+    # 2027-01-01: the same identity rule as every country's payslip; Zoiko Payroll only as "Powered by" in the footer).
+    from app.modules.payroll.payslip_branding import draw_identity, draw_powered_by, fit_line as _fit_line, logo_image, \
+        organisation_logo_ref
+    _logo_ref = organisation_logo_ref(db, item.organization_id)
+    _logo = logo_image(_logo_ref, 50 * mm - 3 * mm, 16 * mm - 3 * mm)
+    _id_w = (_logo.drawWidth + 3 * mm) if _logo is not None else 16 * mm
+    draw_identity(c, company_name, _logo_ref if _logo is not None else None, x=margin_l, y=y - 20 * mm, height=16 * mm,
+                  max_width=_id_w if _logo is not None else 16 * mm, bold=FB, fill=navy, on_dark=True, with_name=False)
+    _text_x = margin_l + _id_w + 4 * mm
+    _text_w = margin_r - _text_x
     c.setFillColor(white)
-    c.setFont(FB, 20)
-    c.drawString(margin_l + 5 * mm, y - 9 * mm, company_name.upper())
+    _name, _size = _fit_line(company_name.upper(), FB, _text_w, 20, 11)
+    c.setFont(FB, _size)
+    c.drawString(_text_x, y - 9 * mm, _name)
     if company_address:
-        c.setFont(F, 10.5)
-        c.drawString(margin_l + 5 * mm, y - 16 * mm, company_address)
+        _addr, _asize = _fit_line(company_address, F, _text_w, 10.5, 7.5)
+        c.setFont(F, _asize)
+        c.drawString(_text_x, y - 16 * mm, _addr)
     y -= header_h
 
     # ══════════════════════════════════════════════════════════════════════
@@ -47001,10 +47608,13 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # ══════════════════════════════════════════════════════════════════════
     c.setStrokeColor(gray_300)
     c.setLineWidth(0.4)
-    c.line(margin_l, 10 * mm, margin_r, 10 * mm)
-    c.setFont(F, 9.5)
+    c.line(margin_l, 16 * mm, margin_r, 16 * mm)
     c.setFillColor(gray_500)
-    c.drawCentredString(width / 2, 6.5 * mm,
+    _issuer, _ = _fit_line(company_name, F, 70 * mm, 8, 8)
+    draw_powered_by(c, f"Issued by {_issuer} · Powered by", y=11.5 * mm, page_width=width, max_width=page_w, font=F, size=8)
+    c.setFont(F, 8.5)
+    c.setFillColor(gray_500)
+    c.drawCentredString(width / 2, 7.5 * mm,
                         "This is a computer-generated payslip and does not require a signature.")
 
     # ══════════════════════════════════════════════════════════════════════
@@ -47047,6 +47657,8 @@ def _render_mx_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run
     if snap.get("blocked") or not snap.get("result"):
         return _render_blocked_payslip_pdf_bytes(data, item, run, company_name, company_address)
     view = mexico_payslip_service.recibo_view(db, item, run, duplicate=duplicate)
+    from app.modules.payroll.payslip_branding import organisation_logo_ref
+    view["logoRef"] = organisation_logo_ref(db, item.organization_id)      # the organisation's own logo on the recibo
     marks = [PILOT_WATERMARK] if view["pilot"] else []
 
     def watermark(c, width, height):
@@ -47165,257 +47777,98 @@ def uk_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
     }
 
 
-def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run: PayrollRun,
-                                 company_name: str, company_address: str) -> bytes:
-    """A UK employee payslip (Employment Rights Act 1996 s.8 itemised pay
-    statement plus HMRC PAYE/Accounts Office references, NI number and NI
-    category letter, tax code and basis, tax period, pay period and pay
-    date, employee-facing payments and deductions, net salary in words,
-    payment mode / salary credit date, and statutory footer). Employer-side
-    contributions and year-to-date employer totals belong on Run Detail /
-    Payroll Register, not on the employee payslip."""
-    import io
+_US_TAX_COLUMNS = ("tds", "social_security", "medicare", "state_disability_insurance", "state_program_deductions")
 
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.units import mm
-    from reportlab.pdfgen import canvas
-    from app.modules.payroll import payslip_profile as _payslip_profile
 
-    uk = uk_payslip_details(db, item, run)
-    tax_code, ni_category, tax_month = uk["taxCode"], uk["niCategory"], uk["taxMonth"]
-    nino = uk["nino"] or "-"
-    sort_code = uk["sortCode"] or "-"
-    paye_ref = uk["payeReference"] or "-"
-    accounts_office_ref = uk["accountsOfficeReference"] or "-"
-    ytd = {
-        "tax_year": uk["taxYear"], "gross": uk["ytd"]["gross"], "tax": uk["ytd"]["tax"], "ni": uk["ytd"]["ni"],
-        "pension": uk["ytd"]["pension"], "student_loan": uk["ytd"]["studentLoan"],
-        "postgrad_loan": uk["ytd"]["postgradLoan"], "employer_ni": uk["ytd"]["employerNi"],
-        "employer_pension": uk["ytd"]["employerPension"], "net": uk["ytd"]["net"],
+def us_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
+    """What a US payslip shows beyond the generic figures (ZP-US-PSL-001, 2027-01-01) — shared by the PDF and the
+    single-payslip API: work state and locality, pay frequency, the employer's support phone, and this employee's totals
+    for the calendar year of the pay date (approved-or-later US runs paid earlier that year, plus this payslip). Taxes are
+    federal / state / local income tax, Social Security, Medicare and state disability / programme contributions; the
+    other deductions are the rest of total deductions. The SSN is never included."""
+    from app.modules.organizations.models import Organization
+
+    from app.core.authz.scopes import organization_scoped
+
+    employee = organization_scoped(db, PayrollEmployee, item.organization_id).filter(PayrollEmployee.id == item.employee_id).first()
+    org = db.query(Organization).filter(Organization.id == item.organization_id).first()
+    year_start = date(run.pay_date.year, 1, 1)
+    earlier = (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(
+            PayslipItem.employee_id == item.employee_id,
+            PayslipItem.organization_id == item.organization_id,
+            PayslipItem.id != item.id,
+            PayslipItem.status != PayslipStatus.FAILED.value,
+            PayrollRun.status.in_(_UK_YTD_RUN_STATUSES),
+            PayrollRun.pay_date >= year_start,
+            PayrollRun.pay_date <= run.pay_date,
+            sa_func.upper(sa_func.coalesce(PayslipItem.country_code, "")) == "US",
+        )
+        .all()
+    )
+    rows = [*earlier, item]
+
+    def total(column):
+        return round(sum(float(getattr(p, column, None) or 0) for p in rows), 2)
+
+    taxes = round(sum(total(c) for c in _US_TAX_COLUMNS), 2)
+    deductions = round(total("total_deductions") - taxes, 2)
+    return {
+        "workState": (getattr(item, "work_state", None) or getattr(employee, "work_state", None) or "").strip() or None,
+        "workLocality": (getattr(item, "work_locality", None) or getattr(employee, "work_locality", None) or "").strip() or None,
+        "payFrequency": (getattr(employee, "pay_frequency", None) or "").strip() or None if employee else None,
+        "employerPhone": (getattr(org, "phone", None) or "").strip() or None if org else None,
+        "calendarYear": run.pay_date.year,
+        "periodStart": run.period_start.isoformat(),
+        "periodEnd": run.period_end.isoformat(),
+        "payDate": run.pay_date.isoformat(),
+        "ytd": {"gross": total("gross_pay"), "taxes": taxes, "deductions": max(0.0, deductions), "net": total("net_pay")},
     }
 
-    def money(val):
-        return f"£{float(val or 0):,.2f}"
 
-    def day(v):
-        if not v:
-            return "-"
-        if isinstance(v, str):
-            try:
-                v = datetime.strptime(v[:10], "%Y-%m-%d").date()
-            except ValueError:
-                return v
-        return v.strftime("%d %b %Y")
+def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run: PayrollRun,
+                                 company_name: str, company_address: str) -> bytes:
+    """The UK payslip (uk_payslip_pdf.py, ZP-UK-PSL-001 wireframe, 2027-01-01): the organisation's own logo, tax code /
+    NI category / tax period, earnings and deductions, year to date, employer-paid panel (not deducted), masked NI number
+    and bank account. Lines that do not add up refuse the PDF (PayslipTotalsMismatch), as India."""
+    from app.modules.payroll import uk_payslip_pdf
+    from app.modules.payroll.payslip_branding import organisation_logo_ref
 
-    def masked(acc):
-        s = str(acc or "")
-        return ("****" + s[-4:]) if len(s) > 4 else (s or "-")
-
-    # Payments: basic pay, any named allowances, and the remaining fixed
-    # salary components as one "Fixed allowance" line (the UK has no HRA).
-    payments = [("Basic pay", float(data["basicPay"] or 0))]
-    for allowance in data.get("allowanceItems") or []:
-        payments.append((allowance["label"], float(allowance["amount"] or 0)))
-    fixed_allowance = float(data.get("hra") or 0) + float(data.get("specialAllowance") or 0)
-    if fixed_allowance:
-        payments.append(("Fixed allowance", fixed_allowance))
-    if float(data.get("overtime") or 0):
-        payments.append(("Overtime", float(data["overtime"])))
-    if float(data.get("additionalCompensation") or 0):
-        payments.append(("Bonus / additional pay", float(data["additionalCompensation"])))
-
-    deductions = [
-        ("Income tax (PAYE)", float(data.get("tds") or 0)),
-        ("National Insurance", float(data.get("niEmployee") or 0)),
-    ]
-    for label, key in [
-        ("Workplace pension", "employeePension"),
-        ("Student loan", "studyLoanDeduction"),
-        ("Postgraduate loan", "postgradLoanDeduction"),
-    ]:
-        if float(data.get(key) or 0):
-            deductions.append((label, float(data[key])))
-    if float(data.get("attendanceDeduction") or 0):
-        days = data.get("unpaidLeaveDays")
-        label = "Unpaid leave" + (f" ({float(days):g} day{'s' if float(days) != 1 else ''})" if days else "")
-        deductions.append((label, float(data["attendanceDeduction"])))
-
-    gross = float(data["salary"] or 0)
-    total_deductions = float(data["totalDeductions"] or 0)
-    net = float(data["netPay"] or 0)
-
-    buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=A4)
-    width, height = A4
-    base_font = _register_rupee_font(c)
-    F = base_font or "Helvetica"
-    FB = f"{base_font}-Bold" if base_font else "Helvetica-Bold"
+    uk = uk_payslip_details(db, item, run)
+    approved = _status_value(getattr(run, "status", None)) in _UK_YTD_RUN_STATUSES
     try:
-        c.setFont(FB, 9)
-    except Exception:  # noqa: BLE001 — no bold face registered
-        FB = F
+        return uk_payslip_pdf.render(
+            data, uk, period_start=run.period_start, period_end=run.period_end, pay_date=run.pay_date,
+            company_name=company_name, company_address=company_address,
+            logo_ref=organisation_logo_ref(db, item.organization_id), approved=approved)
+    except uk_payslip_pdf.UKPayslipMismatch as exc:
+        __import__("logging").getLogger("zoiko").warning("[payslip-pdf] UK payslip %s (organisation %s) refused: its lines do not add up to its totals",
+                       item.id, item.organization_id)
+        raise PayslipTotalsMismatch(str(exc), exc.short) from exc
 
-    navy = colors.HexColor("#1e3a8a")
-    gray_100 = colors.HexColor("#F3F4F6")
-    gray_300 = colors.HexColor("#D1D5DB")
-    gray_500 = colors.HexColor("#6B7280")
-    gray_900 = colors.HexColor("#111827")
-    green_600 = colors.HexColor("#16A34A")
-    green_bg = colors.HexColor("#ECFDF5")
 
-    left, right = 14 * mm, width - 14 * mm
-    page_w = right - left
-    y = height - 6 * mm
+def _render_us_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run: PayrollRun,
+                                 company_name: str, company_address: str) -> bytes:
+    """The US payslip (us_payslip_pdf.py, ZP-US-PSL-001 wireframe, 2027-01-01), US Letter: the organisation's own logo,
+    employer of record and support phone, work state, pay frequency, earnings with hours / rate, employee taxes,
+    deductions, net pay, calendar-year-to-date and the disclosures this payslip's data calls for. Never the SSN. Lines that
+    do not add up refuse the PDF (PayslipTotalsMismatch), as India and the UK."""
+    from app.modules.payroll import us_payslip_pdf
+    from app.modules.payroll.payslip_branding import organisation_logo_ref
 
-    # Header: employer and its HMRC references.
-    header_h = 26 * mm
-    c.setFillColor(navy)
-    c.rect(6 * mm, y - header_h, width - 12 * mm, header_h, fill=True, stroke=False)
-    c.setFillColor(colors.white)
-    c.setFont(FB, 18)
-    c.drawString(left + 3 * mm, y - 10 * mm, company_name.upper())
-    c.setFont(F, 9.5)
-    if company_address:
-        c.drawString(left + 3 * mm, y - 16 * mm, company_address[:90])
-    c.drawString(left + 3 * mm, y - 21.5 * mm, f"Employer PAYE ref: {paye_ref}    Accounts Office ref: {accounts_office_ref}")
-    c.setFont(FB, 20)
-    c.drawRightString(right - 3 * mm, y - 11 * mm, "PAYSLIP")
-    c.setFont(F, 9.5)
-    c.drawRightString(right - 3 * mm, y - 17 * mm, f"Tax year {ytd['tax_year']}  ·  Month {tax_month}")
-    y -= header_h + 6 * mm
-
-    def detail_grid(rows, y_top):
-        row_h = 7.5 * mm
-        cols = [left, left + page_w * 0.18, left + page_w * 0.5, left + page_w * 0.68, right]
-        for cells in rows:
-            c.setStrokeColor(gray_300)
-            c.setLineWidth(0.4)
-            c.rect(left, y_top - row_h, page_w, row_h, fill=False, stroke=True)
-            for cx in cols[1:-1]:
-                c.line(cx, y_top, cx, y_top - row_h)
-            base = y_top - row_h + 2.6 * mm
-            for i, (label, value) in enumerate(cells):
-                c.setFillColor(gray_500)
-                c.setFont(FB, 8.5)
-                c.drawString(cols[i * 2] + 2.5 * mm, base, label)
-                c.setFillColor(gray_900)
-                c.setFont(F, 9.5)
-                c.drawString(cols[i * 2 + 1] + 2.5 * mm, base, str(value)[:40])
-            y_top -= row_h
-        return y_top
-
-    def heading(text, x, y_pos):
-        c.setFillColor(gray_900)
-        c.setFont(FB, 11.5)
-        c.drawString(x, y_pos, text)
-
-    heading("Employee", left, y)
-    y = detail_grid([
-        [("Name", data["employee"]), ("Employee ID", data.get("employeeCode") or "-")],
-        [("NI number", nino), ("NI category", ni_category)],
-        [("Tax code", tax_code), ("Tax basis", uk["taxBasis"])],
-        [("Department", data.get("department") or "-"), ("Job title", data.get("designation") or "-")],
-        [("Pay period", f"{day(run.period_start)} – {day(run.period_end)}"), ("Pay date", day(run.pay_date))],
-        [("Tax period", f"Month {tax_month} ({ytd['tax_year']})"), ("Payment method", "BACS")],
-        [("Bank account", masked(data.get("bankAccount"))), ("Sort code", sort_code)],
-    ], y - 3 * mm)
-    y -= 8 * mm
-
-    def amount_table(title, rows, total_label, total, x, y_top, w):
-        hdr_h, cell_h = 8 * mm, 7.5 * mm
-        heading(title, x, y_top)
-        y_top -= 3 * mm
-        c.setFillColor(navy)
-        c.rect(x, y_top - hdr_h, w, hdr_h, fill=True, stroke=False)
-        c.setFillColor(colors.white)
-        c.setFont(FB, 9)
-        c.drawString(x + 2.5 * mm, y_top - hdr_h + 2.8 * mm, "Description")
-        c.drawRightString(x + w - 2.5 * mm, y_top - hdr_h + 2.8 * mm, "Amount")
-        y_top -= hdr_h
-        for label, value in rows:
-            c.setStrokeColor(gray_300)
-            c.setLineWidth(0.3)
-            c.rect(x, y_top - cell_h, w, cell_h, fill=False, stroke=True)
-            c.setFillColor(gray_900)
-            c.setFont(F, 9.5)
-            c.drawString(x + 2.5 * mm, y_top - cell_h + 2.6 * mm, label)
-            c.drawRightString(x + w - 2.5 * mm, y_top - cell_h + 2.6 * mm, money(value))
-            y_top -= cell_h
-        c.setFillColor(gray_100)
-        c.rect(x, y_top - cell_h, w, cell_h, fill=True, stroke=False)
-        c.setFillColor(gray_900)
-        c.setFont(FB, 9.5)
-        c.drawString(x + 2.5 * mm, y_top - cell_h + 2.6 * mm, total_label)
-        c.drawRightString(x + w - 2.5 * mm, y_top - cell_h + 2.6 * mm, money(total))
-        return y_top - cell_h
-
-    half = page_w / 2 - 2 * mm
-    y_pay = amount_table("Payments", payments, "Total payments", gross, left, y, half)
-    y_ded = amount_table("Deductions", deductions, "Total deductions", total_deductions, left + half + 4 * mm, y, half)
-    y = min(y_pay, y_ded) - 5 * mm
-
-    # Net pay.
-    net_h = 11 * mm
-    c.setFillColor(green_bg)
-    c.rect(left, y - net_h, page_w, net_h, fill=True, stroke=False)
-    c.setStrokeColor(green_600)
-    c.setLineWidth(0.8)
-    c.rect(left, y - net_h, page_w, net_h, fill=False, stroke=True)
-    c.setFillColor(green_600)
-    c.setFont(FB, 13)
-    c.drawString(left + 3 * mm, y - net_h + 3.6 * mm, "NET PAY")
-    c.drawRightString(right - 3 * mm, y - net_h + 3.6 * mm, money(net))
-    y -= net_h + 8 * mm
-
-    # Net salary in words.
-    c.setFillColor(gray_900)
-    c.setFont(FB, 11)
-    c.drawString(left, y, "Net Salary in Words")
-    y -= 5.5 * mm
-    c.setFont(F, 10.5)
-    c.drawString(left, y, _payslip_profile.net_in_words(net, "UK", _get_currency_code("UK")))
-    y -= 9 * mm
-
-    # Payment details: 2x2 table (Payment Mode + Salary Credit Date).
-    pd_row_h = 8.5 * mm
-    col_mid = left + page_w / 2
-    c.setStrokeColor(gray_300)
-    c.setLineWidth(0.4)
-    c.rect(left, y - 2 * pd_row_h, page_w, 2 * pd_row_h, fill=False, stroke=True)
-    c.line(col_mid, y, col_mid, y - 2 * pd_row_h)
-    c.line(left, y - pd_row_h, right, y - pd_row_h)
-    pay_cells = [
-        ("Payment Mode", bank_routing.payslip_payment_mode_text("UK")),
-        ("Salary Credit Date", day(run.pay_date)),
-    ]
-    c.setFillColor(gray_500)
-    c.setFont(FB, 9)
-    for idx, (label, _val) in enumerate(pay_cells):
-        c.drawString((left if idx == 0 else col_mid) + 3 * mm, y - pd_row_h + 2.9 * mm, label)
-    c.setFillColor(gray_900)
-    c.setFont(F, 10)
-    for idx, (_label, val) in enumerate(pay_cells):
-        c.drawString((left if idx == 0 else col_mid) + 3 * mm, y - 2 * pd_row_h + 2.9 * mm, val)
-
-    # Footer: HMRC guidance line + standard computer-generated payslip disclaimer.
-    c.setStrokeColor(gray_300)
-    c.setLineWidth(0.4)
-    c.line(left, 16 * mm, right, 16 * mm)
-    c.setFillColor(gray_500)
-    c.setFont(F, 8.5)
-    c.drawCentredString(width / 2, 11.8 * mm,
-                        "Keep this payslip — you may need it as proof of income. Questions about your tax code: HMRC, gov.uk/tax-codes.")
-    c.setFont(F, 8.5)
-    c.drawCentredString(width / 2, 8 * mm,
-                        "This is a computer-generated payslip and does not require a signature.")
-    c.setStrokeColor(gray_300)
-    c.setLineWidth(0.8)
-    c.rect(6 * mm, 6 * mm, width - 12 * mm, height - 12 * mm, fill=0, stroke=1)
-
-    c.showPage()
-    c.save()
-    return buf.getvalue()
+    us = us_payslip_details(db, item, run)
+    approved = _status_value(getattr(run, "status", None)) in _UK_YTD_RUN_STATUSES
+    try:
+        return us_payslip_pdf.render(
+            data, us, period_start=run.period_start, period_end=run.period_end, pay_date=run.pay_date,
+            company_name=company_name, company_address=company_address,
+            logo_ref=organisation_logo_ref(db, item.organization_id), approved=approved)
+    except us_payslip_pdf.USPayslipMismatch as exc:
+        __import__("logging").getLogger("zoiko").warning("[payslip-pdf] US payslip %s (organisation %s) refused: its lines do not add up to its totals",
+                       item.id, item.organization_id)
+        raise PayslipTotalsMismatch(str(exc), exc.short) from exc
 
 
 def _render_blocked_payslip_pdf_bytes(data: dict, item: PayslipItem, run: PayrollRun,
@@ -48308,7 +48761,7 @@ def _remove_linked_attendance(
 _ATTENDANCE_LOCKED_RUN_STATUSES = ("Approved", "Authorized", "Paid", "Closed")
 _ATTENDANCE_OPEN_RUN_STATUSES = ("Draft", "Review")
 _ATTENDANCE_COMPARED_FIELDS = ("check_in", "check_out", "status", "leave_type", "is_half_day", "hours", "rewards", "bonus", "other_compensation", "notes",
-                               "overtime_minutes")
+                               "overtime_minutes", "off_day_pay")
 
 
 def _attendance_runs_covering(db: Session, organization_id: int, employee_ids, start: date, end: date, statuses) -> list:
@@ -48576,6 +49029,7 @@ def _resolve_attendance_rows(db: Session, records, organization_id: int):
             "notes": payload.pop("notes", None),
             # Not sent = the saved override is left as it is.
             **({"overtime_minutes": item.overtimeMinutes} if "overtimeMinutes" in item.model_fields_set else {}),
+            **({"off_day_pay": item.offDayPay or "normal"} if "offDayPay" in item.model_fields_set else {}),
         }, None
 
 
@@ -48622,7 +49076,17 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             "overwritten": 0,
             "skippedExisting": 0,
             "recalculateRuns": [],
+            "lockedSkipped": [],
+            "lockedSkippedDays": 0,
         }
+
+    # Holiday / weekly-off work pay (Bug 3): OT only on a worked public holiday / weekly off, and only where it can be paid.
+    if any(r.get("off_day_pay") in ("ot_full", "ot_half") for r in to_upsert):
+        from app.core.authz.scopes import organization_scoped
+        from app.modules.payroll import short_days as _short_days
+        _ot_emps = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id).filter(
+            PayrollEmployee.id.in_({r["employee_id"] for r in to_upsert if r.get("off_day_pay") in ("ot_full", "ot_half")})).all()}
+        _short_days.normalise_off_day_pay(db, organization_id, _ot_emps, to_upsert)
 
     # ── 3. Batch-fetch existing records (single query instead of N) ────
     emp_date_pairs = {(r["employee_id"], r["date_val"]) for r in to_upsert}
@@ -48644,6 +49108,7 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
     #        would change sits inside an Approved / Authorized / Paid run (hard refusal: nothing is written).
     plan: list = []
     skipped_existing = 0
+    locked_rows: list = []
     for r in to_upsert:
         key = (r["employee_id"], r["date_val"])
         mapped = {k: v for k, v in r.items() if k not in ("employee_id", "date_val")}
@@ -48662,8 +49127,13 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             touched = {e for e, d in changing if e in run_info["employeeIds"] and run_info["periodStart"] <= d <= run_info["periodEnd"]}
             if touched:
                 hit.append({**run_info, "employeeIds": sorted(touched)})
-        if hit:
+        if hit and not getattr(data, "skip_locked", False):
             raise BadRequestException(_locked_run_message(hit))
+        if hit:
+            locked_skipped = _leave_out_locked_days(db, organization_id, plan, hit)
+            plan = [entry for entry in plan if entry[1] not in locked_skipped["pairs"]]
+            changing = [(e, d) for e, d in changing if (e, d) not in locked_skipped["pairs"]]
+            locked_rows = locked_skipped["rows"]
 
     results = []
     sync_actions: list[dict] = []
@@ -48765,6 +49235,7 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             "leave_type": r.leave_type,
             "is_half_day": r.is_half_day,
             "overtime_minutes": r.overtime_minutes,
+            "off_day_pay": getattr(r, "off_day_pay", None) or "normal",
             "leave_request_id": r.leave_request_id,
             "hours": r.hours,
             "rewards": r.rewards,
@@ -48786,7 +49257,40 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
         "overwritten": overwritten,
         "skippedExisting": skipped_existing,
         "recalculateRuns": recalc,
+        "lockedSkipped": locked_rows,
+        "lockedSkippedDays": sum(r["days"] for r in locked_rows),
     }
+
+
+def _leave_out_locked_days(db: Session, organization_id: int, plan: list, hit: list) -> dict:
+    """The skip_locked save: the (employee, day) pairs inside a locked run that the save would change, and one row per employee for the result
+    ({employeeId, name, employeeCode, days, runCode, status, periodStart, periodEnd, message}). Unchanged days are not counted: nothing is written
+    to them either way."""
+    pairs: set = set()
+    per_emp: dict = {}
+    for _r, key, _m, _e, action in plan:
+        if action not in ("create", "update"):
+            continue
+        emp_id, day = key
+        for run_info in hit:
+            if emp_id in run_info["employeeIds"] and run_info["periodStart"] <= day <= run_info["periodEnd"]:
+                pairs.add(key)
+                per_emp.setdefault((emp_id, run_info["runId"]), {"run": run_info, "days": 0})["days"] += 1
+                break
+    from app.core.authz.scopes import organization_scoped
+    names = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id)
+             .filter(PayrollEmployee.id.in_({e for e, _rid in per_emp} or {0})).all()}
+    rows = []
+    for (emp_id, _rid), info in sorted(per_emp.items(), key=lambda kv: ((names.get(kv[0][0]).name if names.get(kv[0][0]) else "") or "", kv[0][1])):
+        run_info, emp = info["run"], names.get(emp_id)
+        label = _locked_run_message([{**run_info, "employeeIds": [emp_id]}]).split(" is already ")[0]
+        name = (emp.name if emp else None) or f"Employee {emp_id}"
+        rows.append({"employeeId": emp_id, "name": name, "employeeCode": emp.employee_code if emp else None, "days": info["days"],
+                     "runCode": run_info["runCode"], "status": run_info["status"], "periodStart": run_info["periodStart"].isoformat(),
+                     "periodEnd": run_info["periodEnd"].isoformat(),
+                     "message": f"{name}: {info['days']} day{'s' if info['days'] != 1 else ''} not saved. {label} is already "
+                                f"{run_info['status']}. Reopen or correct that run to change this attendance."})
+    return {"pairs": pairs, "rows": rows}
 
 
 def import_attendance_xlsx(
@@ -56161,4 +56665,1123 @@ def generate_za_ui19(db: Session, organization_id: int, report_template_id: int,
         "validation": (zr.missing_employer_ids(ids, ("uif",)) if events else []) + zr.due_note(blocked)
                       + built["warnings"],
     })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+# ── Belgium statutory forms, Categories A and B (Belgium forms P1, 2026-12-31) ─────────────────────────────────────
+# Readers shared by the ten Belgium forms. Every figure comes from the committed Belgium ledger
+# (PayrollBeAccumulatorEntry, written when a run is approved) and the frozen payslip snapshots; nothing is recalculated.
+_BE_FORM_LEDGER = ("WITHHOLDING_TAXABLE", "WITHHOLDING", "WITHHOLDING_EXCEPTIONAL_TAXABLE", "WITHHOLDING_EXCEPTIONAL",
+                   "ONSS_EMPLOYEE_BASE", "ONSS_EMPLOYEE", "ONSS_EMPLOYER_BASE", "ONSS_MANUAL_108_BASE",
+                   "WORK_BONUS_SOCIAL", "WORK_BONUS_FISCAL", "HOLIDAY_PAY_BASE")
+
+
+def _be_form_employer(db: Session, organization_id: int, on: date) -> dict:
+    """The Belgium employer registration in force on `on` (any legal entity row first found), as plain values. No
+    registration is not an error here: the form says where to add it."""
+    from app.modules.payroll import belgium_service as be
+
+    try:
+        reg = be._be_registration_for(db, organization_id, None, on)
+    except BadRequestException:
+        reg = None
+    if reg is None:
+        R = be._models().PayrollBeEmployerRegistration
+        reg = (db.query(R).filter(R.organization_id == organization_id, R.status == be.STATUS_ACTIVE)
+               .order_by(R.effective_from.desc(), R.id.desc()).first())
+    if reg is None or reg.status not in (be.STATUS_ACTIVE, be.STATUS_SUPERSEDED):
+        from app.modules.organizations.models import Organization
+
+        org = db.get(Organization, organization_id)
+        return {"registered": False, "legalName": getattr(org, "name", None)}
+    onss = None
+    if reg.onss_number_vault_id:
+        vault = db.get(be._models().PayrollBeIdentifierVault, reg.onss_number_vault_id)
+        onss = be.identifier_view(vault).get("masked") if vault is not None else None
+    return {"registered": True, "registrationId": reg.id, "legalName": reg.legal_name,
+            "enterpriseNumber": reg.enterprise_number, "onssNumberMasked": onss,
+            "employerCategory": reg.employer_category_code,
+            "withholdingFrequency": reg.withholding_declaration_frequency, "holidayFundRef": reg.holiday_fund_ref}
+
+
+def _be_form_worker(db: Session, organization_id: int, employee_id: int, on: date) -> dict:
+    from app.modules.payroll import belgium_service as be
+
+    models = be._models()
+    out = {"workerCategory": None, "jointCommittee": None}
+    try:
+        profile = be._latest_for(db, models.PayrollBeWorkerProfile, organization_id, on, employee_id=employee_id)
+    except BadRequestException:
+        profile = None
+    if profile is not None and profile.status in (be.STATUS_ACTIVE, be.STATUS_SUPERSEDED):
+        out["workerCategory"] = profile.worker_category
+    C = models.PayrollBeEmploymentClassification
+    line = (db.query(C).filter(C.organization_id == organization_id, C.employee_id == employee_id,
+                               C.status.in_((be.STATUS_ACTIVE, be.STATUS_SUPERSEDED)))
+            .order_by(C.effective_from.desc(), C.id.desc()).first())
+    if line is not None:
+        out["jointCommittee"] = line.joint_committee
+    return out
+
+
+def _be_form_rows(db: Session, organization_id: int, start: date, end: date, by_source_period: bool = False) -> list:
+    """One row per employee with committed Belgium ledger entries in [start, end] (pay date; for DmfA a correction
+    counts in the quarter of its source period): the ledger totals by accumulator, the payslip gross, the employer ONSS
+    lines, funds, pension special contribution, employer total and quarterly holiday-fund share from the snapshots."""
+    from sqlalchemy import and_, or_
+
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll import belgium_service as be
+
+    Entry = be._models().PayrollBeAccumulatorEntry
+    in_window = and_(Entry.pay_date >= start, Entry.pay_date <= end)
+    if by_source_period:
+        source = and_(Entry.source_period_end.isnot(None), Entry.source_period_end >= start,
+                      Entry.source_period_end <= end)
+        in_window = or_(and_(Entry.entry_kind == "RUN", in_window),
+                        and_(Entry.entry_kind == "CORRECTION",
+                             or_(source, and_(Entry.source_period_end.is_(None), in_window))))
+    entries = (db.query(Entry).filter(Entry.organization_id == organization_id, in_window,
+                                      Entry.accumulator.in_(_BE_FORM_LEDGER),
+                                      Entry.entry_kind.in_(("RUN", "CORRECTION")))
+               .order_by(Entry.employee_id, Entry.id).all())
+    rows: dict = {}
+    for e in entries:
+        row = rows.setdefault(e.employee_id, {"employeeId": e.employee_id, "ledger": {}, "itemIds": set(),
+                                              "runIds": set(), "corrections": 0})
+        row["ledger"][e.accumulator] = row["ledger"].get(e.accumulator, 0.0) + float(e.amount or 0)
+        if e.payslip_item_id:
+            row["itemIds"].add(e.payslip_item_id)
+        if e.run_id:
+            row["runIds"].add(e.run_id)
+    if not rows:
+        return []
+    item_ids = sorted({i for r in rows.values() for i in r["itemIds"]})
+    facts = be.be_snapshot_facts(
+        db, (PayslipItem.id.in_(item_ids),), correctionOf="correctionOf", employerTotalDelta="employerTotalDelta",
+        employerTotal="be_employer_total", employerLines="be_onss_employer", funds="be_funds",
+        pensionSpecial="be_pension_special", holidayFund=("obligationDeltas", "HOLIDAY_FUND_QUARTERLY"),
+        jointCommittee=("sector", "jointCommittee")) if item_ids else []
+    by_employee: dict = {}
+    for f in facts:
+        by_employee.setdefault(f.employee_id, []).append(f)
+    people = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id)
+              .filter(PayrollEmployee.id.in_(list(rows))).all()}
+    out = []
+    for employee_id, row in rows.items():
+        employee = people.get(employee_id)
+        lines: dict = {}
+        funds: dict = {}
+        gross = pension = employer_total = holiday = 0.0
+        joint = None
+        for f in by_employee.get(employee_id, []):
+            if f.correctionOf:
+                employer_total += float(f.employerTotalDelta or 0)
+                row["corrections"] += 1
+                continue
+            gross += float(f.gross_pay or 0)
+            pension += float(f.pensionSpecial or 0)
+            employer_total += float(f.employerTotal or 0)
+            holiday += float(f.holidayFund or 0)
+            for key, value in (f.employerLines or {}).items():
+                lines[key] = lines.get(key, 0.0) + float(value or 0)
+            for key, value in (f.funds or {}).items():
+                funds[key] = funds.get(key, 0.0) + float(value or 0)
+            joint = joint or f.jointCommittee
+        worker = _be_form_worker(db, organization_id, employee_id, end)
+        ledger = {k: round(v, 2) for k, v in row["ledger"].items()}
+        out.append({
+            "employeeId": employee_id, "employeeName": getattr(employee, "name", None) or f"Employee {employee_id}",
+            "employeeCode": getattr(employee, "employee_code", None),
+            "identifierMasked": be._be_identifier_masked(db, organization_id, employee_id),
+            "workerCategory": worker["workerCategory"] or ("MANUAL" if "ONSS_MANUAL_108_BASE" in ledger else None),
+            "jointCommittee": joint or worker["jointCommittee"],
+            "manual": "ONSS_MANUAL_108_BASE" in ledger or worker["workerCategory"] == "MANUAL",
+            "gross": round(gross, 2), "ledger": ledger,
+            "employerLines": {k: round(v, 2) for k, v in lines.items()},
+            "funds": {k: round(v, 2) for k, v in funds.items()},
+            "pensionSpecial": round(pension, 2), "employerTotal": round(employer_total, 2),
+            "holidayFund": round(holiday, 2), "corrections": row["corrections"],
+            "itemIds": sorted(row["itemIds"]), "runIds": sorted(row["runIds"]),
+        })
+    return sorted(out, key=lambda r: (r["employeeName"] or "", r["employeeId"]))
+
+
+def _be_form_filing(db: Session, organization_id: int, form_code: str, period_key: str,
+                    subject_key: Optional[str] = None) -> Optional[dict]:
+    """The latest Belgium filing (FINPROF / DMFA / BELCOTAX) of the period, as a view, or None."""
+    from app.modules.payroll import belgium_filing as bf
+
+    F = bf._model()
+    query = db.query(F).filter(F.organization_id == organization_id, F.form_code == form_code,
+                               F.period_key == period_key)
+    if subject_key is not None:
+        query = query.filter(F.subject_key == subject_key)
+    row = query.order_by(F.version.desc(), F.id.desc()).first()
+    return bf.filing_view(row) if row is not None else None
+
+
+def _be_form_obligations(db: Session, organization_id: int, obligation_types, period_keys) -> list:
+    from app.modules.payroll import belgium_filing as bf
+
+    O = bf._obligation_model()
+    rows = (db.query(O).filter(O.organization_id == organization_id, O.obligation_type.in_(tuple(obligation_types)),
+                               O.period_key.in_(tuple(period_keys)))
+            .order_by(O.period_key, O.id).all())
+    return [bf.obligation_view(r) for r in rows]
+
+
+def _be_form_due(db: Session, what: Optional[str], period_key: str, rule_date: date) -> tuple:
+    """(due date, sourced): the Active, sourced Belgium filing calendar date when there is one; otherwise the specimen
+    pack's rule date (the form then says so)."""
+    from app.modules.payroll import belgium_filing as bf
+
+    if what:
+        due, _why = bf.due_on(db, what, period_key)
+        if due is not None:
+            return due, True
+    return rule_date, False
+
+
+def _be_form_report(db: Session, template, box_values: dict, period: dict, extra: dict) -> dict:
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    return {"templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                                 "components": component_snapshots},
+            "employer": values, "period": period, "employerTotals": box_values, **extra}
+
+
+def _be_month_form(db: Session, organization_id: int, report_template_id: int, report_type: str, generator: str,
+                   year: int, month: int):
+    """Shared start of the monthly Belgium forms: (template, bsf, start, end, period key, label, employer, rows)."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    start, end = _gy_month_date_range(year, month)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = _be_form_rows(db, organization_id, start, end)
+    return template, bsf, start, end, bsf.month_key(year, month), bsf.month_label(year, month), employer, rows
+
+
+def generate_be_wht_register(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                             actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium withholding register (Category A, Belgium forms P2): per employee the taxable pay and professional
+    withholding tax of approved Belgium payroll paid in the month, from the committed ledger."""
+    template, bsf, start, end, key, label, employer, rows = _be_month_form(
+        db, organization_id, report_template_id, "BE_WHT_REGISTER", "generate_be_wht_register", year, month)
+    built = bsf.wht_register_sections(rows, label)
+    due, sourced = _be_form_due(db, "FINPROF", key, bsf.rule_due("WHT_REGISTER", year, month))
+    totals = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "enterprise_number": employer.get("enterpriseNumber"),
+                  "total_employee_count": len(rows), "total_taxable": totals["regularTaxable"]
+                  + totals["exceptionalTaxable"], "total_withholding": totals["withheld"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, label, due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("enterpriseNumber",)) + bsf.employee_checks(rows)
+                      + bsf.due_note(sourced) + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_be_274(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium form 274 (Finprof professional withholding tax return, Category A, Belgium forms P2) for one month: the
+    tax due from the committed ledger, the Finprof filing's status and the WITHHOLDING obligation's payments (Payroll
+    -> Compliances -> Belgium Compliance Centre -> Filings & settlement). Due by the 15th of the next month."""
+    from app.modules.payroll import belgium_filing as bf
+
+    template, bsf, start, end, key, label, employer, rows = _be_month_form(
+        db, organization_id, report_template_id, "BE_274", "generate_be_274", year, month)
+    frequency = employer.get("withholdingFrequency")
+    filing_key = bf.quarter_key(start) if frequency == "QUARTERLY" else key
+    filing = _be_form_filing(db, organization_id, "FINPROF", filing_key)
+    obligations = _be_form_obligations(db, organization_id, ("WITHHOLDING",), (filing_key,))
+    built = bsf.form_274_sections(rows, label, frequency, filing, obligations)
+    due, sourced = _be_form_due(db, "FINPROF", filing_key, bsf.rule_due("274", year, month))
+    totals = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "enterprise_number": employer.get("enterpriseNumber"),
+                  "total_employee_count": len(rows), "total_taxable": totals["regularTaxable"]
+                  + totals["exceptionalTaxable"], "total_withholding": totals["withheld"],
+                  "filing_status": built["status"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, label, due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("enterpriseNumber",)) + bsf.due_note(sourced)
+                      + built["warnings"],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_be_281_10(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                       tax_year: Optional[str] = None, actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium 281.10 for one employee and income year (Category A, Belgium forms P3): remuneration, social security,
+    work bonus and withholding tax from the committed ledger, and the Belcotax fiche's status and version (original,
+    correction or cancellation) from Filings & settlement. Upgrades the earlier BELCOTAX_EMPLOYEE_COPY document."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    year = int(str(tax_year or date.today().year)[:4])
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "BE_281_10")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = [r for r in _be_form_rows(db, organization_id, start, end) if r["employeeId"] == employee.id]
+    row = rows[0] if rows else {"employeeId": employee.id, "employeeName": employee.name, "ledger": {}, "gross": 0,
+                                "identifierMasked": _be_identifier_for_form(db, organization_id, employee.id),
+                                "workerCategory": _be_form_worker(db, organization_id, employee.id, end)
+                                ["workerCategory"]}
+    filing = _be_form_filing(db, organization_id, "BELCOTAX", str(year), subject_key=f"E{employee.id}")
+    built = bsf.form_281_10_sections(row, year, filing, date.today() > end)
+    due, sourced = _be_form_due(db, "BELCOTAX", str(year), bsf.rule_due("281_10", year))
+    amounts = built["amounts"]
+    boxes = {"employee_name": employee.name, "gross": amounts["gross"], "onss_employee": amounts["onssEmployee"],
+             "taxable": amounts["taxable"], "withholding": amounts["withholding"],
+             "fiscal_work_bonus": amounts["fiscalWorkBonus"]}
+    validation = (bsf.employer_checks(employer) + bsf.employee_checks([row]) + bsf.due_note(sourced)
+                  + built["warnings"])
+    if not rows:
+        validation.append(bsf.warning("INFO", "BE_NO_APPROVED_PAYROLL",
+                                      f"No approved Belgium payroll was paid to {employee.name} in {year}."))
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": component_snapshots},
+        "employer": values,
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": {**values, **boxes}}],
+        "taxYear": str(year), "dueDate": due.isoformat(),
+        "formDetails": bsf.employer_details(employer, f"Income year {year}", due)
+                       + [{"key": "employee", "label": "Employee", "value": employee.name}],
+        "formSections": built["formSections"], "validation": validation,
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(year), rendered, actor_id)
+
+
+def _be_identifier_for_form(db: Session, organization_id: int, employee_id: int):
+    from app.modules.payroll import belgium_service as be
+
+    return be._be_identifier_masked(db, organization_id, employee_id)
+
+
+def generate_be_325_10(db: Session, organization_id: int, report_template_id: int, year: int,
+                       actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium 325.10 Belcotax summary for one income year (Category A, Belgium forms P3): the 281.10 control totals,
+    each month's withholding tax against the form 274 declared (Finprof), and the state of the Belcotax fiches."""
+    from app.modules.payroll import belgium_filing as bf
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _do_month_template(db, report_template_id, "BE_325_10", "generate_be_325_10")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = _be_form_rows(db, organization_id, start, end)
+    F = bf._model()
+    finprof = {}
+    for f in (db.query(F).filter(F.organization_id == organization_id, F.form_code == "FINPROF",
+                                 F.period_key.like(f"{year}%")).order_by(F.version, F.id).all()):
+        finprof[f.period_key] = float((f.payload or {}).get("totalWithheld") or 0)        # latest version wins
+    months = []
+    for month in range(1, 13):
+        m_start, m_end = bsf.month_bounds(year, month)
+        withheld = sum(bsf._withheld(r) for r in _be_form_rows(db, organization_id, m_start, m_end))
+        key = bsf.month_key(year, month)
+        months.append({"label": bsf.month_label(year, month), "withheld": withheld, "declared": finprof.get(key)})
+    fiches = [bf.filing_view(f) for f in db.query(F).filter(F.organization_id == organization_id,
+                                                            F.form_code == "BELCOTAX", F.period_key == str(year)).all()]
+    latest = {}
+    for f in sorted(fiches, key=lambda x: (x["version"] or 0, x["id"])):
+        latest[f["subjectKey"]] = f
+    built = bsf.form_325_10_sections(rows, months, list(latest.values()), year, date.today() > end)
+    due, sourced = _be_form_due(db, "BELCOTAX", str(year), bsf.rule_due("325_10", year))
+    totals = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "total_fiches": totals["fiches"],
+                  "total_taxable": totals["taxable"], "total_withholding": totals["withholding"],
+                  "total_onss_employee": totals["onssEmployee"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, f"Income year {year}", due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer) + bsf.employee_checks(rows) + bsf.due_note(sourced)
+                      + built["warnings"] + bsf.no_payroll_note(rows, f"income year {year}"),
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+def _be_monthly_onss_form(db: Session, organization_id: int, report_template_id: int, report_type: str,
+                          generator: str, rule: str, year: int, month: int, build, boxes, needs, employee_needs):
+    """Shared body of the monthly Belgium ONSS forms: (template, rendered data, year, month), saved by the caller."""
+    template, bsf, start, end, key, label, employer, rows = _be_month_form(
+        db, organization_id, report_template_id, report_type, generator, year, month)
+    built = build(bsf)(rows, label)
+    due = bsf.rule_due(rule, year, month)
+    box_values = {"employer_name": employer.get("legalName"), "total_employee_count": len(rows),
+                  **boxes(built["totals"])}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, label, due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, needs) + bsf.employee_checks(rows, employee_needs)
+                      + [bsf.warning("INFO", "BE_ONSS_PROVISION_DUE",
+                                     "Due date: the monthly ONSS provision is paid by the 5th of the next month; the "
+                                     "quarter's balance follows the DmfA (see the ONSS payment reconciliation).")]
+                      + built["warnings"],
+    })
+    return template, rendered, year, month
+
+
+def generate_be_onss_employee(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium employee ONSS for one month (Category B, Belgium forms P4): per employee the ONSS base (108% for
+    blue-collar workers), the 13.07% contribution, the social work bonus and the employee ONSS kept back."""
+    template, rendered, year, month = _be_monthly_onss_form(
+        db, organization_id, report_template_id, "BE_ONSS_EMPLOYEE", "generate_be_onss_employee", "ONSS_EMPLOYEE",
+        year, month, lambda bsf: bsf.onss_employee_sections,
+        lambda t: {"total_onss_base": t["base"], "total_onss_employee": t["employeeOnss"],
+                   "total_social_work_bonus": t["socialWorkBonus"]},
+        ("onssNumberMasked",), ("identifier", "workerCategory"))
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_be_onss_employer(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium employer ONSS for one month (Category B, Belgium forms P4): per employee the employer base and each
+    employer contribution line, fund contributions, the special pension contribution and the quarterly holiday
+    contribution for blue-collar workers, as payroll worked them out."""
+    template, rendered, year, month = _be_monthly_onss_form(
+        db, organization_id, report_template_id, "BE_ONSS_EMPLOYER", "generate_be_onss_employer", "ONSS_EMPLOYER",
+        year, month, lambda bsf: bsf.onss_employer_sections,
+        lambda t: {"total_employer_base": t["employerBase"], "total_employer_onss": t["employerTotal"],
+                   "total_holiday_fund": t["holidayFund"]},
+        ("onssNumberMasked", "employerCategory"), ("workerCategory", "jointCommittee"))
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_be_special_contributions(db: Session, organization_id: int, report_template_id: int, year: int,
+                                      month: int, actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium special social security contributions for one month (Category B, Belgium forms P4): wage moderation,
+    special 1.60%, special pension, fund contributions and the social work bonus; the BSZB / CSSS shown as not
+    calculated by payroll."""
+    template, rendered, year, month = _be_monthly_onss_form(
+        db, organization_id, report_template_id, "BE_SPECIAL_CONTRIBUTIONS", "generate_be_special_contributions",
+        "SPECIAL", year, month, lambda bsf: bsf.special_contribution_sections,
+        lambda t: {"total_wage_moderation": t["wageModeration"], "total_special_160": t["special160"],
+                   "total_pension_special": t["pensionSpecial"], "total_funds": t["funds"]},
+        ("onssNumberMasked",), ())
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def _be_quarter_template(db: Session, report_template_id: int, report_type: str, generator: str, quarter: int):
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    if quarter not in (1, 2, 3, 4):
+        raise BadRequestException(f"quarter must be 1-4, got {quarter}.")
+    return template
+
+
+def generate_be_dmfa(db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+                     actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium DmfA for one quarter (Category B, Belgium forms P5): per worker the ONSS bases and contributions from
+    approved payroll (a correction in the quarter it relates to) and the DmfA filing's status from Filings &
+    settlement. Due by the last day of the month after the quarter."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _be_quarter_template(db, report_template_id, "BE_DMFA", "generate_be_dmfa", quarter)
+    start, end = bsf.quarter_bounds(year, quarter)
+    key, label = bsf.quarter_key(year, quarter), bsf.quarter_label(year, quarter)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = _be_form_rows(db, organization_id, start, end, by_source_period=True)
+    built = bsf.dmfa_sections(rows, label, _be_form_filing(db, organization_id, "DMFA", key))
+    due, sourced = _be_form_due(db, "DMFA", key, bsf.rule_due("DMFA", year, quarter))
+    t = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "total_employee_count": len(rows),
+                  "total_onss_employee": t["employee"], "total_employer_onss": t["employer"], "total_due": t["due"],
+                  "filing_status": built["status"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "quarter": quarter, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, label, due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("enterpriseNumber", "onssNumberMasked", "employerCategory"))
+                      + bsf.employee_checks(rows, ("identifier", "workerCategory", "jointCommittee"))
+                      + bsf.due_note(sourced) + built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(year), key, rendered, actor_id)
+
+
+def generate_be_onss_payment(db: Session, organization_id: int, report_template_id: int, year: int, quarter: int,
+                             actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium ONSS payment reconciliation (Category B, Belgium forms P5): Q1-Q4 of the year with each quarter's ONSS
+    liability from payroll, the provisions (ONSS_ADVANCE), the payments recorded against the ONSS_QUARTER obligation
+    and what is outstanding; the selected quarter in detail."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _be_quarter_template(db, report_template_id, "BE_ONSS_PAYMENT", "generate_be_onss_payment", quarter)
+    employer = _be_form_employer(db, organization_id, bsf.quarter_bounds(year, quarter)[1])
+    quarters = []
+    for q in range(1, 5):
+        q_start, q_end = bsf.quarter_bounds(year, q)
+        key = bsf.quarter_key(year, q)
+        liability = bsf.quarter_liability(_be_form_rows(db, organization_id, q_start, q_end, by_source_period=True))
+        balance = _be_form_obligations(db, organization_id, ("ONSS_QUARTER",), (key,))
+        advances = _be_form_obligations(db, organization_id, ("ONSS_ADVANCE",), (key,))
+        due, _sourced = _be_form_due(db, "ONSS_QUARTER", key, bsf.rule_due("ONSS_PAYMENT", year, q))
+        quarters.append({"quarter": q, "label": bsf.quarter_label(year, q), "due": due,
+                         "liability": liability["due"], "summary": bsf.obligation_summary(balance),
+                         "advances": sum(float(a["amountDue"] or 0) for a in advances),
+                         "advancesPaid": sum(float(a["paidAmount"] or 0) for a in advances),
+                         "advancePayments": [p for a in advances for p in (a.get("payments") or [])]})
+    built = bsf.onss_payment_sections(quarters, quarter, year)
+    start, end = bsf.quarter_bounds(year, quarter)
+    key = bsf.quarter_key(year, quarter)
+    due, sourced = _be_form_due(db, "ONSS_QUARTER", key, bsf.rule_due("ONSS_PAYMENT", year, quarter))
+    t = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "total_liability": t["liability"],
+                  "total_advances": t["advances"], "total_paid": t["paid"], "total_outstanding": t["outstanding"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "quarter": quarter, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": bsf.employer_details(employer, bsf.quarter_label(year, quarter), due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("onssNumberMasked",)) + bsf.due_note(sourced)
+                      + built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(year), key, rendered, actor_id)
+
+
+def generate_be_holiday_contribution(db: Session, organization_id: int, report_template_id: int, year: int,
+                                     actor_id: Optional[int] = None) -> GeneratedReport:
+    """Belgium annual holiday contribution for blue-collar workers (Category B, Belgium forms P5): the 5.57% quarterly
+    contributions declared with the DmfA, per worker, and the 10.27% annual contribution from ONSS's yearly notice
+    (a HOLIDAY_FUND obligation recorded for the year; Not recorded until then)."""
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    template = _do_month_template(db, report_template_id, "BE_HOLIDAY_CONTRIBUTION", "generate_be_holiday_contribution")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    employer = _be_form_employer(db, organization_id, end)
+    rows = _be_form_rows(db, organization_id, start, end, by_source_period=True)
+    notice = _be_form_obligations(db, organization_id, ("HOLIDAY_FUND",), (str(year),))
+    annual = sum(float(o["amountDue"] or 0) for o in notice) if notice else None
+    built = bsf.holiday_contribution_sections(rows, year, annual)
+    due = bsf.rule_due("HOLIDAY", year)
+    t = built["totals"]
+    box_values = {"employer_name": employer.get("legalName"), "total_manual_workers": t["workers"],
+                  "total_holiday_base": t["base"], "total_quarterly_holiday": t["quarterly"]}
+    rendered = _be_form_report(db, template, box_values, {
+        "year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "formDetails": bsf.employer_details(employer, str(year), due),
+        "formSections": built["formSections"],
+        "validation": bsf.employer_checks(employer, ("onssNumberMasked",))
+                      + bsf.employee_checks([r for r in rows if r.get("manual")]) + built["warnings"],
+    })
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+# ── New Zealand, Ireland, Hong Kong and UAE statutory forms, Categories A and B (NZ / IE / HK / AE forms, 2027-01-01) ─
+# Shared readers. Every figure comes from finalized payslips (Approved / Authorized / Paid / Closed runs) and their
+# frozen country snapshots; nothing is recalculated. The sections are built in apac_me_reports.py.
+def _apme_items(db: Session, organization_id: int, country: str, period_start: date, period_end: date,
+                employee_id: Optional[int] = None) -> list:
+    query = (db.query(PayslipItem).join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+             .filter(PayslipItem.organization_id == organization_id, PayslipItem.country_code == country,
+                     PayrollRun.pay_date >= period_start, PayrollRun.pay_date <= period_end,
+                     PayrollRun.status.in_(_IE_REPORT_FINALIZED_STATUSES)))
+    if employee_id is not None:
+        query = query.filter(PayslipItem.employee_id == employee_id)
+    return query.order_by(PayrollRun.pay_date, PayslipItem.id).all()
+
+
+def _apme_employer(db: Session, organization_id: int) -> tuple:
+    """(employer name, tax identifiers) from the organization's compliance record."""
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    return (company.name if company else None), dict((company.tax_identifiers or {}) if company else {})
+
+
+def _apme_people(db: Session, organization_id: int, employee_ids) -> dict:
+    from app.core.authz.scopes import organization_scoped
+
+    ids = sorted({i for i in employee_ids if i})
+    if not ids:
+        return {}
+    return {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id)
+            .filter(PayrollEmployee.id.in_(ids)).all()}
+
+
+def _apme_num(value) -> float:
+    try:
+        return float(value) if value not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _apme_details(employer_name, ids: list, period_label: str, due) -> list:
+    from app.modules.payroll import caribbean_reports as cr
+
+    return cr.employee_details(employer_name, ids) + [
+        {"key": "period", "label": "Period", "value": period_label},
+        {"key": "dueDate", "label": "Due date", "value": due.isoformat() if hasattr(due, "isoformat") else due}]
+
+
+def _apme_rendered(db: Session, template, box_values: dict, period: dict, extra: dict) -> dict:
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    return {"templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                                 "components": component_snapshots},
+            "employer": values, "employerTotals": box_values, "period": period, **extra}
+
+
+def _apme_month(year: int, month: int) -> tuple:
+    start, end = _gy_month_date_range(year, month)
+    return start, end, f"{year}-{month:02d}", _do_month_label(year, month)
+
+
+# Ireland (NZ / IE / HK / AE forms P2) ───────────────────────────────────────────────────────────────────────────────
+def _ie_form_rows(db: Session, organization_id: int, items: list) -> list:
+    """Per employee: pay and each tax head from the Irish snapshot, plus the identifiers the forms print."""
+    people = _apme_people(db, organization_id, [i.employee_id for i in items])
+    rows: dict = {}
+    for i in items:
+        snap = i.ie_calculation_snapshot or {}
+        prsi, mff = snap.get("prsi") or {}, snap.get("myfuturefund") or {}
+        pension = snap.get("pension") or {}
+        employee = people.get(i.employee_id)
+        cf = (employee.compliance_fields if employee else None) or {}
+        row = rows.setdefault(i.employee_id, {
+            "employeeId": i.employee_id, "employeeName": getattr(employee, "name", None) or getattr(i, "employee_name", None) or f"Employee {i.employee_id}",
+            "ppsn": cf.get("ppsn"), "employmentId": cf.get("revenue_employment_id"),
+            "schemeReference": cf.get("pension_scheme_reference"), "declaredClass": cf.get("prsi_class"),
+            "gross": 0.0, "paye": 0.0, "usc": 0.0, "prsiEmployee": 0.0, "prsiEmployer": 0.0, "lpt": 0.0,
+            "pensionEmployee": 0.0, "pensionEmployer": 0.0, "mffEmployee": 0.0, "mffEmployer": 0.0, "mffState": 0.0,
+            "weeks": 0, "reckonable": 0.0, "payslips": 0, "rpn": None, "basis": None, "prsiClass": None,
+            "mffStatus": None})
+        weeks = _apme_num(prsi.get("contribution_weeks"))
+        row["gross"] += _apme_num(i.gross_pay)
+        row["paye"] += _apme_num(i.tds)
+        row["usc"] += _apme_num((snap.get("usc") or {}).get("amount"))
+        row["prsiEmployee"] += _apme_num(prsi.get("employee"))
+        row["prsiEmployer"] += _apme_num(prsi.get("employer"))
+        row["lpt"] += _apme_num((snap.get("lpt") or {}).get("amount"))
+        row["pensionEmployee"] += _apme_num(pension.get("employee_prsc"))
+        row["pensionEmployer"] += _apme_num(pension.get("employer_prsc"))
+        row["mffEmployee"] += _apme_num(mff.get("employee"))
+        row["mffEmployer"] += _apme_num(mff.get("employer"))
+        row["mffState"] += _apme_num(mff.get("state_topup"))
+        row["weeks"] += int(weeks)
+        row["reckonable"] += _apme_num(prsi.get("weekly_reckonable")) * weeks
+        row["payslips"] += 1
+        row["rpn"] = (snap.get("rpn") or {}).get("rpn_number") or row["rpn"]
+        row["basis"] = (snap.get("paye") or {}).get("basis") or row["basis"]
+        row["prsiClass"] = prsi.get("subclass") or row["prsiClass"]
+        row["declaredClass"] = row["declaredClass"] or prsi.get("declared_subclass")
+        row["mffStatus"] = mff.get("status") or row["mffStatus"]
+    return sorted(rows.values(), key=lambda r: (r["employeeName"] or "", r["employeeId"]))
+
+
+def _ie_employer(db: Session, organization_id: int) -> tuple:
+    name, ids = _apme_employer(db, organization_id)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    return name, ids.get("paye_registration_number") or (company.tax_no if company else None)
+
+
+def _ie_month_form(db: Session, organization_id: int, report_template_id: int, report_type: str, generator: str,
+                   year: int, month: int) -> tuple:
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    start, end, key, label = _apme_month(year, month)
+    items = _apme_items(db, organization_id, "IE", start, end)
+    name, reg = _ie_employer(db, organization_id)
+    return template, start, end, key, label, items, name, reg
+
+
+def generate_ie_payroll_submission(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                   actor_id: Optional[int] = None) -> GeneratedReport:
+    """Ireland payroll submissions (PSR, Category A): for each pay date in the month, every employee's pay, the RPN
+    applied and the PAYE, USC, PRSI and LPT reported to Revenue, from finalized payslips."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, name, reg = _ie_month_form(
+        db, organization_id, report_template_id, "IE_PAYROLL_SUBMISSION", "generate_ie_payroll_submission", year, month)
+    by_date: dict = {}
+    for i in items:
+        by_date.setdefault(i.payroll_run.pay_date, []).append(i)
+    pay_dates = [{"payDate": d.isoformat(), "rows": _ie_form_rows(db, organization_id, rows)}
+                 for d, rows in sorted(by_date.items())]
+    built = am.ie_psr_sections(pay_dates, label)
+    due = max(by_date) if by_date else end
+    t = built["totals"]
+    boxes = {"employer_name": name, "employer_tax_no": reg, "total_paye": t["paye"], "total_usc": t["usc"],
+             "total_prsi_employee": t["prsiEmployee"], "total_prsi_employer": t["prsiEmployer"], "total_lpt": t["lpt"]}
+    rendered = _apme_rendered(db, template, boxes, {"year": year, "month": month, "periodStart": start.isoformat(),
+                                                    "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)], label,
+                                     "On or before each pay date"),
+        "formSections": built["formSections"],
+        "validation": am.ie_missing_registration(reg) + built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ie_prsi_schedule(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """Ireland PRSI contribution and class reconciliation (Category B) for one month."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, name, reg = _ie_month_form(
+        db, organization_id, report_template_id, "IE_PRSI_SCHEDULE", "generate_ie_prsi_schedule", year, month)
+    rows = _ie_form_rows(db, organization_id, items)
+    built = am.ie_prsi_sections(rows, label)
+    due = ie_monthly_due_date(year, month)
+    boxes = {"employer_name": name, "employer_tax_no": reg, "total_prsi_employee": built["totals"]["prsiEmployee"],
+             "total_prsi_employer": built["totals"]["prsiEmployer"]}
+    rendered = _apme_rendered(db, template, boxes, {"year": year, "month": month, "periodStart": start.isoformat(),
+                                                    "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)], label, due),
+        "formSections": built["formSections"], "validation": am.ie_missing_registration(reg) + built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ie_pension_record(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                               actor_id: Optional[int] = None) -> GeneratedReport:
+    """Ireland workplace pension and auto-enrolment record (Category B) for one month (the IE_MFF_SCHEDULE template)."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, name, reg = _ie_month_form(
+        db, organization_id, report_template_id, "IE_MFF_SCHEDULE", "generate_ie_pension_record", year, month)
+    rows = _ie_form_rows(db, organization_id, items)
+    built = am.ie_pension_sections(rows, label)
+    due = ie_monthly_due_date(year, month)
+    t = built["totals"]
+    boxes = {"employer_name": name, "employer_tax_no": reg, "total_mff_employee": t["mffEmployee"],
+             "total_mff_employer": t["mffEmployer"], "total_pension_employee": t["pensionEmployee"]}
+    rendered = _apme_rendered(db, template, boxes, {"year": year, "month": month, "periodStart": start.isoformat(),
+                                                    "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)], label, due),
+        "formSections": built["formSections"], "validation": built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def ie_eds_due_date(year: int) -> date:
+    """Employment Detail Summary for tax year Y: available to employees in myAccount from 15 January of Y+1; the
+    employer's last payroll submission for Y is due by then."""
+    return date(year + 1, 1, 15)
+
+
+def generate_ie_eds(db: Session, organization_id: int, report_template_id: int, employee_id: int, year: str,
+                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """Ireland Employment Detail Summary (Category A) for one employee and tax year, from finalized payslips."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "IE_EDS")
+    if (employee.country_code or "").upper() != "IE":
+        raise BadRequestException("The Employment Detail Summary is only for employees whose country is Ireland.")
+    if not str(year or "").isdigit() or len(str(year)) != 4:
+        raise BadRequestException("Choose the tax year, e.g. 2026.")
+    y = int(year)
+    items = _apme_items(db, organization_id, "IE", date(y, 1, 1), date(y, 12, 31), employee_id=employee.id)
+    row = (_ie_form_rows(db, organization_id, items) or [{}])[0]
+    cf = employee.compliance_fields or {}
+    person = {"id": employee.id, "name": employee.name, "ppsn": cf.get("ppsn"),
+              "employmentId": cf.get("revenue_employment_id"),
+              "started": employee.date_of_joining.isoformat() if employee.date_of_joining else None,
+              "ended": employee.date_of_leaving.isoformat() if employee.date_of_leaving else None}
+    totals = {**row, "pension": row.get("pensionEmployee", 0.0)}
+    built = am.ie_eds_sections(person, totals, y)
+    name, reg = _ie_employer(db, organization_id)
+    due = ie_eds_due_date(y)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": component_snapshots},
+        "employer": values, "taxYear": str(y), "dueDate": due.isoformat(),
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code},
+        "formDetails": _apme_details(name, [("payeRegistration", "Revenue PAYE registration", reg)],
+                                     f"Tax year {y}", due) + [{"key": "employee", "label": "Employee",
+                                                                "value": employee.name}],
+        "formSections": built["formSections"], "validation": am.ie_missing_registration(reg) + built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(y), rendered, actor_id)
+
+
+# New Zealand (NZ / IE / HK / AE forms P3) ──────────────────────────────────────────────────────────────────────────
+def _nz_form_latest(db: Session, model, organization_id: int, on: date, **filters):
+    """The ACTIVE NZ record in force on `on` (the latest effective_from), or None."""
+    query = db.query(model).filter(model.organization_id == organization_id, model.status == "ACTIVE",
+                                   model.effective_from <= on)
+    for column, value in filters.items():
+        query = query.filter(getattr(model, column) == value)
+    rows = [r for r in query.order_by(model.effective_from.desc(), model.id.desc()).all()
+            if r.effective_to is None or r.effective_to >= on]
+    return rows[0] if rows else None
+
+
+def _nz_form_employer(db: Session, organization_id: int, on: date) -> dict:
+    from app.modules.payroll import new_zealand_service as nzs
+
+    m = nzs._nz_models()
+    profile = _nz_form_latest(db, m.PayrollNzEmployerProfile, organization_id, on)
+    name, _ids = _apme_employer(db, organization_id)
+    if profile is None:
+        return {"profile": False, "legalName": name, "irdOnFile": False, "irdMasked": None, "cu": None,
+                "channel": "ELECTRONIC"}
+    vault = db.get(m.PayrollNzIrdVault, profile.employer_ird_vault_id) if profile.employer_ird_vault_id else None
+    view = nzs.nz_ird_view(vault) if vault is not None else {}
+    return {"profile": True, "legalName": profile.legal_name or name, "irdOnFile": bool(view.get("onFile")),
+            "irdMasked": view.get("masked"), "cu": profile.acc_classification_unit,
+            "channel": "PAPER" if (profile.filing_method or "").upper() == "PAPER" else "ELECTRONIC"}
+
+
+def _nz_employer_ids(employer: dict) -> list:
+    return [("ird", "Employer IRD number", employer.get("irdMasked"))]
+
+
+def _nz_form_rows(db: Session, organization_id: int, items: list) -> list:
+    """Per employee: the Employment Information figures, KiwiSaver / ESCT and ACC from the frozen NZ snapshot."""
+    from app.modules.payroll import nz_filing
+
+    people = _apme_people(db, organization_id, [i.employee_id for i in items])
+    rows: dict = {}
+    for i in items:
+        s = i.nz_calculation_snapshot or {}
+        ob, acc, ks = s.get("obligations") or {}, s.get("acc") or {}, s.get("kiwisaver") or {}
+        employee = people.get(i.employee_id)
+        row = rows.get(i.employee_id)
+        if row is None:
+            row = rows[i.employee_id] = {
+                "employeeId": i.employee_id, "employeeName": getattr(employee, "name", None) or getattr(i, "employee_name", None) or f"Employee {i.employee_id}",
+                "irdMasked": nz_filing._ird(db, organization_id, i.employee_id).get("irdMasked"),
+                "taxCode": None, "ksStatus": None, "ksEmployeeRate": None, "ksEmployerRate": None, "esctRate": None,
+                "accCap": 0.0, "accCapped": False, **{k: 0.0 for k in (
+                    "grossEarnings", "lumpSum", "payeIncludingAcc", "childSupport", "studentLoan", "ksEmployee",
+                    "ksEmployerNet", "ksEmployerGross", "esct", "ksBase", "accLiable", "accLevy")}}
+        row["grossEarnings"] += _apme_num((s.get("accumulatorDeltas") or {}).get("PAYE_GROSS"))
+        row["lumpSum"] += _apme_num(((s.get("extraPay") or {}).get("bases") or {}).get("PAYE"))
+        row["payeIncludingAcc"] += _apme_num(ob.get("payeTotal"))
+        row["childSupport"] += _apme_num(ob.get("childSupport"))
+        row["studentLoan"] += _apme_num(ob.get("studentLoan"))
+        row["ksEmployee"] += _apme_num(ob.get("ksEmployee"))
+        row["ksEmployerNet"] += _apme_num(ob.get("ksEmployerNet"))
+        row["ksEmployerGross"] += _apme_num(ob.get("ksEmployerGross"))
+        row["esct"] += _apme_num(ob.get("esct"))
+        row["ksBase"] += _apme_num((s.get("bases") or {}).get("KIWISAVER"))
+        row["accLiable"] += _apme_num(acc.get("liable"))
+        row["accLevy"] += _apme_num(ob.get("accLevy"))
+        row["accCap"] = max(row["accCap"], _apme_num(acc.get("cap")))
+        row["accCapped"] = row["accCapped"] or bool(acc.get("capCrossed") or acc.get("capReachedBefore"))
+        row["taxCode"] = s.get("taxCode") or row["taxCode"]
+        row["ksStatus"] = ks.get("status") or row["ksStatus"]
+        row["ksEmployeeRate"] = ks.get("employeeRate") or row["ksEmployeeRate"]
+        row["ksEmployerRate"] = ks.get("employerRate") or row["ksEmployerRate"]
+        row["esctRate"] = ks.get("esctRate") or row["esctRate"]
+    return sorted(rows.values(), key=lambda r: (r["employeeName"] or "", r["employeeId"]))
+
+
+def nz_ir348_due_date(year: int, month: int) -> date:
+    """IR348 / employer deductions for month M: the 20th of M+1; December's by 15 January (a weekend moves on)."""
+    return do_next_business_day(date(year + 1, 1, 15) if month == 12 else date(year, month + 1, 20))
+
+
+def _nz_ei_due(db: Session, pay_date: date, channel: str) -> tuple:
+    """(due date, sourced): the signed payday-filing rule when the pack has it; otherwise 2 weekdays after payday
+    (10 for paper filers)."""
+    from app.modules.payroll import nz_filing
+
+    try:
+        due = nz_filing.filing_due_on(db, pay_date, channel)
+    except Exception:   # no NZ pack in force: fall back to the rule date
+        due = None
+    if due is not None:
+        return due, True
+    day, added, days = pay_date, 0, (10 if channel == "PAPER" else 2)
+    while added < days:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            added += 1
+    return day, False
+
+
+def _nz_month_form(db: Session, organization_id: int, report_template_id: int, report_type: str, generator: str,
+                   year: int, month: int) -> tuple:
+    template = _do_month_template(db, report_template_id, report_type, generator)
+    start, end, key, label = _apme_month(year, month)
+    return template, start, end, key, label, _apme_items(db, organization_id, "NZ", start, end), \
+        _nz_form_employer(db, organization_id, end)
+
+
+def _nz_save_month(db: Session, organization_id: int, template, year: int, month: int, start: date, end: date,
+                   employer: dict, label: str, due, built: dict, boxes: dict, actor_id, extra_checks=()) -> GeneratedReport:
+    from app.modules.payroll import apac_me_reports as am
+
+    rendered = _apme_rendered(db, template, {"employer_name": employer.get("legalName"), **boxes},
+                              {"year": year, "month": month, "periodStart": start.isoformat(),
+                               "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat() if hasattr(due, "isoformat") else end.isoformat(),
+        "formDetails": _apme_details(employer.get("legalName"), _nz_employer_ids(employer), label, due),
+        "formSections": built["formSections"],
+        "validation": am.nz_employer_checks(employer) + list(extra_checks) + built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_nz_employment_information(db: Session, organization_id: int, report_template_id: int, year: int,
+                                       month: int, actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand Employment Information (payday filing, Category A) for the paydays in a month, with each payday
+    filing's status and due date."""
+    from app.modules.payroll import apac_me_reports as am, new_zealand_service as nzs
+
+    template, start, end, key, label, items, employer = _nz_month_form(
+        db, organization_id, report_template_id, "NZ_EMPLOYMENT_INFORMATION", "generate_nz_employment_information",
+        year, month)
+    F = nzs._nz_models().PayrollNzFiling
+    by_date: dict = {}
+    for i in items:
+        by_date.setdefault(i.payroll_run.pay_date, []).append(i)
+    paydays = []
+    for pay_date, rows in sorted(by_date.items()):
+        filing = (db.query(F).filter(F.organization_id == organization_id, F.pay_date == pay_date,
+                                     F.filing_type == "EMPLOYMENT_INFORMATION")
+                  .order_by(F.version.desc(), F.id.desc()).first())
+        due, sourced = _nz_ei_due(db, pay_date, employer["channel"])
+        paydays.append({"payDate": pay_date.isoformat(), "dueDate": due.isoformat(), "dueSourced": sourced,
+                        "filingStatus": filing.status if filing else None,
+                        "rows": _nz_form_rows(db, organization_id, rows)})
+    built = am.nz_ei_sections(paydays, label)
+    due = max((date.fromisoformat(p["dueDate"]) for p in paydays), default=end)
+    t = built["totals"]
+    return _nz_save_month(db, organization_id, template, year, month, start, end, employer, label,
+                          due if paydays else "2 working days after each payday", built,
+                          {"total_gross": t["grossEarnings"], "total_paye": t["payeIncludingAcc"]}, actor_id)
+
+
+def generate_nz_ir348(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                      actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand IR348 employer monthly schedule and the month's employer deductions (Category A)."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, employer = _nz_month_form(
+        db, organization_id, report_template_id, "NZ_IR348", "generate_nz_ir348", year, month)
+    built = am.nz_ir348_sections(_nz_form_rows(db, organization_id, items), label)
+    t = built["totals"]
+    report = _nz_save_month(db, organization_id, template, year, month, start, end, employer, label,
+                            nz_ir348_due_date(year, month), built,
+                            {"total_gross": t["grossEarnings"], "total_paye": t["payeIncludingAcc"],
+                             "total_deductions": t["deductions"]}, actor_id)
+    report.rendered_data = {**report.rendered_data, "amountDue": t["deductions"]}
+    db.commit()
+    return report
+
+
+def generate_nz_ir349(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                      actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand IR349 amended Employment Information (Category A): every amended payday filing in the month,
+    figure by figure against the filing it corrects."""
+    from app.modules.payroll import apac_me_reports as am, new_zealand_service as nzs
+    from app.modules.payroll.nz_filing import EI_FIELDS
+
+    template, start, end, key, label, _items, employer = _nz_month_form(
+        db, organization_id, report_template_id, "NZ_IR349", "generate_nz_ir349", year, month)
+    F = nzs._nz_models().PayrollNzFiling
+    filings = (db.query(F).filter(F.organization_id == organization_id, F.pay_date >= start, F.pay_date <= end,
+                                  F.filing_type == "EMPLOYMENT_INFORMATION", F.kind == "AMENDMENT")
+               .order_by(F.pay_date, F.version, F.id).all())
+    people = _apme_people(db, organization_id, [e.get("employeeId") for f in filings
+                                                for e in (f.payload or {}).get("employees", [])])
+    amendments = []
+    for f in filings:
+        original = db.get(F, f.amends_id) if f.amends_id else None
+        before = {e.get("employeeId"): e for e in ((original.payload or {}).get("employees", []) if original else [])}
+        changes = []
+        for e in (f.payload or {}).get("employees", []):
+            old = before.get(e.get("employeeId"), {})
+            person = people.get(e.get("employeeId"))
+            for field, _part, _key in EI_FIELDS:
+                a, b = _apme_num(old.get(field)), _apme_num(e.get(field))
+                if abs(a - b) > 0.005:
+                    changes.append({"employee": getattr(person, "name", None) or f"Employee {e.get('employeeId')}",
+                                    "field": field, "before": a, "after": b})
+        amendments.append({"payDate": f.pay_date.isoformat(), "version": f.version, "status": f.status,
+                           "changes": changes})
+    built = am.nz_ir349_sections(amendments, label)
+    return _nz_save_month(db, organization_id, template, year, month, start, end, employer, label,
+                          nz_ir348_due_date(year, month), built, {"total_amendments": len(amendments)}, actor_id)
+
+
+def generate_nz_kiwisaver_recon(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand KiwiSaver deduction, employer contribution and ESCT reconciliation (Category B) for one month."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template, start, end, key, label, items, employer = _nz_month_form(
+        db, organization_id, report_template_id, "NZ_KIWISAVER_RECON", "generate_nz_kiwisaver_recon", year, month)
+    built = am.nz_kiwisaver_sections(_nz_form_rows(db, organization_id, items), label)
+    t = built["totals"]
+    return _nz_save_month(db, organization_id, template, year, month, start, end, employer, label,
+                          nz_ir348_due_date(year, month), built,
+                          {"total_ks_employee": t["ksEmployee"], "total_ks_employer": t["ksEmployerGross"],
+                           "total_esct": t["esct"]}, actor_id)
+
+
+def nz_tax_year_bounds(year: int) -> tuple:
+    """NZ tax year Y: 1 April Y-1 to 31 March Y (the template year)."""
+    return date(year - 1, 4, 1), date(year, 3, 31)
+
+
+def generate_nz_acc_earnings(db: Session, organization_id: int, report_template_id: int, year: int,
+                             actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand ACC earners' levy earnings support (Category B) for one tax year (1 April to 31 March)."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template = _do_month_template(db, report_template_id, "NZ_ACC_EARNINGS", "generate_nz_acc_earnings")
+    start, end = nz_tax_year_bounds(year)
+    employer = _nz_form_employer(db, organization_id, end)
+    rows = _nz_form_rows(db, organization_id, _apme_items(db, organization_id, "NZ", start, end))
+    year_label = f"tax year 1 April {year - 1} to 31 March {year}"
+    built = am.nz_acc_sections(rows, max((r["accCap"] for r in rows), default=0.0), year_label, employer.get("cu"))
+    due = date(year, 5, 31)   # liable earnings reach ACC through the year's Employment Information; checked by then
+    rendered = _apme_rendered(db, template, {"employer_name": employer.get("legalName"),
+                                             "total_acc_liable": built["totals"]["liable"]},
+                              {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(),
+        "formDetails": _apme_details(employer.get("legalName"), _nz_employer_ids(employer), year_label, due),
+        "formSections": built["formSections"],
+        "validation": am.nz_employer_checks(employer) + built["warnings"]})
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+def generate_nz_ir346k(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                       actor_id: Optional[int] = None) -> GeneratedReport:
+    """New Zealand IR346K new employee details and KiwiSaver (Category A) for one employee."""
+    from app.modules.payroll import apac_me_reports as am, new_zealand_service as nzs, nz_filing
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "NZ_IR346K")
+    if (employee.country_code or "").upper() != "NZ":
+        raise BadRequestException("The IR346K is only for employees whose country is New Zealand.")
+    m = nzs._nz_models()
+    on = max(employee.date_of_joining, date.today()) if employee.date_of_joining else date.today()
+    tax_row = _nz_form_latest(db, m.PayrollNzEmployeeTaxProfile, organization_id, on, employee_id=employee.id)
+    ks_row = _nz_form_latest(db, m.PayrollNzKiwiSaverElection, organization_id, on, employee_id=employee.id)
+    started = employee.date_of_joining
+    tax = {"taxCode": tax_row.tax_code if tax_row else None,
+           "declaredOn": tax_row.declaration_received_on.isoformat() if tax_row and tax_row.declaration_received_on
+           else None, "irdMasked": nz_filing._ird(db, organization_id, employee.id).get("irdMasked")}
+    auto = ks_row is not None and (ks_row.enrolment_route or "").upper().startswith("AUTO")
+    kiwisaver = {"membership": ks_row.membership_state if ks_row else None,
+                 "route": ks_row.enrolment_route if ks_row else None,
+                 "employeeRate": str(ks_row.employee_rate_pct) if ks_row and ks_row.employee_rate_pct is not None
+                 else None,
+                 "employerRate": str(ks_row.employer_rate_pct) if ks_row and ks_row.employer_rate_pct is not None
+                 else None,
+                 "optOutWindow": (f"{(started + timedelta(days=13)).isoformat()} to "
+                                  f"{(started + timedelta(days=55)).isoformat()}") if auto and started else None}
+    built = am.nz_ir346k_sections({"id": employee.id, "name": employee.name,
+                                   "started": started.isoformat() if started else None}, tax, kiwisaver)
+    employer = _nz_form_employer(db, organization_id, on)
+    due = started or date.today()
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                             "components": component_snapshots},
+        "employer": values, "dueDate": due.isoformat(),
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code},
+        "formDetails": _apme_details(employer.get("legalName"), _nz_employer_ids(employer), "New employee",
+                                     "With the first payday's Employee Details")
+                       + [{"key": "employee", "label": "Employee", "value": employee.name}],
+        "formSections": built["formSections"], "validation": am.nz_employer_checks(employer) + built["warnings"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered, actor_id)
+
+
+# United Arab Emirates (NZ / IE / HK / AE forms P5) ─────────────────────────────────────────────────────────────────
+def ae_gpssa_due_date(year: int, month: int) -> date:
+    """Pension contributions for month M: by the 15th of M+1 (a weekend moves on)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, 15))
+
+
+def _ae_employer_ids(ids: dict) -> list:
+    return [("gpssa", "GPSSA employer number", ids.get("gpssa_employer_number")),
+            ("mohre", "MOHRE establishment ID", ids.get("mohre_establishment_id"))]
+
+
+def _ae_employees(db: Session, organization_id: int) -> list:
+    from app.core.authz.scopes import organization_scoped
+
+    return (organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.country_code == "AE")
+            .order_by(PayrollEmployee.name, PayrollEmployee.id).all())
+
+
+def generate_ae_gpssa_pension(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """UAE pension contributions (GPSSA / ADPF / GCC extension, Category A) for one month: each national's
+    contribution salary and shares from the frozen UAE snapshot, joiners and leavers to report, and the payment."""
+    from app.modules.payroll import apac_me_reports as am, statutory_records
+
+    template = _do_month_template(db, report_template_id, "AE_GPSSA_PENSION", "generate_ae_gpssa_pension")
+    start, end, key, label = _apme_month(year, month)
+    items = _apme_items(db, organization_id, "AE", start, end)
+    people = _apme_people(db, organization_id, [i.employee_id for i in items])
+    rows: dict = {}
+    not_covered = set()
+    for i in items:
+        pension = (i.ae_calculation_snapshot or {}).get("pension") or {}
+        scheme = str(pension.get("scheme") or "NONE")
+        if scheme == "NONE":
+            not_covered.add(i.employee_id)
+            continue
+        employee = people.get(i.employee_id)
+        row = rows.setdefault(i.employee_id, {
+            "employeeId": i.employee_id, "employeeName": getattr(employee, "name", None) or f"Employee {i.employee_id}",
+            "scheme": scheme, "member": ((getattr(employee, "compliance_fields", None) or {}).get("gpssa_member_number")),
+            "salary": 0.0, "employee": 0.0, "employerGross": 0.0, "state": 0.0, "employerCash": 0.0})
+        row["salary"] = max(row["salary"], _apme_num(pension.get("salary_used")))
+        row["employee"] += _apme_num(pension.get("employee"))
+        row["employerGross"] += _apme_num(pension.get("employer_gross"))
+        row["state"] += _apme_num(pension.get("government_support"))
+        row["employerCash"] += _apme_num(pension.get("employer_cash"))
+    changes = []
+    for e in _ae_employees(db, organization_id):
+        if str((e.compliance_fields or {}).get("nationality_category") or "").upper() not in ("UAE_NATIONAL",
+                                                                                          "GCC_NATIONAL"):
+            continue
+        if e.date_of_joining and start <= e.date_of_joining <= end:
+            changes.append({"employeeId": e.id, "employeeName": e.name, "employee": e.name, "change": "Joined",
+                            "date": e.date_of_joining.isoformat(), "action": "Register as a new insured person"})
+        if e.date_of_leaving and start <= e.date_of_leaving <= end:
+            changes.append({"employeeId": e.id, "employeeName": e.name, "employee": e.name, "change": "Left",
+                            "date": e.date_of_leaving.isoformat(), "action": "Report the end of service"})
+    name, ids = _apme_employer(db, organization_id)
+    payments = statutory_records.active_records(db, organization_id, "AE_GPSSA_PAYMENT", key)
+    built = am.ae_gpssa_sections(sorted(rows.values(), key=lambda r: (r["employeeName"], r["employeeId"])), changes,
+                                 len(not_covered), payments, label, bool(ids.get("gpssa_employer_number")))
+    t, due = built["totals"], ae_gpssa_due_date(year, month)
+    rendered = _apme_rendered(db, template, {
+        "employer_name": name, "total_salary": t["salary"], "total_employee": t["employee_share"],
+        "total_employer": t["employer_cash"], "total_state": t["state"], "total_due": t["remit"]},
+        {"year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": due.isoformat(), "amountDue": t["remit"],
+        "formDetails": _apme_details(name, _ae_employer_ids(ids), label, due),
+        "formSections": built["formSections"], "validation": built["warnings"]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ae_health_register(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                actor_id: Optional[int] = None) -> GeneratedReport:
+    """UAE health insurance register (Category B) at the end of a month, one table per emirate, from the employees'
+    report-only health insurance fields (no pay effect)."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template = _do_month_template(db, report_template_id, "AE_HEALTH_REGISTER", "generate_ae_health_register")
+    start, end, key, label = _apme_month(year, month)
+    rows = []
+    for e in _ae_employees(db, organization_id):
+        if (e.date_of_joining and e.date_of_joining > end) or (e.date_of_leaving and e.date_of_leaving < end):
+            continue
+        cf = e.compliance_fields or {}
+        rows.append({"employeeId": e.id, "employeeName": e.name, "emirate": str(cf.get("work_emirate") or "").upper(),
+                     "insurer": cf.get("health_insurer"), "policy": cf.get("health_policy_number"),
+                     "member": cf.get("health_member_number"), "from": cf.get("health_effective_date"),
+                     "to": cf.get("health_expiry_date"), "dependants": cf.get("health_dependants"),
+                     "premium": cf.get("health_annual_premium")})
+    built = am.ae_health_sections(rows, end.isoformat())
+    name, ids = _apme_employer(db, organization_id)
+    rendered = _apme_rendered(db, template, {
+        "employer_name": name, "employee_count": built["totals"]["employees"],
+        "total_premium": built["totals"]["premium"]},
+        {"year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, {
+        "dueDate": end.isoformat(),
+        "formDetails": _apme_details(name, _ae_employer_ids(ids), f"At {end:%d %B %Y}", "Keep on file; show on "
+                                     "inspection"),
+        "formSections": built["formSections"], "validation": built["warnings"]})
     return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)

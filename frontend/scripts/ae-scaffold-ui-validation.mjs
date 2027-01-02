@@ -43,7 +43,11 @@ const ALIASES = ["United Arab Emirates", "the united arab emirates", "UAE", "U.A
 const AE_IBAN = "AE070331234567890123456";
 const FIELDS = ["nationality_category", "gcc_country", "pension_scheme", "pension_contribution_salary",
   "government_support_eligible", "eos_regime", "savings_enrollment_date", "savings_enrollment_basic_wage",
-  "work_pattern", "emirates_id", "iban"];
+  "work_pattern", "emirates_id",
+  // Report only (NZ / IE / HK / AE forms P1, 2027-01-01): GPSSA pension report and health insurance register.
+  "gpssa_member_number", "work_emirate", "health_insurer", "health_policy_number", "health_member_number",
+  "health_effective_date", "health_expiry_date", "health_annual_premium", "health_dependants",
+  "iban"];
 
 check("AE -> AED in the currency code map", () => {
   assert(getCurrencyForJurisdiction("AE")?.code === "AED", "AE should resolve to AED");

@@ -469,9 +469,9 @@ def test_ie_reused_generic_columns_show_irish_labels():
 
 _IE_SEED_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "seed_statutory_report_templates.py"
 _SEED_CALL_RE = re.compile(
-    r'_seed_template\(\s*db,\s*template_key="([^"]+)".*?report_type="([A-Z_0-9]+)",\s*'
+    r'_seed(?:_ie)?_template\(\s*db,\s*template_key="([^"]+)".*?report_type="([A-Z_0-9]+)",\s*'
     r'country="([A-Z]{2})",\s*reporting_year="([\w-]+)",\s*'
-    r'document_scope="([A-Z_]+)",\s*components=\[(.*?)\n            \],',
+    r'document_scope="([A-Z_]+)",\s*components=\[(.*?)\n {8,12}\],',   # seed_ireland (8) or run() (12)
     re.DOTALL,
 )
 _FIELD_TUPLE_RE = re.compile(
@@ -485,8 +485,7 @@ _COMPONENT_RE = re.compile(r'\("([a-z_]+)", "[^"]*", \[')
 def _ireland_seed_calls():
     source = _IE_SEED_SCRIPT.read_text(encoding="utf-8")
     start = source.index("Ireland (ZP-IE-ENG-001) — Revenue Online System (ROS) templates.")
-    # Only run(), which holds the Ireland block: the Caribbean seeds (their own functions since Caribbean reports
-    # P1, 2026-12-27) follow it in the file.
+    # Only seed_ireland (its own function since NZ / IE / HK / AE forms P1, 2027-01-01): the next function follows it.
     end = source.find("\ndef ", start)
     return _SEED_CALL_RE.findall(source[start:end if end != -1 else None])
 
@@ -609,7 +608,7 @@ def test_ie_catalogue_templates_seed_and_activate(db, organization):
     approver = _make_user(db, "approver_ieseed@test.example.com")
     assert [t["report_type"] for t in _ie_templates()] == ["IE_PAYROLL_SUBMISSION", "IE_RPN_RECORD",
                                                            "IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN",
-                                                           "IE_LIABILITY_PAYMENT_RECORD"]
+                                                           "IE_LIABILITY_PAYMENT_RECORD", "IE_EDS"]
     for t in _ie_templates():
         assert _seed_ie_template(db, t["report_type"], creator, approver).status == "Active"
     assert len(_ireland_seed_calls()) == 6                       # the six ROS schedules are unchanged
@@ -683,3 +682,96 @@ def test_ie_filing_calendar_2026_uses_the_ros_deadline():
     assert rows[("IE_LIABILITY_PAYMENT_RECORD", "2026-07")][1] == date(2026, 8, 24)        # Sun 23 Aug -> Mon 24 Aug
     assert "the 14th otherwise" in rows[("IE_MONTHLY_RETURN", "2026-03")][0]
     assert all(d.weekday() < 5 for _label, d in rows.values())
+
+
+# ── NZ / IE / HK / AE forms P2 (2027-01-01): the specimen's Category A and B forms ───────────────────────────────────
+def _aoife_payslip(db, organization_id, employee, pay_date):
+    """The specimen's worked example: Aoife, EUR 4,500 a month, 5% pension, Class A1 after 1 October 2026."""
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status="Approved")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization_id,
+                       employee_name=employee.name, country_code="IE", gross_pay=4500, tds=643.34, net_pay=3339.84,
+                       total_deductions=1160.16, ie_calculation_snapshot={
+                           "paye": {"basis": "CUMULATIVE", "amount": 643.34}, "usc": {"amount": 96.07},
+                           "prsi": {"subclass": "A1", "declared_subclass": "A1", "employee": 195.75, "employer": 513.00,
+                                    "contribution_weeks": 4, "weekly_reckonable": 1125},
+                           "lpt": {"amount": 0}, "pension": {"employee_prsc": 225, "employer_prsc": 0},
+                           "myfuturefund": {"employee": 0, "employer": 0, "state_topup": 0, "status": None},
+                           "rpn": {"rpn_number": "RPN-7"}}))
+    db.commit()
+
+
+def test_ie_specimen_forms_psr_statement_prsi_pension_and_eds(db, organization):
+    from app.modules.payroll import service, statutory_records
+    from tests.test_report_templates import _make_company, _make_user
+
+    creator = _make_user(db, "creator_iep2@test.example.com")
+    approver = _make_user(db, "approver_iep2@test.example.com")
+    _make_company(db, organization.id, country="IE")
+    aoife = _ie_employee(db, organization.id, "IEP1", "Aoife Murphy")
+    _aoife_payslip(db, organization.id, aoife, date(2026, 11, 25))
+
+    psr = service.generate_ie_payroll_submission(
+        db, organization.id, _seed_ie_template(db, "IE_PAYROLL_SUBMISSION", creator, approver).id, 2026, 11,
+        actor_id=creator.id).rendered_data
+    (section,) = psr["formSections"]
+    assert section["title"] == "Payroll submission - pay date 2026-11-25"
+    row = section["rows"][0]
+    assert (row["gross"], row["paye"], row["usc"], row["prsiEmployee"], row["prsiEmployer"]) == (
+        4500.0, 643.34, 96.07, 195.75, 513.0)
+    assert row["ppsn"] != "1234567TA" and row["rpn"] == "RPN-7"
+    assert any(w["code"] == "IE_EMPLOYMENT_ID_MISSING" and w["fix"] == "employee" for w in psr["validation"])
+    assert psr["dueDate"] == "2026-11-25"
+
+    statutory_records.record(db, organization.id, record_type="IE_REVENUE_PAYMENT", period_key="2026-11",
+                             data={"amount": 1448.16, "paidDate": "2026-12-10", "reference": "ROS-1"})
+    statement = service.generate_ie_revenue_statement(
+        db, organization.id, _seed_ie_template(db, "IE_REVENUE_STATEMENT_MONTHLY", creator, approver).id, 2026, 11,
+        actor_id=creator.id).rendered_data
+    assert statement["amountDue"] == 1448.16                       # 643.34 + 96.07 + 195.75 + 513.00
+    payment = {r["key"]: r["value"] for r in statement["formSections"][1]["rows"]}
+    assert payment["result"] == "Paid in full" and statement["dueDate"] == "2026-12-23"
+
+    prsi = service.generate_ie_prsi_schedule(
+        db, organization.id, _seed_ie_template_def(db, "IE_PRSI_SCHEDULE", creator, approver).id, 2026, 11,
+        actor_id=creator.id).rendered_data
+    line = prsi["formSections"][0]["rows"][0]
+    assert (line["applied"], line["weeks"], line["reckonable"], line["total"]) == ("A1", 4, 4500.0, 708.75)
+
+    pension = service.generate_ie_pension_record(
+        db, organization.id, _seed_ie_template_def(db, "IE_MFF_SCHEDULE", creator, approver).id, 2026, 11,
+        actor_id=creator.id).rendered_data
+    assert pension["formSections"][0]["rows"][0]["pensionEmployee"] == 225.0
+    assert any(w["code"] == "IE_PENSION_SCHEME_MISSING" for w in pension["validation"])
+
+    eds = service.generate_ie_eds(db, organization.id, _seed_ie_template(db, "IE_EDS", creator, approver).id,
+                                  aoife.id, "2026", actor_id=creator.id).rendered_data
+    amounts = {r["key"]: r["value"] for r in eds["formSections"][1]["rows"]}
+    assert amounts["gross"] == 4500.0 and amounts["pension"] == 225.0 and eds["dueDate"] == "2027-01-15"
+
+    # P6 (2027-01-01): the PSR as a form-style PDF; the PPSN prints in full only there.
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    report = db.query(GeneratedReport).filter(GeneratedReport.report_type == "IE_PAYROLL_SUBMISSION",
+                                              GeneratedReport.status == "Generated").one()
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"
+
+
+def _seed_ie_template_def(db, report_type, creator, approver):
+    """An Active template of one of the ROS schedules seeded in seed_ireland (not in _ie_templates)."""
+    from app.modules.payroll import service
+    from scripts.seed_statutory_report_templates import _seed_template
+
+    template = _seed_template(db, template_key=report_type.replace("_", "-"), name=report_type, report_type=report_type,
+                              country="IE", reporting_year="2026", document_scope="AGGREGATE",
+                              components=[("employer_info", "Employer Information", [
+                                  ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None)])])
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template

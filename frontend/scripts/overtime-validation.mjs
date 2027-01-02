@@ -36,12 +36,12 @@ assert.ok(pol.includes('thresholdSource: thresholdSource === "category_hours" ? 
   const sd = read("../src/modules/payroll/Attendance/ShortDaysReview.jsx");
   const sum = readFileSync(new URL("../src/modules/payroll/Attendance/Summary/SummaryTab.jsx", import.meta.url), "utf8");
   const runs = read("../src/modules/payroll/PayRollRuns/RunsTable.jsx") + read("../src/modules/payroll/PayRollRuns/RunDetailPage.jsx");
-  assert.ok(['value: "full"', 'value: "half"', 'value: "unpaid"'].every((c) => sd.includes(c)) && sd.includes("decideShortDays(") && sd.includes("No choice yet (paid as full day)"), "short days: full / half / unpaid per day, none = full day");
+  assert.ok(['value: "full"', 'value: "half"', 'value: "unpaid"'].every((c) => sd.includes(c)) && sd.includes("decideShortDays(") && sd.includes("As the rule (") && sd.includes("DAY_RESULT_LABELS[i.result]"), "day overrides: full / half / unpaid per day, none = the rule's own result");
   assert.ok(sd.includes("i.locked") && sd.includes("Reason (optional"), "locked days cannot change; the reason is optional");
   assert.ok(sum.includes('data-testid="summary-review-short-days"') && att.includes("<ShortDaysReview"), "opened from Summary");
   assert.ok(runs.includes('data-testid="short-days-note"') && runs.includes("shortDaysNote: e.shortDaysNote"), "the run review warns about short days without a choice");
-  assert.ok(runs.includes('data-testid="hours-short-note"') && runs.includes("hoursShortNote: e.hoursShortfall?.note"), "the run review shows hours short of expected (never deducted)");
-  assert.ok(pol.includes('data-testid="short-day-choice-required"') && pol.includes("shortDayChoiceRequired: policy.shortDayChoiceRequired !== true"), "policy switch: a choice required before approval");
+  assert.ok(!runs.includes("hoursShortNote") && runs.includes("shortDaysNote: e.shortDaysNote"), "the run review names the deducted days; the old never-deducted line is gone");
+  assert.ok(!pol.includes("short-day-choice-required") && !pol.includes("shortDayChoiceRequired"), "half-day rule: deductions are automatic, nothing waits for a choice before approval");
   assert.ok(svc.includes("/api/payroll/attendance/short-days") && svc.includes("/api/payroll/attendance/short-days/decisions"));
 }
 assert.ok(pol.includes("never include overtime") && pol.includes('data-testid="overtime-tax-warning"'), "contributions note and legal warning");
@@ -97,7 +97,7 @@ assert.equal(workingDaysMismatch({ workingDays: 0 }, [5, 6]), null, "no fixed sc
   const cats = read("../src/modules/payroll/PayrollPolicy/EmployeeCategoriesTab.jsx");
   const upl = read("../src/modules/payroll/Attendance/UploadSheet.jsx");
   assert.ok(cats.includes("category-days-mismatch-") && pol.includes("weeklyOffDays={Array.isArray(view.attendanceWeeklyOffDays)"), "the warning sits on each category card");
-  assert.ok(cats.includes("Review short days") && cats.includes("weekly overtime is on") && !cats.includes("payroll does not use it"), "help text says what each number now does");
+  assert.ok(cats.includes("Day overrides") && cats.includes("half a day unpaid") && cats.includes("weekly overtime is on") && !cats.includes("payroll does not use it"), "help text says what each number now does");
   assert.ok(cats.includes("<WorkingHoursCard") && cats.includes("category-daily-locked-") && cats.includes('data-testid="weekly-off-location"'), "switch on top, daily hours greyed on the standard day");
   assert.ok(upl.includes('data-testid="template-hint-clock"') && upl.includes('data-testid="template-hint-summary"') && upl.includes("Instructions sheet"));
 }
@@ -127,11 +127,17 @@ assert.deepEqual([v.managed, v.rules.map((r) => r.countries)], [["SA"], [["IN", 
   const ft = rule({ thresholdLabel: "Standard working day" }, { category: "full_time", minimumMinutes: 240 });
   assert.equal(thresholdText(pt.overtime), "4 h (Part Time expected hours)");
   assert.deepEqual([view([pt], 360).suggested, view([pt], 360).startsAfter], [120, "4 h (Part Time expected hours)"], "6 h on a 4 h category: 2 h extra");
-  assert.deepEqual(view([pt, ft], 180).shortCategories, [{ category: "full_time", minimumMinutes: 240 }], "3 h is short for Full Time (4 h minimum), not for Part Time (2 h)");
-  assert.deepEqual(view([ft], null).shortCategories, [], "no clock times: nothing is short yet");
+  // Half-day rule (2026-12-31): Part Time 4 h / 2 h minimum, Full Time 8 h / 4 h minimum, 10 min grace.
+  const hours = (g, expectedMinutes, minimumMinutes) => ({ ...g, expectedMinutes, minimumMinutes, graceMinutes: 10 });
+  const pth = hours(pt, 240, 120), fth = hours(ft, 480, 240);
+  assert.deepEqual(view([pth, fth], 180).dayResults.map((c) => [c.category, c.result]), [["part_time", "half"], ["full_time", "below_minimum"]], "3 h: half day for Part Time, absent for Full Time");
+  assert.deepEqual(view([fth], 470).dayResults.map((c) => c.result), ["full"], "7 h 50 is a full day within the 10 min grace");
+  assert.deepEqual(view([fth], 300).dayResults.map((c) => c.result), ["half"], "5 h: from the minimum to under the expected hours");
+  assert.deepEqual(view([fth], null).dayResults, [], "no clock times: nothing judged yet");
+  assert.equal(view([fth], 300).dayResults[0].rule, "Full day: 8 h or more (10 min grace) · Half day: 4 h to under 8 h · Under 4 h: absent", "the same sentence the server sends");
   assert.equal(categoryName("part_time"), "Part Time");
   const card = read("../src/modules/payroll/Attendance/OvertimeCard.jsx");
-  assert.ok(card.includes('testId="short-day-note"') && card.includes("Review short days") && card.includes("view.startsAfter") && card.includes("thresholdText(r)"));
+  assert.ok(card.includes('testId="day-result-note"') && card.includes("Day overrides") && card.includes("view.startsAfter") && card.includes("thresholdText(r)"));
 }
 
 // ── Preview requests: an employee is never split, and the answers keep the caller's row numbers ──

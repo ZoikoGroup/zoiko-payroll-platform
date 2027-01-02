@@ -29,21 +29,30 @@ import pytest
 # IN, US, HK, SG re-recorded 2026-12-23: one money format per country (money_format.py): no space after a sign symbol ("₹20,000.00").
 # NL re-recorded 2026-12-09: the wage-tax line reads "Loonheffing (wage tax)" instead of India's "TDS".
 # Re-recorded 2026-12-10: the header company name falls back to the organization's registered name (was the literal "Company Name").
+# DE / HK / NL / SG re-recorded 2027-01-01: the shared layout shows the organisation's logo (or initials badge) in the
+# banner and "Issued by ... Powered by [Zoiko Payroll logo]" in the footer (payslip_branding).
+# UK / US / DE / HK / SG / IN / NL re-recorded 2027-01-01: the footer's Zoiko Payroll logo is drawn under a fixed image name
+# (payslip_branding._draw_logo_file). reportlab named it after the logo file's full path, so the bytes differed between Windows and the
+# Linux CI (IN failed there) although the picture is the same; nothing visible changed.
 PINNED = {
-    "UK": "a4ddc8f10aa241ba7a3697efc09760b03aea8658737d402925a8b29c1c849a6a",
+    # UK re-recorded 2027-01-01: its own layout (ZP-UK-PSL-001 wireframe, uk_payslip_pdf.py) with the organisation's logo.
+    "UK": "680c28fa1ab3c3a6d2093c271ec3cb5a074976a25b9f5622e6de5a4520c97ce4",
     # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
     # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
     # the golden-text countries and did not change.
-    "US": "8f0334352399843c359993dedfd789611eb162bc0a1bd630961b7291bac47b7f",
-    "DE": "a6544cae28be9b15703c3c490de275920c1c6d51d085f9379aeee52434c8237c",
+    # US re-recorded 2027-01-01: its own layout (ZP-US-PSL-001 wireframe, us_payslip_pdf.py, US Letter) with the organisation's logo.
+    "US": "9b1934b41607834bcd17c59b6dcf0e96fbd1a050c977874c1874e72622dce314",
+    "DE": "cb965cb561c00a009335ac854c334ef2b4a8a0ebb32121af438390de213252ff",
     # HK / SG re-recorded 2026-12-03 (venu merge): Payment Mode names their rail
     # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".
-    "HK": "fe67a47762f305a9c10cc7743ad277faa4840c1d686e774d40ff69695e49c544",
-    "SG": "96ed1c64e6395a8874d5e3ad9de1392aaa9aebbcf0477c3eb768ec75f07722a6",
-    # IN re-recorded 2026-12-31: India has its own payslip layout (ZP-IN-PSL-001, india_payslip_pdf.py), in the Vera font like the others.
-    "IN": "a7aae30982d73c02d8a93a8222e5bb0f33e41cb4e73d26d17d76c9a31e397b97",
+    "HK": "2266149f9e237e856220a68c45092df7e6a8ac0ad6bc4bb1db4ddb10fa2192aa",
+    "SG": "73a86d34ac2062c70d6e577126d6cacd8c891ad4fae6a3953628dda02f1ed9e1",
+    # IN re-recorded 2026-12-31: India has its own payslip layout (ZP-IN-PSL-001, india_payslip_pdf.py), in the Vera font like the others;
+    # re-recorded again 2026-12-31 for the exact reference layout (initials badge, icons, rounded boxes, Powered-by logo); the footer logo
+    # is a JPEG (embedded as it is), not a PNG re-compressed with the host zlib, so the bytes match on Windows and the Linux CI.
+    "IN": "bdd8a9555d38ce1df2ed505e9f9ba9dff3cdfc1ba94be151779dda41f231455d",
     # NL re-recorded 2026-12-13 (QA bug 11): Dutch money style (€ 3.500,00, 3.000,00), same as the screen and run preview.
-    "NL": "c6e95e833e24c240b0eefb2a1f8e7fceeaf037177c5853bd19260f099565b23d",
+    "NL": "ad83e5f3e82a119e4fa68f0eff8a7a2ba96615dc632e234a18266916692ce3f9",
 }
 
 
@@ -116,3 +125,17 @@ def test_payslip_pdf_bytes_are_pinned(db, organization, country, monkeypatch):
     assert pdf.startswith(b"%PDF")
     digest = hashlib.sha256(pdf).hexdigest()
     assert digest == PINNED[country], f"{country} payslip PDF bytes changed (now {digest}): re-pin only after checking the change"
+
+
+def test_payslip_bytes_do_not_depend_on_where_the_logo_file_is(db, organization, monkeypatch, tmp_path):
+    """2027-01-01: the footer logo was named after its file's full path, so Windows and the Linux CI produced different bytes. The same
+    logo at another path must give the same PDF."""
+    import shutil
+
+    from app.modules.payroll import payslip_branding
+
+    moved = tmp_path / "elsewhere" / payslip_branding.POWERED_BY_LOGO.name
+    moved.parent.mkdir()
+    shutil.copyfile(payslip_branding.POWERED_BY_LOGO, moved)
+    monkeypatch.setattr(payslip_branding, "POWERED_BY_LOGO", moved)
+    assert hashlib.sha256(_render(db, organization, "IN", monkeypatch)).hexdigest() == PINNED["IN"], "same bytes as at the usual path"

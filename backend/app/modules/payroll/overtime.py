@@ -261,7 +261,11 @@ def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_s
     """Overtime per counting unit: [{unit: 'day'|'week', key: ISO date (day, or the week's Monday), workedMinutes, thresholdMinutes,
     tier1Minutes, tier2Minutes, [multiplier, premium]}] — only units at or above the policy minimum. Weekly units belong to the run containing the
     week's Sunday. Where the pack defines a rest-day / public-holiday multiplier (ZA, AE) the hours worked on such a day are one premium unit at
-    that multiplier and are left out of the daily / weekly excess, so an hour is never paid twice."""
+    that multiplier and are left out of the daily / weekly excess, so an hour is never paid twice.
+
+    Organisation-rate overtime (2027-01-01): hours worked on a public holiday or weekly off are never hourly overtime, daily or weekly.
+    Such a day is paid extra only when the admin marks it OT - Full day / OT - Half day in bulk attendance (record.off_day_pay), as a day's
+    salary (service._off_day_ot). Statutory packs keep their own law."""
     if not rule.get("configured"):
         return []
     per_day: Dict[date, int] = {}
@@ -284,6 +288,8 @@ def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_s
         # that is paid at a premium, or counted per week, is extra time from its first minute, so its normal part is 0.
         all_extra = (d.weekday() in off or d in hol) and (rule["basis"] == "weekly" or _premium(rule, d, off, hol)[0] is not None)
         per_day[d] = min(per_day[d], (0 if all_extra else normal_day) + extra)
+    if rule.get("mode") == "organisation_rate":
+        per_day = {d: m for d, m in per_day.items() if not (d.weekday() in off or d in hol)}
     premium_days: Dict[date, tuple] = {}
     for d, m in per_day.items():
         mult, kind = _premium(rule, d, off, hol)

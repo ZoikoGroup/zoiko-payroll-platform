@@ -9,11 +9,12 @@ import { downloadReportCertificatesZip } from "../../../service/payrollService";
 import { useToast } from "../ToastContext";
 import { formatMoneyForCountry, getCountryNameFromCode } from "../../../utils/currency";
 import { formatDateTimeShort } from "./reportsUi";
-import { CARIBBEAN_COUNTRIES, isIncomplete, splitValidation } from "./reportActions";
+import { CENTS_COUNTRIES, isIncomplete, reconciliationLabel, showsOwnSectionsOnly, splitValidation } from "./reportActions";
 import { regenerator } from "./regenerateReport";
 
-// Caribbean reports show cents, in the country's own money style (as payslips do); the others keep whole amounts.
-const moneyFor = (report) => (CARIBBEAN_COUNTRIES.has(report?.jurisdictionCountry)
+// Caribbean, Belgium, NZ / IE / HK / AE, UK, Canada, US and Australia reports show cents, in the country's own money
+// style (as payslips and the form PDFs do); the others keep whole amounts.
+const moneyFor = (report) => (CENTS_COUNTRIES.has(report?.jurisdictionCountry)
   ? (value, code) => formatMoneyForCountry(value, code, report.jurisdictionCountry)
   : wholeCurrency);
 
@@ -345,7 +346,7 @@ export default function GeneratedReportPreview({ report, formName, currencyCode 
               <tbody className="divide-y divide-border-light">
                 {report.reconciliation.fieldDiffs.map((d) => (
                   <tr key={d.field}>
-                    <td className="px-3 py-2 font-medium text-foreground">{d.field}</td>
+                    <td className="px-3 py-2 font-medium text-foreground">{reconciliationLabel(d.field)}</td>
                     <td className="px-3 py-2 text-right text-foreground-secondary">{formatCurrency(d.runSum, currencyCode)}</td>
                     <td className="px-3 py-2 text-right text-foreground-secondary">{formatCurrency(d.reportSum, currencyCode)}</td>
                     <td className={`px-3 py-2 text-right font-semibold ${Math.abs(d.delta) > 0.005 ? "text-warning" : "text-success"}`}>
@@ -359,7 +360,7 @@ export default function GeneratedReportPreview({ report, formName, currencyCode 
         </div>
       )}
 
-      {rows.length > 0 && (
+      {rows.length > 0 && !showsOwnSectionsOnly(report) && (
         <div className="rounded-[12px] border border-border-light overflow-x-auto">
           <table className="w-full text-[12px]">
             <thead className="bg-surface-muted">
@@ -385,7 +386,10 @@ export default function GeneratedReportPreview({ report, formName, currencyCode 
             </tbody>
           </table>
           {!isPerEmployee && (
-            <p className="px-3 py-2 text-[11px] text-foreground-disabled">Aggregate report — one document covers the whole payroll run.</p>
+            <p className="px-3 py-2 text-[11px] text-foreground-disabled">
+              {report.payrollRunId ? "Aggregate report — one document covers the whole payroll run."
+                : "Aggregate report — one document covers the whole period."}
+            </p>
           )}
           {isPerEmployee && rows.length > 5 && (
             <p className="px-3 py-2 text-[11px] text-foreground-disabled">+ {rows.length - 5} more employee{rows.length - 5 === 1 ? "" : "s"} — download for the full report.</p>

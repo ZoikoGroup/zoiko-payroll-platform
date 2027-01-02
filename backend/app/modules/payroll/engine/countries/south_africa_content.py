@@ -129,7 +129,7 @@ ZA_EARNING_CLASS_RULE = "ZA_EARNING_CLASS"
 # ── Enumerations the engine validates against ─────────────────────────────
 PAY_FREQUENCIES_SUPPORTED = ("MONTHLY",)
 # Recorded but never calculated at launch (spec §1, deferred scope).
-PAY_FREQUENCIES_BLOCKED = ("WEEKLY", "FORTNIGHTLY")
+PAY_FREQUENCIES_BLOCKED = ()                 # weekly / fortnightly supported since 2026-12-31 (annual tables / 52, / 26)
 EMPLOYMENT_TYPES = ("STANDARD", "NON_STANDARD")
 OBLIGATIONS = ("PAYE", "UIF", "SDL", "ETI", "COIDA")
 TREATMENTS = ("INCLUDED", "EXCLUDED", "TRAVEL_RULE", "REVIEW")

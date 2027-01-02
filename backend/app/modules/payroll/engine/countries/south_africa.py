@@ -67,6 +67,9 @@ from types import SimpleNamespace
 
 _COUNTRY = "ZA"
 ZERO = Decimal("0")
+# Pay periods per year (owner decision 2026-12-31: weekly and fortnightly pay are supported like monthly).
+PERIODS_PER_YEAR = {"MONTHLY": Decimal("12"), "WEEKLY": Decimal("52"), "FORTNIGHTLY": Decimal("26")}
+STANDARD_PAY_FREQUENCIES = tuple(PERIODS_PER_YEAR)
 HUNDRED = Decimal("100")
 TWELVE = Decimal("12")
 
@@ -270,7 +273,9 @@ def resolve_applicability(ctx: PayrollContext, profile, pack: _Pack) -> dict:
     if ctx.pay_date is None:
         pack.block("pay_date", "payment date is a first-class rule-pack key")
     supported = [f.strip() for f in pack.require_text("za_supported_pay_frequencies").split(",") if f.strip()]
-    frequency = _upper(ctx.pay_frequency)
+    if pack.standard:                         # weekly / fortnightly use the same tables divided by 52 / 26
+        supported += [f for f in STANDARD_PAY_FREQUENCIES if f not in supported]
+    frequency = _upper(ctx.pay_frequency or "Monthly")
     if frequency not in supported:
         pack.block("pay_frequency",
                    f"{ctx.pay_frequency!r} pay is not certified (supported: {', '.join(supported)}); weekly "
@@ -362,6 +367,12 @@ def pay_components(ctx: PayrollContext, pack: _Pack) -> list:
     other = _dec(ctx.gross) - sum((a for _n, a in amounts), ZERO)
     if other < ZERO:
         pack.block("za_components", f"the pay components exceed gross by {-other}")
+    # Attendance Bonus / Rewards (Extra / Benefits) are already in gross: name them BONUS, never beyond what gross
+    # leaves unnamed (a payslip entered by hand has no attendance extras in its gross).
+    attendance_bonus = min(max(_dec(getattr(ctx, "za_attendance_bonus", None)), ZERO), other)
+    if attendance_bonus > ZERO:
+        amounts = [(n, a + attendance_bonus) if n == "BONUS" else (n, a) for n, a in amounts]
+        other -= attendance_bonus
     amounts.append((COMPONENT_OTHER, other))
     return [(name, amount) for name, amount in amounts if amount > ZERO]
 
@@ -377,6 +388,11 @@ def obligation_base(obligation: str, components: list, classes: dict, pack: _Pac
                 and obligation in _std.OTHER_EARNINGS_TREATMENT):
             treatment = _std.OTHER_EARNINGS_TREATMENT[obligation]
             pack.note(f"ZA_STANDARD_VALUE: OTHER_EARNINGS treated as ordinary remuneration for {obligation} "
+                      "(the pack row is REVIEW or missing)")
+        elif (pack.standard and treatment in (None, TREATMENT_REVIEW)
+              and obligation in _std.VARIABLE_PAY_TREATMENT.get(component, {})):
+            treatment = _std.VARIABLE_PAY_TREATMENT[component][obligation]
+            pack.note(f"ZA_STANDARD_VALUE: {component} counted as remuneration for {obligation} "
                       "(the pack row is REVIEW or missing)")
         if treatment is None:
             pack.block(f"za_earning_class:{obligation}:{component}",
@@ -417,27 +433,35 @@ def _paye_band(slabs, annual: Decimal, pack: _Pack):
     return matches[0]
 
 
+# Annual payments taxed by the SARS bonus method (owner decision 2026-12-31): the PAYE on them is the extra tax
+# they add to the year, deducted in full in the period they are paid, never annualised as if paid every period.
+ANNUAL_PAYMENT_COMPONENTS = ("BONUS", "LEAVE_PAYOUT")
+
+
+def _annual_tax(slabs, annual_taxable: Decimal, pack: _Pack):
+    if annual_taxable <= ZERO:
+        return ZERO, None
+    band = _paye_band(slabs, annual_taxable, pack)
+    band_min = _dec(band.min_amount)
+    tax = _dec(getattr(band, "flat_amount", None)) + (annual_taxable - band_min) * _dec(band.rate_pct) / HUNDRED
+    return tax, {"min": str(band_min), "max": None if band.max_amount is None else str(_dec(band.max_amount)),
+                 "ratePct": str(_dec(band.rate_pct)), "baseTax": str(_dec(band.flat_amount))}
+
+
 def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decimal, rnd, tax_year: dict,
-                 applicability: dict) -> dict:
+                 applicability: dict, annual_payment: Decimal = ZERO, periods: Decimal = TWELVE) -> dict:
     # Retirement fund contribution deduction (spec §2) — PENDING_G1 algorithm.
     contribution = _dec(getattr(ctx, "za_retirement_fund_contribution", None))
     if contribution < ZERO:
         pack.block("za_retirement_fund_contribution", "the retirement fund contribution is negative")
     pct_limit = remuneration * pack.require_pct("za_retirement_deduction_pct", "employee") / HUNDRED
-    cap_limit = pack.require_amount("za_retirement_annual_cap") / TWELVE
+    cap_limit = pack.require_amount("za_retirement_annual_cap") / periods
     retirement_deduction = min(contribution, pct_limit, cap_limit)
-    monthly_taxable = remuneration - retirement_deduction
-    annual_taxable = monthly_taxable * TWELVE
-
-    if annual_taxable > ZERO:
-        band = _paye_band(getattr(ctx, "slabs", None), annual_taxable, pack)
-        band_min = _dec(band.min_amount)
-        annual_tax = _dec(getattr(band, "flat_amount", None)) + (annual_taxable - band_min) * _dec(band.rate_pct) / HUNDRED
-        band_info = {"min": str(band_min),
-                     "max": None if band.max_amount is None else str(_dec(band.max_amount)),
-                     "ratePct": str(_dec(band.rate_pct)), "baseTax": str(_dec(band.flat_amount))}
-    else:
-        annual_tax, band_info = ZERO, None
+    annual_payment = min(max(annual_payment, ZERO), remuneration)
+    monthly_taxable = remuneration - annual_payment - retirement_deduction
+    annual_taxable = monthly_taxable * periods
+    slabs = getattr(ctx, "slabs", None)
+    annual_tax, band_info = _annual_tax(slabs, annual_taxable, pack)
 
     born = applicability["dateOfBirth"]
     age = age_on(born, tax_year["taxYearEnd"]) if born is not None else None   # None: defaulted, under 65
@@ -448,7 +472,14 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
         rebates.append(("tertiary", pack.require_amount("za_rebate_tertiary")))
     rebate_total = sum((amount for _n, amount in rebates), ZERO)
     annual_after_rebates = max(annual_tax - rebate_total, ZERO)
-    monthly_before_mtc = rnd(annual_after_rebates / TWELVE)
+    monthly_before_mtc = rnd(annual_after_rebates / periods)
+    annual_payment_tax = ZERO
+    if annual_payment > ZERO:
+        with_payment, _band = _annual_tax(slabs, max(annual_taxable, ZERO) + annual_payment, pack)
+        with_payment_after_rebates = max(with_payment - rebate_total, ZERO)
+        annual_payment_tax = rnd(with_payment_after_rebates - annual_after_rebates)
+        annual_after_rebates = with_payment_after_rebates
+        monthly_before_mtc += annual_payment_tax
 
     # Medical scheme fees tax credit (monthly, non-refundable).
     member = _fact(ctx, profile, "za_medical_scheme_member")
@@ -473,6 +504,8 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
             pack.block("za_medical_dependants", "dependants are recorded but the employee is not a medical "
                                                 "scheme member — contradictory facts")
         mtc = ZERO
+    if periods != TWELVE:                     # the credit is a monthly amount: the same yearly credit per period
+        mtc = rnd(mtc * TWELVE / periods)
     mtc_applied = min(mtc, monthly_before_mtc)
     voluntary = _dec(_fact(ctx, profile, "za_voluntary_additional_paye"))
     if voluntary < ZERO:
@@ -482,12 +515,14 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
     return {
         "paye": paye, "annualTaxAfterRebates": annual_after_rebates,
         "trace": {
-            "method": METHOD, "methodNote": METHOD_NOTE,
+            "method": METHOD, "methodNote": METHOD_NOTE, "periodsPerYear": str(periods),
             "remuneration": str(remuneration),
             "retirementContribution": str(contribution),
             "retirementDeduction": str(retirement_deduction),
             "retirementLimits": {"pctOfRemuneration": str(pct_limit), "monthlyCap": str(cap_limit)},
             "monthlyTaxable": str(monthly_taxable), "annualTaxable": str(annual_taxable),
+            "annualPayment": str(annual_payment), "annualPaymentTax": str(annual_payment_tax),
+            "annualPaymentMethod": "SARS bonus method: tax on (annual regular + payment) less tax on annual regular",
             "band": band_info, "annualTaxBeforeRebates": str(annual_tax),
             "ageAtTaxYearEnd": age, "rebates": [{"rebate": n, "amount": str(a)} for n, a in rebates],
             "annualTaxAfterRebates": str(annual_after_rebates),
@@ -500,7 +535,7 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
 
 
 # ── UIF and SDL (spec §2, §4) ───────────────────────────────────────────────
-def compute_uif(ctx: PayrollContext, profile, pack: _Pack, base: Decimal, rnd) -> dict:
+def compute_uif(ctx: PayrollContext, profile, pack: _Pack, base: Decimal, rnd, periods: Decimal = TWELVE) -> dict:
     excluded = _fact(ctx, profile, "za_uif_excluded")
     director = _fact(ctx, profile, "za_is_director") is True
     if director and excluded is None and pack.standard:
@@ -515,6 +550,8 @@ def compute_uif(ctx: PayrollContext, profile, pack: _Pack, base: Decimal, rnd) -
         return {"employee": ZERO, "employer": ZERO,
                 "trace": {"status": "EXCLUDED", "reason": reason, "base": str(base)}}
     ceiling = pack.require_amount("za_uif_monthly_ceiling")
+    if periods != TWELVE:                     # the same yearly ceiling per period: weekly R4,087.38, fortnightly R8,174.77
+        ceiling = rnd(ceiling * TWELVE / periods)
     capped = min(base, ceiling)
     employee = rnd(capped * pack.require_pct("za_uif", "employee") / HUNDRED)
     employer = rnd(capped * pack.require_pct("za_uif", "employer") / HUNDRED)
@@ -579,21 +616,30 @@ def check_variable_remuneration(ctx: PayrollContext, components: list, pack: _Pa
             pack.block("za_variable_remuneration_basis", f"section 7B item {name} is negative ({amount})")
         items.append({"component": name, "amount": amount, "earned_from": start, "earned_to": end})
 
-    for name, paid in variable:
-        matching = [i for i in items if i["component"] == name]
-        if not matching:
-            pack.block("za_variable_remuneration_basis",
-                       f"section 7B variable remuneration {name} has no earned-period item (ZA-006)")
-        itemised = sum((i["amount"] for i in matching), ZERO)
-        if itemised != paid:
-            pack.block("za_variable_remuneration_basis",
-                       f"section 7B {name} items total {itemised} but the paid component is {paid}")
-
     period_start = _as_date(getattr(ctx, "period_start", None))
     period_end = _as_date(getattr(ctx, "period_end", None))
     if period_start is None or period_end is None:
         pack.block("za_variable_remuneration_basis",
                    "the pay period is not recorded, so section 7B timing cannot be derived (ZA-006)")
+
+    for name, paid in variable:
+        matching = [i for i in items if i["component"] == name]
+        itemised = sum((i["amount"] for i in matching), ZERO)
+        # Extras and benefits (owner decision 2026-12-31): overtime, bonus and commission entered like in every
+        # other country carry no earned period. Under the standard values they are taxed when paid (s7B), so an
+        # amount without an item is earned in this pay period.
+        if pack.standard and itemised < paid:
+            items.append({"component": name, "amount": paid - itemised, "earned_from": period_start,
+                          "earned_to": period_end})
+            pack.note(f"ZA_STANDARD_VALUE: {name} {paid - itemised} has no earned period recorded - treated as "
+                      "earned in this pay period (section 7B: taxed when paid)")
+            continue
+        if not matching:
+            pack.block("za_variable_remuneration_basis",
+                       f"section 7B variable remuneration {name} has no earned-period item (ZA-006)")
+        if itemised != paid:
+            pack.block("za_variable_remuneration_basis",
+                       f"section 7B {name} items total {itemised} but the paid component is {paid}")
     outside = [i for i in items if i["earned_from"] < period_start or i["earned_to"] > period_end]
     same_period = not outside
     if outside and basis == BASIS_PENDING:
@@ -761,8 +807,12 @@ def calculate(ctx: PayrollContext) -> dict:
     uif_base = obligation_base("UIF", components, classes, pack)
     sdl_base = obligation_base("SDL", components, classes, pack)
 
-    paye = compute_paye(ctx, profile, pack, paye_base["base"], rnd, tax_year, applicability)
-    uif = compute_uif(ctx, profile, pack, uif_base["base"], rnd)
+    annual_payment = sum((_dec(line["counted"]) for line in paye_base["lines"]
+                          if line["component"] in ANNUAL_PAYMENT_COMPONENTS), ZERO)
+    periods = PERIODS_PER_YEAR.get(applicability["frequency"], TWELVE)
+    paye = compute_paye(ctx, profile, pack, paye_base["base"], rnd, tax_year, applicability,
+                        annual_payment=annual_payment, periods=periods)
+    uif = compute_uif(ctx, profile, pack, uif_base["base"], rnd, periods=periods)
     sdl = compute_sdl(pack, sdl_base["base"], rnd, applicability["registration"])
     retirement = _dec(getattr(ctx, "za_retirement_fund_contribution", None))
 
@@ -784,7 +834,30 @@ def calculate(ctx: PayrollContext) -> dict:
         "qualifying_month_no": getattr(ctx, "za_eti_qualifying_month_no", None),
         "pack": pack, "slabs": getattr(ctx, "slabs", None), "rnd": rnd,
     }
-    if registered_eti is True and eligible_eti is True:
+    if registered_eti is True and eligible_eti is True and periods != TWELVE:
+        # ETI is a monthly claim: a weekly / fortnightly payslip works it out on the month to date (the month's
+        # earlier committed payslips + this one). At Paid the month's ledger row is replaced by the new total, so
+        # the last pay date of the month leaves one claim on the month's full pay and hours.
+        mtd = getattr(ctx, "za_eti_month_to_date", None) or {}
+        period_hours = getattr(ctx, "za_eti_paid_hours", None)
+        period_pay = None
+        try:
+            period_pay = obligation_base("ETI", components, classes, pack)["base"]
+            month_hours = (None if period_hours in (None, "")
+                           else _dec(mtd.get("paidHours")) + _dec(period_hours))
+            eti = _eti.compute_eti(remuneration=_dec(mtd.get("remuneration")) + period_pay,
+                                   **{**eti_inputs, "paid_hours": month_hours})
+        except ZACalculationBlockedError as exc:
+            eti = _eti.blocked_result(getattr(exc, "reason", str(exc)),
+                                      month_no=eti_inputs["qualifying_month_no"],
+                                      paid_hours=eti_inputs["paid_hours"], rnd=rnd)
+        eti = {**eti, "basis": "MONTH_TO_DATE",
+               "periodRemuneration": None if period_pay is None else str(period_pay),
+               "periodPaidHours": None if period_hours in (None, "") else str(_dec(period_hours)),
+               "monthToDate": {"remuneration": str(_dec(mtd.get("remuneration"))),
+                               "paidHours": str(_dec(mtd.get("paidHours"))),
+                               "payslips": int(mtd.get("payslips") or 0)}}
+    elif registered_eti is True and eligible_eti is True:
         try:
             eti_base = obligation_base("ETI", components, classes, pack)
             eti = _eti.compute_eti(remuneration=eti_base["base"], **eti_inputs)
@@ -805,7 +878,7 @@ def calculate(ctx: PayrollContext) -> dict:
                     labour_rates[key] = SimpleNamespace(flat_amount=value)
     labour = _labour.validate_za_labour(
         hours=getattr(ctx, "za_hours", None), ordinary_pay=_dec(ctx.basic),
-        annual_remuneration=_dec(ctx.gross) * TWELVE, overtime_paid=_dec(ctx.overtime), rate_map=labour_rates)
+        annual_remuneration=_dec(ctx.gross) * periods, overtime_paid=_dec(ctx.overtime), rate_map=labour_rates)
     _block_on(pack, "za_labour", labour)
     net_before = _dec(ctx.gross) - paye_applied - uif["employee"] - retirement
     deductions = _labour.evaluate_za_deductions(getattr(ctx, "za_deduction_orders", None), net_before,

@@ -11,36 +11,53 @@ const EXPORT_PAGE_SIZE = 200;
 // Day codes in the order the legend shows them. `tone` is the one place their colours are set.
 export const CODES = [
   { code: "P", label: "Present", tone: "bg-success/15 text-success" },
-  { code: "HD", label: "Half day or below minimum hours", tone: "bg-success/5 text-success ring-1 ring-inset ring-success/50" },
+  { code: "HD", label: "Half day", tone: "bg-success/5 text-success ring-1 ring-inset ring-success/50" },
   { code: "A", label: "Absent", tone: "bg-error/15 text-error" },
+  // Bug 2 (2027-01-01): only a check-in or only a check-out. Not paid or deducted until the time is entered or Day overrides decides it.
+  { code: "IN", label: "Incomplete (clock time missing)", tone: "bg-warning/20 text-warning ring-1 ring-inset ring-warning/60" },
   { code: "L", label: "Leave (not deducted)", tone: "bg-info/15 text-info" },
   { code: "UL", label: "Unpaid leave", tone: "bg-warning/15 text-warning" },
   { code: "H", label: "Holiday", tone: "bg-category-teal/10 text-category-teal" },
   { code: "WO", label: "Weekly off", tone: "bg-foreground-muted/10 text-foreground-muted" },
+  // Bug 3 (2027-01-01): hours worked on a public holiday / weekly off. Never deducted; paid as set on the day: normal, OT full day or OT half day.
+  { code: "HW", label: "Worked on a holiday", tone: "bg-category-teal/20 text-category-teal ring-1 ring-inset ring-category-teal/60" },
+  { code: "WW", label: "Worked on a weekly off", tone: "bg-foreground-muted/15 text-foreground ring-1 ring-inset ring-border-strong" },
   { code: "NR", label: "Not recorded", tone: "text-foreground-muted ring-1 ring-inset ring-border-strong" },
 ];
 const BY_CODE = new Map(CODES.map((c) => [c.code, c]));
+// Full column names for the totals (grid, Excel / CSV export); the day cells keep the short codes.
+export const FULL_NAMES = { P: "Present", HD: "Half day", A: "Absent", IN: "Incomplete", L: "Leave", UL: "Unpaid leave", H: "Holiday", WO: "Weekly off",
+  HW: "Holiday work", WW: "Weekly-off work", NR: "Not recorded" };
+// How work on a public holiday / weekly off is paid (Bug 3): set in manual entry, clock in/out and here in Summary.
+export const OFF_DAY_PAY = [["normal", "Normal working day"], ["ot_full", "OT – Full day"], ["ot_half", "OT – Half day"]];
+export const OFF_DAY_PAY_TEXT = { normal: "Normal working day (nothing extra)", ot_full: "OT – Full day (+1 day's salary)", ot_half: "OT – Half day (+½ day's salary)" };
+export const OFF_DAY_PAY_MARK = { ot_full: "OT 1", ot_half: "OT ½" };
+export const offDayPayOf = (cell) => (cell?.offDayWork ? cell.record?.offDayPay || "normal" : null);
 export const toneOf = (code) => BY_CODE.get(code)?.tone || "text-foreground-muted";
 
 // Status filters the server accepts: one code, a card's group of codes, or overtime.
-export const FILTER_LABELS = { PRESENT: "present", LEAVE: "leave", OT: "overtime", ...Object.fromEntries(CODES.map((c) => [c.code, c.label.toLowerCase()])) };
-const GROUPS = { PRESENT: ["P", "HD"], LEAVE: ["L", "UL"] };
+export const FILTER_LABELS = { PRESENT: "present", LEAVE: "leave", OFFDAY: "holiday / off-day work", OT: "overtime", ...Object.fromEntries(CODES.map((c) => [c.code, c.label.toLowerCase()])) };
+const GROUPS = { PRESENT: ["P", "HD"], LEAVE: ["L", "UL"], OFFDAY: ["HW", "WW"] };
 
 export const codeOf = (cell) => cell?.code || (cell?.notRecorded ? "NR" : "");
 export const matchesFilter = (cell, filter) => !filter || (filter === "OT" ? cell.overtimeMinutes > 0 : (GROUPS[filter] || [filter]).includes(codeOf(cell)));
 
 export const presentDays = (t) => t.P + t.HD;
 export const leaveDays = (t) => t.L + t.UL;
-export const recordedDays = (t) => presentDays(t) + t.A + leaveDays(t);
+export const offDayWorkDays = (t) => (t.HW || 0) + (t.WW || 0);
+// Hours on working days only: the part worked on holidays / weekly offs is shown on its own.
+export const workingDayMinutes = (t) => (t.workedMinutes || 0) - (t.offDayMinutes || 0);
+export const recordedDays = (t) => presentDays(t) + t.A + (t.IN || 0) + leaveDays(t);
 export const attendancePercent = (t) => (recordedDays(t) ? Math.round((presentDays(t) / recordedDays(t)) * 100) : null);
 
 // Same sums as the server's row totals, for part of a row (one week or month).
 export function sumCells(cells) {
-  const t = { ...Object.fromEntries(CODES.map((c) => [c.code, 0])), workedMinutes: 0, overtimeMinutes: 0 };
+  const t = { ...Object.fromEntries(CODES.map((c) => [c.code, 0])), workedMinutes: 0, overtimeMinutes: 0, offDayMinutes: 0 };
   cells.forEach((c) => {
     const code = codeOf(c);
     if (code) t[code] += 1;
     t.workedMinutes += c.workedMinutes || 0;
+    if (c.offDayWork) t.offDayMinutes += c.workedMinutes || 0;
     t.overtimeMinutes += c.overtimeMinutes || 0;
   });
   return t;
@@ -75,11 +92,15 @@ export const holidayNames = (day, country) => (day.holidays || []).filter((h) =>
 export function cellTitle(item, day, cell) {
   const code = codeOf(cell);
   const parts = [`${item.name}, ${longDate(day.date)}`, day.future ? "not reached yet" : BY_CODE.get(code)?.label || "not employed on this day"];
+  if (cell.missingClock) parts.push(MISSING_CLOCK_TEXT[cell.missingClock]);
   if (cell.workedMinutes) parts.push(`${formatMinutes(cell.workedMinutes)} worked`);
   if (cell.overtimeMinutes) parts.push(`${formatMinutes(cell.overtimeMinutes)} overtime`);
   if (code === "H" || cell.onHoliday) parts.push(holidayNames(day, item.country));
+  if (cell.offDayWork) parts.push(OFF_DAY_PAY_TEXT[offDayPayOf(cell)]);
   return parts.filter(Boolean).join(", ");
 }
+
+export const MISSING_CLOCK_TEXT = { check_out: "Check-out missing", check_in: "Check-in missing" };
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -91,8 +112,11 @@ export function kpiCards({ totals: t, total, chosen, active, periodDays, start, 
     { id: "employees", label: "Employees", value: total, note: chosen ? `Selected employees: ${chosen} of ${active}` : `Total active employees: ${active}` },
     { id: "present", label: "Present", value: presentDays(t), filter: "PRESENT", tone: "text-success", note: pct === null ? "No days recorded" : `${pct}% of recorded days` },
     { id: "absent", label: "Absent", value: t.A, filter: "A", tone: "text-error", note: "days" },
+    ...(t.IN ? [{ id: "incomplete", label: "Incomplete", value: t.IN, filter: "IN", tone: "text-warning", note: "clock time missing: see Day overrides" }] : []),
     { id: "leave", label: "Leave", value: leaveDays(t), filter: "LEAVE", tone: "text-info", note: t.UL ? `${t.UL} unpaid` : "days" },
-    { id: "hours", label: "Hours worked", value: formatMinutes(t.workedMinutes), note: `of ${formatMinutes(t.expectedMinutes || 0)} expected` },
+    { id: "hours", label: "Hours worked", value: formatMinutes(workingDayMinutes(t)), note: `on working days, of ${formatMinutes(t.expectedMinutes || 0)} expected` },
+    ...(offDayWorkDays(t) ? [{ id: "offday", label: "Holiday / off-day work", value: formatMinutes(t.offDayMinutes || 0), filter: "OFFDAY", tone: "text-category-teal",
+      note: `${plural(offDayWorkDays(t), "day")}: open a day to pay it as OT (full or half day)` }] : []),
     { id: "overtime", label: "Overtime", value: formatMinutes(t.overtimeMinutes), filter: "OT", tone: "text-foreground", note: "extra pay, own line" },
   ];
 }
@@ -101,14 +125,18 @@ export function kpiCards({ totals: t, total, chosen, active, periodDays, start, 
 export const summaryList = (t) => [
   ["Working days", t.workingDays || 0],
   ["Present", presentDays(t)],
-  ["of which half day or below minimum hours", t.HD],
+  ["of which half day", t.HD],
   ["Absent", t.A],
+  ["Incomplete (clock time missing)", t.IN || 0],
   ["Leave (not deducted)", t.L],
   ["Unpaid leave", t.UL],
   ["Holidays", t.H],
   ["Weekly offs", t.WO],
+  ["Worked on a holiday", t.HW || 0],
+  ["Worked on a weekly off", t.WW || 0],
   ["Not recorded", t.NR],
-  ["Hours worked", formatMinutes(t.workedMinutes)],
+  ["Hours worked (working days)", formatMinutes(workingDayMinutes(t))],
+  ["Holiday / off-day work hours", formatMinutes(t.offDayMinutes || 0)],
   ["Expected hours", formatMinutes(t.expectedMinutes || 0)],
   ["Overtime hours", formatMinutes(t.overtimeMinutes)],
 ];
@@ -128,7 +156,7 @@ export async function fetchWholeGrid(getGrid, params) {
 }
 
 const hours = (minutes) => Math.round((minutes / 60) * 100) / 100;
-const COUNT_HEADERS = ["P", "HD", "A", "L", "UL", "H", "WO", "NR", "Worked Hours", "Overtime Hours"];
+const COUNT_HEADERS = [...CODES.map((c) => FULL_NAMES[c.code]), "Hours worked", "Overtime hours"];
 const countsRow = (t) => [...CODES.map((c) => t[c.code]), hours(t.workedMinutes), hours(t.overtimeMinutes)];
 
 // Rows for Excel and CSV: employees x dates, then the per-day totals.
@@ -175,6 +203,7 @@ export function editForm(cell) {
   return {
     status: r?.status || "present", leaveType: cell.leaveType || "paid", checkIn: r?.checkIn || "", checkOut: r?.checkOut || "",
     breakMinutes: savedBreak(r), hours: r?.hours ?? "", isHalfDay: Boolean(cell.halfDay), notes: r?.notes || "",
+    offDayPay: offDayPayOf(cell) || "normal",
   };
 }
 
@@ -215,6 +244,8 @@ export function editedRecord(item, date, cell, form) {
     bonus: Number(cell.record?.bonus) || 0,
     otherCompensation: Number(cell.record?.otherCompensation) || 0,
     notes: form.notes,
+    // Bug 3: only sent for work on a public holiday / weekly off; the server saves any other day as normal.
+    ...(cell.offDayWork ? { offDayPay: present ? form.offDayPay || "normal" : "normal" } : {}),
   };
 }
 

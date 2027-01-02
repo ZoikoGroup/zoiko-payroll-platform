@@ -38,7 +38,7 @@ class _Doc:
         self.w, self.h = A4
         self.c = canvas.Canvas(self.buf, pagesize=A4)
         self.c.setTitle(view.get("title", "Recibo de nómina"))
-        self.c.setAuthor("Zoiko Payroll")
+        self.c.setAuthor(((view.get("parties") or {}).get("employer") or {}).get("name") or "Employer")
         self.left, self.right = 14 * mm, self.w - 14 * mm
         self.top, self.bottom = self.h - 11 * mm, 18 * mm
         self.y = self.top
@@ -88,12 +88,15 @@ class _Doc:
     # ── blocks ──
     def header(self):
         mm, v = self.mm, self.view
-        self.text(self.right, self.y, "ZOIKO PAYROLL / GLOBAL DOCUMENT ENGINE / MX–24", SANS_BOLD, 6.5, TEAL,
-                  "right", char_space=0.6)
+        self.text(self.right, self.y, "RECIBO DE NÓMINA / MX–24", SANS_BOLD, 6.5, TEAL, "right", char_space=0.6)
         self.y -= 9 * mm
-        self.text(self.left, self.y, "zoiko", SERIF_BOLD, 26, NAVY)
-        zw = self.c.stringWidth("zoiko", SERIF_BOLD, 26)
-        self.text(self.left + zw + 2 * mm, self.y + 1, "PAYROLL", SANS_BOLD, 10, TEAL, char_space=1.2)
+        # The organisation's own logo, or its initials badge and name (payslip_branding, 2027-01-01): the employer is the
+        # document's primary identity; Zoiko Payroll appears only as "Powered by" in the footer.
+        from reportlab.lib import colors
+        from app.modules.payroll.payslip_branding import draw_identity
+        employer = ((v.get("parties") or {}).get("employer") or {}).get("name") or "Employer"
+        draw_identity(self.c, employer, v.get("logoRef"), x=self.left, y=self.y - 2.5 * mm, height=11 * mm,
+                      max_width=(self.right - self.left) * 0.6, bold=SANS_BOLD, fill=colors.HexColor(NAVY), name_size=15)
         if v.get("duplicate"):
             self.text(self.right, self.y + 2, "DUPLICADO", SANS_BOLD, 14, WARN, "right", char_space=1.5)
         self.y -= 5.5 * mm
@@ -216,6 +219,8 @@ class _Doc:
                   f"{self.view['documentCode']} · {self.view['rendererVersion']} · snapshot {f['snapshotHash']}",
                   SANS, 6.3, GREY)
         self.text(self.right, 10 * mm, f"Página {self.page}", SANS, 6.8, GREY, "right")
+        # Plain text, not the logo image: the recibo carries no image but the organisation's own logo (never a fake QR / seal).
+        self.text(self.right, 6.6 * mm, "Powered by Zoiko Payroll", SANS, 6.3, GREY, "right")
 
     def save(self) -> bytes:
         self.finish_page()

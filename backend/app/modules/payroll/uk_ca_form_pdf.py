@@ -32,6 +32,7 @@ FORMS = {
     "EPS": ("UK", "EPS", "Employer Payment Summary", False),
     "UK_PAYE_PAYMENT": ("UK", "PAYE / NIC payment", "HMRC liability and payment for the tax month", False),
     "UK_PENSION_AE": ("UK", "Pension", "Auto-enrolment contribution schedule", False),
+    "UK_STATUTORY_PAY_RECORDS": ("UK", "Statutory pay", "SMP, SPP, SAP, ShPP, SPBP and SNCP records", False),   # Bug 33
     "T4": ("CA", "T4", "Statement of remuneration paid", True),
     "CA_T4_SUMMARY": ("CA", "T4 Summary", "Summary of remuneration paid", False),
     "RL1": ("CA", "RL-1", "Employment and other income (Relevé 1)", True),
@@ -44,6 +45,13 @@ FORMS = {
     "CA_T4A": ("CA", "T4A", "Statement of pension, retirement, annuity, and other income", False),
     "CA_T4A_SUMMARY": ("CA", "T4A Summary", "Summary of pension, retirement, annuity, and other income", False),
     "CA_TD1_COMBINED": ("CA", "TD1", "Personal tax credits returns (federal and provincial)", True),
+    # Canada declarations (Bugs 34/35/39/41, 2027-01-01): what is on the employee record, one per employee.
+    "CA_TD1": ("CA", "TD1", "Personal tax credits return (federal)", True),
+    "CA_TD1_PROVINCIAL": ("CA", "TD1 provincial", "Provincial / territorial personal tax credits return", True),
+    "QC_TP1015_3": ("CA", "TP-1015.3-V", "Source deductions return (Québec)", True),
+    "CA_TD1X": ("CA", "TD1X", "Statement of commission income and expenses", True),
+    "CA_CPT30": ("CA", "CPT30", "Election to stop / revoke CPP contributions", True),
+    "CA_ADDITIONAL_TAX": ("CA", "Additional tax", "Request for additional income tax deduction", True),
     # Australia specimen pack, Categories A and B (2026-12-24).
     "STP": ("AU", "STP", "Single Touch Payroll pay event", False),
     "AU_STP_UPDATE": ("AU", "STP update", "Single Touch Payroll update event", False),
@@ -120,6 +128,41 @@ FORMS = {
     "ZA_EMP601_701": ("ZA", "EMP601 / EMP701", "Certificate cancellations and declaration changes", False),
     "ZA_UIF_DECLARATION": ("ZA", "UIF declaration", "Monthly UIF contributions declaration (uFiling)", False),
     "ZA_UI19": ("ZA", "UI-19", "Employees who started or left in the month", False),
+    # Belgium specimen pack 2026, Categories A and B (2026-12-31).
+    "BE_WHT_REGISTER": ("BE", "Withholding register", "Professional withholding tax by employee", False),
+    "BE_274": ("BE", "Form 274", "Professional withholding tax return (Finprof)", False),
+    "BE_281_10": ("BE", "Form 281.10", "Employee tax certificate (Belcotax)", True),
+    "BE_325_10": ("BE", "Form 325.10", "Belcotax summary of 281.10 certificates", False),
+    "BE_ONSS_EMPLOYEE": ("BE", "Employee ONSS", "Employee social security contributions", False),
+    "BE_ONSS_EMPLOYER": ("BE", "Employer ONSS", "Employer social security contributions", False),
+    "BE_DMFA": ("BE", "DmfA", "Quarterly multifunctional declaration (ONSS)", False),
+    "BE_ONSS_PAYMENT": ("BE", "ONSS payment", "ONSS liability, provisions and payments", False),
+    "BE_HOLIDAY_CONTRIBUTION": ("BE", "Holiday contribution", "Annual holiday contribution, blue-collar workers", False),
+    "BE_SPECIAL_CONTRIBUTIONS": ("BE", "Special contributions", "Special social security contributions", False),
+    # New Zealand, Ireland, Hong Kong and UAE specimen packs 2026, Categories A and B (2027-01-01).
+    "NZ_EMPLOYMENT_INFORMATION": ("NZ", "Employment Information", "Payday filing - employees paid and deductions",
+                                  False),
+    "NZ_IR348": ("NZ", "IR348", "Employer monthly schedule and employer deductions", False),
+    "NZ_IR349": ("NZ", "IR349", "Amended Employment Information", False),
+    "NZ_IR346K": ("NZ", "IR346K", "New employee details and KiwiSaver", False),
+    "NZ_KIWISAVER_RECON": ("NZ", "KiwiSaver", "KiwiSaver and ESCT reconciliation", False),
+    "NZ_ACC_EARNINGS": ("NZ", "ACC earnings", "ACC liable earnings for the tax year", False),
+    "IE_PAYROLL_SUBMISSION": ("IE", "PSR", "Payroll submissions for the month", False),
+    "IE_REVENUE_STATEMENT_MONTHLY": ("IE", "Monthly statement", "Revenue monthly statement and payment", False),
+    "IE_PRSI_SCHEDULE": ("IE", "PRSI", "PRSI reconciliation by class", False),
+    "IE_MFF_SCHEDULE": ("IE", "Pension record", "PRSA / pension and MyFutureFund contributions", False),
+    "IE_EDS": ("IE", "EDS", "Employment Detail Summary", False),
+    "HK_BIR56A": ("HK", "BIR56A", "Employer's Return of Remuneration and Pensions", False),
+    "HK_IR56B": ("HK", "IR56B", "Employer's Return of Remuneration and Pensions - employee", True),
+    "HK_IR56E": ("HK", "IR56E", "Notification of commencement of employment", True),
+    "HK_IR56F": ("HK", "IR56F", "Notification of cessation of employment", True),
+    "HK_IR56G": ("HK", "IR56G", "Notification of departure from Hong Kong", True),
+    "HK_IR56M": ("HK", "IR56M", "Payments to persons other than employees", False),
+    "HK_EMPF_REMITTANCE": ("HK", "MPF remittance", "MPF contributions and payment to the trustee", False),
+    "HK_MPF_ENROLMENT": ("HK", "MPF enrolment", "New employees and the 60-day enrolment window", False),
+    "HK_MPF_TERMINATION": ("HK", "MPF termination", "Employees who left and the notice to the trustee", False),
+    "AE_GPSSA_PENSION": ("AE", "Pension contributions", "GPSSA / ADPF contributions, joiners and leavers", False),
+    "AE_HEALTH_REGISTER": ("AE", "Health insurance", "Health insurance register by emirate", False),
 }
 UK_CA_FORM_TYPES = tuple(FORMS)
 
@@ -133,12 +176,19 @@ FOOTERS = {
     "BS": "Internal working copy - not the National Insurance Board filing. Generated by Zoiko Payroll.",
     "KY": "Internal working copy - not the pension provider or health insurer filing. Generated by Zoiko Payroll.",
     "PR": "Internal working copy - not the Hacienda (SURI), IRS or SSA filing. Generated by Zoiko Payroll.",
+    "BE": "Internal working copy - not the SPF Finances (Finprof, Belcotax) or ONSS (DmfA) filing. Generated by Zoiko "
+          "Payroll.",
     "TT": "Internal working copy - not the BIR or NIBTT filing. Generated by Zoiko Payroll.",
     "JM": "Internal working copy - not the TAJ, NIS, NHT or HEART/NSTA filing. Generated by Zoiko Payroll.",
     "GY": "Internal working copy - not the GRA or NIS filing. Generated by Zoiko Payroll.",
     "ZA": "Internal working copy - not the SARS (e@syFile / eFiling) or uFiling submission. Generated by Zoiko Payroll.",
+    "NZ": "Internal working copy - not the Inland Revenue (myIR / payday filing) submission. Generated by Zoiko Payroll.",
+    "IE": "Internal working copy - not the Revenue (ROS) submission. Generated by Zoiko Payroll.",
+    "HK": "Internal working copy - not the IRD or eMPF filing. Generated by Zoiko Payroll.",
+    "AE": "Internal working copy - not the GPSSA / ADPF or health authority filing. Generated by Zoiko Payroll.",
 }
-_SYMBOLS = {"UK": "£", "DO": "RD$", "BB": "BBD$", "BS": "B$", "KY": "CI$", "TT": "TT$", "JM": "J$", "GY": "G$", "ZA": "R"}
+_SYMBOLS = {"UK": "£", "DO": "RD$", "BB": "BBD$", "BS": "B$", "KY": "CI$", "TT": "TT$", "JM": "J$", "GY": "G$", "ZA": "R", "BE": "€",
+            "NZ": "NZ$", "IE": "€", "HK": "HK$", "AE": "AED "}
 # AU, CA, US and PR: $
 # Detail / column keys that hold the employee's masked number -> the compliance field(s) with the full one (the
 # first one recorded wins: a blank DO NSS shows the cedula, a blank KY pension member number the old NIB field).
@@ -146,7 +196,10 @@ _ID_KEYS = {"UK": {"nino": "nino"}, "CA": {"sin": "sin"}, "AU": {"tfn": "tfn"}, 
             "DO": {"cedula": "cedula", "nss": ("nss", "cedula")}, "BB": {"tin": "tamis_tin", "nis": "nis_number"},
             "BS": {"nib": "nib_number"}, "KY": {"member": ("pension_member_number", "nib_member_number")},
             "PR": {"ssn": "ssn"}, "TT": {"id": "bir_file_number"}, "JM": {"trn": "trn"}, "GY": {"tin": "gra_tin"},
-            "ZA": {"taxNumber": ("tax_number", "za_tax_number"), "idNumber": ("national_id", "passport_number")}}
+            "ZA": {"taxNumber": ("tax_number", "za_tax_number"), "idNumber": ("national_id", "passport_number")},
+            "BE": {},                       # the NISS / BIS lives only in the Belgium identifier vault: masked on the PDF too
+            # 2027-01-01: the IRD number (NZ vault) and HKID (HK-022) stay masked on the PDF; the PPSN prints in full.
+            "NZ": {}, "IE": {"ppsn": "ppsn"}, "HK": {}, "AE": {}}
 # Forms where "nis" is the employee's number, not an amount (on the TT monthly return, JM SO1 and GY Form 5 the "nis"
 # column is money, so the country keys above leave it alone).
 _FORM_ID_KEYS = {
@@ -211,7 +264,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     """The form-style PDF of one generated UK / Canada report (any status - a
     Superseded or Void report still downloads, marked as such)."""
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
@@ -248,7 +301,13 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     heading = ParagraphStyle("h", parent=body, fontName=bold, fontSize=10, leading=13, spaceBefore=6, spaceAfter=3,
                              textColor=colors.HexColor("#1e3a8a"))
     navy, grey, light = colors.HexColor("#1e3a8a"), colors.HexColor("#9CA3AF"), colors.HexColor("#F3F4F6")
-    width = A4[0] - 28 * mm
+    # A table wider than 10 columns (the P32's 15) goes on a landscape page in a smaller type, so amounts don't wrap
+    # mid-number (Bug 30, 2027-01-01).
+    wide = any(len(s.get("columns") or []) > 10 for s in data.get("formSections") or [] if isinstance(s, dict))
+    page = landscape(A4) if wide else A4
+    tiny = ParagraphStyle("tiny", parent=small, fontSize=6.5, leading=8)
+    tiny_head = ParagraphStyle("tinyhead", parent=head, fontSize=6.2, leading=7.5)
+    width = page[0] - 28 * mm
 
     def p(text, style=body):
         return Paragraph(escape("-" if text in (None, "") else str(text)), style)
@@ -258,8 +317,10 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     year = report.reporting_year or data.get("taxYear") or "-"
     # Caribbean forms (2026-12-30): the band names the form's own period ("October 2026"), and a form with an employee or
     # employer value missing is marked INCOMPLETE, so it is not filed by mistake.
-    caribbean = country in ("DO", "BB", "BS", "KY", "PR", "TT", "JM", "GY")
-    incomplete = caribbean and is_incomplete(data.get("validation"))
+    caribbean = country in ("DO", "BB", "BS", "KY", "PR", "TT", "JM", "GY", "BE",         # Belgium forms (2026-12-31) too
+                            "NZ", "IE", "HK", "AE")                                     # and these (2027-01-01)
+    # UK / Canada / US / Australia ("Action needed", 2027-01-01): a missing employee or employer value marks them too.
+    incomplete = (caribbean or country in ("UK", "CA", "US", "AU")) and is_incomplete(data.get("validation"))
     period = next((d.get("value") for d in data.get("formDetails") or [] if d.get("key") == "period"), None) if caribbean else None
     period_text = str(period) if period else (
         f'{"Tax year" if country == "UK" else "Financial year" if country == "AU" else "Year"} {year}')
@@ -279,8 +340,11 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     grid = TableStyle([("GRID", (0, 0), (-1, -1), 0.4, grey), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                        ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5)])
 
-    def section(name, rows, col_widths, header=False, bold_rows=(), note=None):
+    def section(name, rows, col_widths, header=False, bold_rows=(), note=None, tight=False):
         style = TableStyle(grid.getCommands())
+        if tight:
+            style.add("LEFTPADDING", (0, 0), (-1, -1), 2)
+            style.add("RIGHTPADDING", (0, 0), (-1, -1), 2)
         if header:
             style.add("BACKGROUND", (0, 0), (-1, 0), light)
         for i in bold_rows:
@@ -307,10 +371,22 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
         elif d.get("type") == "currency":
             value = fmt(value)
         details.append((d.get("label") or d.get("key"), value))
+    # UK forms (Bugs 29-32, 2027-01-01): the form's own sections already hold every figure the template lists, so the
+    # template's sections (Employer Information, Earnings, Tax, Year-to-Date, Run Totals ...) are not printed again; the
+    # employer's name and PAYE reference join the identification when the form does not name them.
+    # Canada (Bugs 34-41) the same: its forms' own sections replace the template's Employer / Run Totals sections.
+    own_sections_only = country in ("UK", "CA") and bool(data.get("formSections"))
+    if own_sections_only:
+        keys = {d.get("key") for d in data.get("formDetails") or []}
+        extra = [(label, values.get(field)) for key, label, field in (
+            ("employer", "Employer", "employer_name"), ("payeReference", "Employer PAYE reference", "employer_paye_reference"),
+            ("businessNumber", "Business Number (BN)", "employer_bn"))
+            if key not in keys and values.get(field)]
+        details = details[:1] + extra + details[1:] if per_employee and block.get("employeeName") else extra + details
     kv_section("Identification details", details)
 
     # Template fields, as Super Admin labelled them.
-    for component in (data.get("templateSnapshot") or {}).get("components") or []:
+    for component in [] if own_sections_only else (data.get("templateSnapshot") or {}).get("components") or []:
         pairs = []
         for field in component.get("fields") or []:
             key, value = field.get("fieldKey"), values.get(field.get("fieldKey"))
@@ -324,7 +400,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
     def weight(col, kind):
         if col in ("description", "employee", "item", "section", "particulars"):
             return 2.6
-        if col == "taxMonth":
+        if col in ("taxMonth", "runs"):
             return 2.1
         return {"box": 0.6, "block": 0.6, "no": 0.5, "employees": 1.2}.get(col, 1.2 if kind != "text" else 1.5)
 
@@ -343,7 +419,8 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
         columns = s.get("columns") or []
         if not rows or not columns:
             continue
-        table = [[Paragraph(escape(label or ""), head) for _c, label, _t in columns]]
+        many = len(columns) > 10
+        table = [[Paragraph(escape(label or ""), tiny_head if many else head) for _c, label, _t in columns]]
         bold_rows = []
         for i, row in enumerate(rows, start=1):
             cells = []
@@ -355,7 +432,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
                     v = fmt(v)
                 elif kind == "date":
                     v = _date(v)
-                cells.append(p(v, small))
+                cells.append(p(v, tiny if many else small))
             table.append(cells)
             label = str(row.get("taxMonth") or row.get("item") or row.get("month") or row.get("name")
                         or row.get("component") or row.get("payDate") or row.get("employee") or "")
@@ -363,7 +440,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
                 bold_rows.append(i)
         weights = [weight(c, t) for c, _l, t in columns]
         section(s.get("title") or s.get("key"), table, [width * w / sum(weights) for w in weights], header=True,
-                bold_rows=bold_rows, note=s.get("note"))
+                bold_rows=bold_rows, note=s.get("note"), tight=many)
 
     if report.report_type == "PD7A" and data.get("totalRemittance") is not None:
         kv_section("Remittance for the period", [
@@ -394,11 +471,11 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
         canvas.setFont(regular, 7)
         canvas.setFillColor(colors.HexColor("#6B7280"))
         canvas.drawString(14 * mm, 9 * mm, FOOTERS[country])
-        canvas.drawRightString(A4[0] - 14 * mm, 9 * mm, f"Page {doc.page}")
+        canvas.drawRightString(page[0] - 14 * mm, 9 * mm, f"Page {doc.page}")
         canvas.restoreState()
 
     buf = io.BytesIO()
-    SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=12 * mm, bottomMargin=16 * mm,
+    SimpleDocTemplate(buf, pagesize=page, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=12 * mm, bottomMargin=16 * mm,
                       title=f"{form} {year}".strip()).build(story, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()
 

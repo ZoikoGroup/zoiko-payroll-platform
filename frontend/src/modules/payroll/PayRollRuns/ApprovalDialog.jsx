@@ -101,7 +101,7 @@ export default function ApprovalDialog({ run, targetStatus = "Approved", onClose
     setStage("confirming");
     setError("");
     try {
-      await approveRun(run.id);
+      await approveRun(run.id, run.status);
       setStage("confirmed");
       onApproved?.();
     } catch (err) {

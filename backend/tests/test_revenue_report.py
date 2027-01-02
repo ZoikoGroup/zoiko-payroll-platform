@@ -151,8 +151,11 @@ def _invoice(org, sub, status, total, *, days_ago=1, stripe_id=None):
 
 
 def _report(**kw):
+    """The report over the last 60 days up to today. (It used the calendar quarter, which starts on 1 Jan / 1 Apr / 1 Jul / 1 Oct, so on
+    a quarter's first day the test invoices dated yesterday fell outside it and these tests failed: seen on 2027-01-01.)"""
     _db.expire_all()
-    return revenue_collections(db=_db, _admin=_super, period="quarter", **kw)
+    today = datetime.utcnow().date()
+    return revenue_collections(db=_db, _admin=_super, period="custom", start_date=today - timedelta(days=60), end_date=today, **kw)
 
 
 def test_india_org_on_a_usd_price_is_usd_never_inr():

@@ -235,7 +235,7 @@ def _tax_year_end(on: date) -> date:
 def za_run_exceptions(db: Session, run) -> list:
     """The ZA-016 exceptions for a run: [{code, employeeId, key, detail, approved}]."""
     from app.modules.payroll.engine.countries import south_africa as engine
-    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+    from app.modules.payroll.models import PayrollEmployee
 
     variable_pct = _dec_or_none(_scalar("za_four_eyes_variable_pay_pct")[0])
     found = []
@@ -264,33 +264,19 @@ def za_run_exceptions(db: Session, run) -> list:
         variable = Decimal(str(ctx.get("overtime") or 0)) + sum(
             (Decimal(str(v or 0)) for k, v in (ctx.get("za_components") or {}).items()
              if str(k).upper() in engine.VARIABLE_COMPONENTS and str(k).upper() != "OVERTIME"), Decimal("0"))
-        if variable > 0:
-            if variable_pct is None:
-                add("LARGE_VARIABLE_PAY", item.employee_id,
-                    f"variable pay R{variable}: no 'unusually large' threshold is configured, so every variable "
-                    "payment needs a second approval")
-            elif basic <= 0 or variable * 100 / basic > variable_pct:
+        # 2026-12-31 (owner decision): one person approves a run, like the Caribbean. These checks are notes;
+        # an unconfigured threshold no longer flags every variable payment.
+        if variable > 0 and variable_pct is not None:
+            if basic <= 0 or variable * 100 / basic > variable_pct:
                 add("LARGE_VARIABLE_PAY", item.employee_id,
                     f"variable pay R{variable} exceeds {variable_pct}% of basic R{basic}")
-        earlier = (db.query(PayslipItem.id).join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
-                   .filter(PayslipItem.employee_id == item.employee_id, PayslipItem.country_code == ZA,
-                           PayslipItem.payroll_run_id != run.id, PayrollRun.status.in_(_COMMITTED_RUN_STATUSES),
-                           PayrollRun.pay_date < run.pay_date)
-                   .first())
-        leaving = getattr(db.get(PayrollEmployee, item.employee_id), "date_of_leaving", None)
-        if earlier is None:
-            add("FIRST_OR_LAST_PAYROLL", item.employee_id, "first committed South Africa payroll for the employee")
-        elif leaving is not None and run.period_start and run.period_end and \
-                run.period_start <= leaving <= run.period_end:
-            add("FIRST_OR_LAST_PAYROLL", item.employee_id, f"last payroll (leaving {leaving.isoformat()})")
+        # First / last payroll and bank-change history are no longer flagged (owner decision 2026-12-31):
+        # they fired for every new joiner and on every run, and said nothing about the run itself.
         if snap.get("za_overrides_applied"):
             add("OVERRIDE_PRESENT", item.employee_id,
                 f"{snap['za_overrides_applied']} manual override(s) applied to the result")
 
     if items:
-        add("BANK_CHANGE_HISTORY_UNAVAILABLE", None,
-            "the platform records no bank-detail change history, so a bank change near pay day cannot be ruled "
-            "out: confirm the bank details independently")
         if run.pay_date is not None:
             from app.modules.payroll import south_africa_filing as filing
 
@@ -315,10 +301,14 @@ def za_run_exceptions(db: Session, run) -> list:
 
     approvals = (run.za_approval_fingerprint or {}).get("exceptions") or {}
     codes = set(_content().ZA_RUN_EXCEPTION_CODES)
+    names = {}
     for e in found:
         assert e["code"] in codes, e["code"]
         e.setdefault("key", f"{e['code']}:{e['employeeId'] or 'RUN'}")
         e["approved"] = approvals.get(e["key"])
+        if e["employeeId"] is not None and e["employeeId"] not in names:
+            names[e["employeeId"]] = getattr(db.get(PayrollEmployee, e["employeeId"]), "name", None)
+        e["employeeName"] = names.get(e["employeeId"])
     return found
 
 
@@ -328,13 +318,13 @@ def list_za_run_exceptions(db: Session, organization_id: int, run_id: int) -> li
 
 def approve_za_run_exception(db: Session, organization_id: int, run_id: int, *, key: str, approver_id: int,
                              note: Optional[str] = None) -> dict:
-    """A second person's approval of one exception. The run's preparer can never
-    approve its own run's exceptions (four-eyes)."""
+    """Mark one check as reviewed. Optional: since 2026-12-31 (owner decision) one person approves a South
+    Africa run and the checks are notes, so the run's preparer may mark them too."""
     run = _run_or_404(db, organization_id, run_id, lock=True)
     if _status(run) not in _OPEN_RUN_STATUSES:
-        raise BadRequestException("Exceptions are approved before the run is approved.")
-    if approver_id is None or approver_id == run.created_by:
-        raise BadRequestException("The run's preparer cannot approve its exceptions; a second person must (ZA-016).")
+        raise BadRequestException("Checks are reviewed before the run is approved.")
+    if approver_id is None:
+        raise BadRequestException("A signed-in user is needed to review a check.")
     match = next((e for e in za_run_exceptions(db, run) if e["key"] == key), None)
     if match is None:
         raise NotFoundException("ZA run exception", key)
@@ -349,19 +339,15 @@ def approve_za_run_exception(db: Session, organization_id: int, run_id: int, *, 
 
 
 def before_approval(db: Session, run, actor_id) -> None:
-    """APPROVED gate (after the snapshot check): every exception — including a
-    payload changed since a previous approval — needs its second approval; the
-    new fingerprint is then stored."""
+    """APPROVED: one person approves, like the Caribbean (owner decision 2026-12-31). The checks are not a gate:
+    the ones open at approval are recorded as notes with the approver, and the fingerprint is stored so a payslip
+    changed after approval needs the run approved again before it is paid."""
     stored = dict(run.za_approval_fingerprint or {})
     current = za_approval_fingerprint(db, run)
-    open_items = [e for e in za_run_exceptions(db, run) if not e["approved"]]
-    if open_items:
-        listing = "; ".join(f"{e['code']} ({'employee #' + str(e['employeeId']) if e['employeeId'] else 'run'})"
-                            for e in open_items)
-        raise _conflict(f"South Africa: {len(open_items)} exception(s) need a second person's approval before the "
-                        f"run is approved (ZA-016): {listing}")
+    notes = [{"code": e["code"], "employeeId": e["employeeId"], "employeeName": e.get("employeeName"),
+              "detail": e["detail"]} for e in za_run_exceptions(db, run) if not e["approved"]]
     run.za_approval_fingerprint = {**stored, **current, "approvedBy": actor_id,
-                                   "approvedAt": datetime.utcnow().isoformat()}
+                                   "approvedAt": datetime.utcnow().isoformat(), "notesAtApproval": notes}
     db.flush()
 
 
@@ -387,6 +373,19 @@ def commit_run(db: Session, run, actor_id) -> None:
                 svc.record_za_eti_entry(db, organization_id=run.organization_id, employee_id=item.employee_id,
                                         claim_month=claim_month, eti_result=eti, payroll_run_id=run.id,
                                         payslip_item_id=item.id, actor_id=actor_id)
+            elif live.payslip_item_id != item.id and eti.get("basis") == "MONTH_TO_DATE" and \
+                    live.status == "CALCULATED":
+                # Weekly / fortnightly: this payslip carries the month-to-date claim, so it replaces the month's row.
+                svc.reverse_za_eti_entry(db, live.id, actor_id=actor_id, organization_id=run.organization_id)
+                svc.record_za_eti_entry(db, organization_id=run.organization_id, employee_id=item.employee_id,
+                                        claim_month=claim_month, eti_result=eti, payroll_run_id=run.id,
+                                        payslip_item_id=item.id, actor_id=actor_id, reverses_id=live.id)
+            elif live.payslip_item_id != item.id and eti.get("basis") == "MONTH_TO_DATE":
+                # The month's ETI is already CLAIMED on an EMP201: pay is never stopped for it; the later payslip's
+                # extra ETI is left for a correction on a later EMP201.
+                stored.setdefault("etiNotRecorded", []).append(
+                    {"employeeId": item.employee_id, "claimMonth": claim_month.isoformat(), "ledgerEntryId": live.id,
+                     "reason": "the month's ETI is already claimed"})
             elif live.payslip_item_id != item.id:
                 raise _conflict(f"South Africa: ETI for employee #{item.employee_id} in {claim_month:%Y-%m} is "
                                 f"already claimed by payslip #{live.payslip_item_id}.")
@@ -464,8 +463,9 @@ def approve_za_override(db: Session, organization_id: int, override_id: int, app
     row = _override_or_404(db, organization_id, override_id)
     if row.status != "PROPOSED":
         raise BadRequestException(f"Override #{row.id} is {row.status}, not PROPOSED.")
-    if approver_id is None or approver_id == row.created_by_id:
-        raise BadRequestException("An override must be approved by someone other than its maker (ZA-017).")
+    if approver_id is None:
+        raise BadRequestException("A signed-in user is needed to approve an override.")
+    # One person may approve their own override (owner decision 2026-12-31); maker and approver stay recorded.
     if row.expires_on < date.today():
         row.status = "EXPIRED"
         db.flush()

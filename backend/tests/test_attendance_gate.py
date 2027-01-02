@@ -293,6 +293,43 @@ def test_requirement_off_reports_but_never_blocks(db, organization):
     assert enforce_attendance_readiness(db, organization.id, WEEK_START, WEEK_END) is None
 
 
+def test_missing_clock_time_blocks_payroll_until_decided(db, organization, stub_generation):
+    """Bug 2 (2027-01-01): a day with only a check-in blocks payroll even when attendance is not required, with a message naming the
+    day. A Day overrides decision clears it; an admin override with a reason lets the run go ahead."""
+    from app.core.exceptions import AttendanceIncompleteException
+    from app.modules.payroll import short_days as S
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    from app.modules.payroll.service import check_attendance_readiness, create_payroll_run, enforce_attendance_readiness
+
+    emp = _employee(db, organization, "E1")
+    _attendance(db, organization, emp, [d for d in MONTH_WEEKDAYS if d != date(2026, 9, 22)])
+    db.add(PayrollAttendanceRecord(organization_id=organization.id, employee_id=emp.id, date=date(2026, 9, 22), status="present",
+                                   check_in="09:00"))
+    db.add(PayrollAttendanceRecord(organization_id=organization.id, employee_id=emp.id, date=date(2026, 9, 26), status="present",
+                                   check_in="10:00"))           # a Saturday (weekly off): work then is never deducted, not listed
+    db.commit()
+    _policy(db, organization, attendance_required=False)
+
+    report = check_attendance_readiness(db, organization.id, date(2026, 9, 1), date(2026, 9, 30))
+    assert report["incompleteEmployees"] == 0 and report["ready"] is False
+    assert report["clockIncompleteDays"] == 1
+    assert report["clockIncomplete"][0] == {"employeeId": emp.id, "employeeName": "Emp E1", "employeeCode": "E1",
+                                                 "date": "2026-09-22", "missing": "check_out", "text": "Check-out missing"}
+    with pytest.raises(AttendanceIncompleteException) as exc:
+        create_payroll_run(db, None, _run_create(employeeIds=[emp.id]), organization.id)
+    assert "1 day(s) have a missing clock time (Emp E1, 2026-09-22 check-out missing)" in str(exc.value.message)
+    assert "Attendance is incomplete for" not in str(exc.value.message)
+    assert stub_generation == []
+
+    reason = "Manager confirmed a full day on 22 Sep"
+    assert enforce_attendance_readiness(db, organization.id, date(2026, 9, 1), date(2026, 9, 30), [emp.id],
+                                        override_reason=reason) == reason
+    S.decide_short_days(db, organization.id, None, [{"employeeId": emp.id, "date": "2026-09-22", "choice": "full"}])
+    assert check_attendance_readiness(db, organization.id, date(2026, 9, 1), date(2026, 9, 30))["ready"] is True
+    run = create_payroll_run(db, None, _run_create(employeeIds=[emp.id]), organization.id)
+    assert run.attendance_override_reason is None
+
+
 # ── create_payroll_run ────────────────────────────────────────────────────
 
 def test_create_run_all_employees_is_blocked_without_attendance(db, organization, stub_generation):

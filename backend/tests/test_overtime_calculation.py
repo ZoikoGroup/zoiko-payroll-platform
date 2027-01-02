@@ -200,9 +200,10 @@ def test_override_lowers_or_stops_overtime_but_never_adds_hours_not_worked():
     recs = week(); _override(recs[0], 0)
     assert run(weekly, recs) == 0
     saturday = week() + [_rec(date(2026, 1, 10), 6)]
-    assert run(weekly, saturday) == 60 + 360
+    # Bug 3 (2027-01-01): under an organisation rate a weekly-off day is never hourly overtime (it is paid as OT - Full / Half day).
+    assert run(weekly, saturday) == 60, "a weekly-off day's hours are not hourly overtime"
     _override(saturday[-1], 0)
-    assert run(weekly, saturday) == 60, "switching off a weekly-off day drops all of its hours"
+    assert run(weekly, saturday) == 60
 
 
 def test_override_on_a_premium_rest_day_limits_the_whole_day():
@@ -230,8 +231,11 @@ def test_weekly_overtime_counts_above_the_week_without_double_counting():
     from app.modules.payroll import overtime as O
     rule = O.resolve_rule("IN", {}, _inr(), 480, 5, currency="INR", weekly_threshold_minutes=40 * 60)
     assert rule["basis"] == "both"
-    recs = _week(date(2026, 1, 5), [10, 8, 8, 8, 8, 4])      # 2 h daily excess; 46 h week -> 6 h above 40, 2 already counted
-    assert _ot_minutes(O.overtime_units(recs, rule, 0, date(2026, 1, 1), date(2026, 1, 11))) == 6 * 60
+    recs = _week(date(2026, 1, 5), [10, 8, 8, 8, 8, 4])      # 2 h daily excess; the Saturday (weekly off) is left out of the week
+    # Bug 3 (2027-01-01): Mon-Fri 42 h -> 2 h above 40, already counted as the daily excess, so nothing is paid twice.
+    assert _ot_minutes(O.overtime_units(recs, rule, 0, date(2026, 1, 1), date(2026, 1, 11))) == 2 * 60
+    statutory = O.resolve_rule("IN", {"ot_tier1_multiplier": "2"}, _inr(), 480, 5, currency="INR", weekly_threshold_minutes=40 * 60)
+    assert _ot_minutes(O.overtime_units(recs, statutory, 0, date(2026, 1, 1), date(2026, 1, 11))) == 6 * 60, "a statutory pack keeps its law"
 
 
 def test_a_country_packs_own_thresholds_ignore_the_policy_choice():

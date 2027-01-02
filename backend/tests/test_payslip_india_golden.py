@@ -58,22 +58,33 @@ def test_india_pdf_spec_example_zones_and_net():
     """Section 7.2: Basic 25,000 + HRA 5,000; PF 3,000 + Karnataka PT 200 -> net 26,800, with every zone A-I."""
     reader, text = _render(_spec_data())
     assert len(reader.pages) == 1
-    for expected in ("MONTHLY PAYSLIP", "INDIA · NOVEMBER 2026", "PAY PERIOD", "EMPLOYEE DETAILS", "Father's Name", "Rajesh Mehta",
-                     "UAN", "100123456789", "Work location", "Karnataka", "CALENDAR DAYS", "LOP DAYS", "₹30,000.00", "₹3,200.00",
-                     "₹26,800.00", "Rupees Twenty-Six Thousand Eight Hundred Only", "Professional Tax — Karnataka",
+    # Compared without line breaks: where a cell wraps depends on the font (Arial on Windows, the wider DejaVu on the CI and server).
+    text = " ".join(text.split())
+    for expected in ("MONTHLY PAYSLIP", "INDIA · NOVEMBER 2026", "PAY PERIOD", "01–30 Nov 2026", "ISSUED", "PAID", "30 Nov 2026",
+                     "EMPLOYEE DETAILS", "Father's name", "Rajesh Mehta", "Joined", "23 Feb 2026", "UAN", "100123456789",
+                     "Work location", "Karnataka", "Payment method", "CALENDAR DAYS", "PAID DAYS", "LOP DAYS", "OVERTIME",
+                     "₹30,000.00", "₹3,200.00", "₹26,800.00", "In words: Rupees Twenty-Six Thousand Eight Hundred Only",
+                     "Basic pay", "House rent allowance", "Special allowance", "Dearness allowance", "Overtime pay",
+                     "GROSS EARNINGS", "Provident fund (EPF)", "Professional tax — Karnataka", "Income tax (TDS)",
+                     "Employee State Insurance", "Other deductions", "TOTAL DEDUCTIONS",
                      "EMPLOYER CONTRIBUTIONS — NOT DEDUCTED FROM NET PAY", "Employer Pension (EPS)", "₹2,083.00",
-                     "Issued by Zoiko Industries Ltd · Powered by Zoiko Payroll", "Ending 6158"):
+                     "Employer costs are not employee earnings.",
+                     "Issued by Zoiko Industries Ltd · Detailed statutory wage-slip data available in secure employee record "
+                     "· Powered by", "Payslip PS-1 · Page 1", "Ending 6158"):
         assert expected in text, expected
     assert "does not require a signature" not in text
     assert "50100012346158" not in text                                # the account number is masked
+    for removed in ("PAN", "ABCDE1234F", "HDFC", "pay is for the days worked", "SAMPLE"):   # not in the reference layout
+        assert removed not in text, removed
 
 
 def test_india_pdf_statutory_lines_show_at_zero_and_no_guardian_row_when_blank():
     _reader, text = _render(_spec_data(complianceFields={}, uan=""))
-    for line in ("Overtime", "Income Tax (TDS)", "Employee State Insurance (ESI)"):
+    text = " ".join(text.split())
+    for line in ("Overtime pay", "Dearness allowance", "Income tax (TDS)", "Employee State Insurance", "Other deductions"):
         assert line in text
-    assert text.count("₹0.00") >= 4
-    assert "'s Name" not in text and "Not provided" in text
+    assert text.count("₹0.00") >= 6
+    assert "'s name" not in text and "Parent / spouse" in text and text.count("Not provided") == 2   # guardian + UAN
 
 
 def test_india_pdf_refuses_when_lines_do_not_add_up():
@@ -99,7 +110,9 @@ def test_india_pdf_joiner_long_payslip_continues_on_more_pages():
     assert len(reader.pages) > 1
     assert "Project allowance 199" in text and "₹12,800.00" in text
     assert "WORKING DAYS" in text and "CALENDAR DAYS" not in text and "Pending" in text
-    assert text.count("EARNINGS") == len(reader.pages) + 1                 # header on every page, plus GROSS EARNINGS
+    assert "pay is for the days worked" not in text                       # the joiner note line is gone
+    table_pages = [page.extract_text() for page in reader.pages if "Project allowance" in page.extract_text()]
+    assert len(table_pages) > 1 and all("EMPLOYEE DEDUCTIONS" in page for page in table_pages)   # header on every page
 
 
 def test_india_amount_in_words_and_guardian_label():
@@ -108,7 +121,7 @@ def test_india_amount_in_words_and_guardian_label():
     assert amount_in_words("1.01") == "Rupees One and Paise One Only"
     assert amount_in_words("123456.78") == "Rupees One Lakh Twenty-Three Thousand Four Hundred Fifty-Six and Paise Seventy-Eight Only"
     assert amount_in_words(-5) == "Minus Rupees Five Only"
-    assert guardian_row({"guardian_name": "Priya", "guardian_relationship": "Spouse"}) == ("Spouse's Name", "Priya")
+    assert guardian_row({"guardian_name": "Priya", "guardian_relationship": "Spouse"}) == ("Spouse's name", "Priya")
     assert guardian_row({"guardian_name": "Priya"}) is None
 
 
@@ -125,7 +138,7 @@ def test_india_work_location_falls_back_to_the_organisation_registered_state(db,
     company.jurisdiction_state = "Karnataka"
     db.commit()
     text = _pdf_text(service.generate_payslip_pdf_bytes(db, item.id, organization.id))
-    assert "Work location\nKarnataka" in text and "Professional Tax — Karnataka" in text
+    assert "Work location" in text and "Professional tax — Karnataka" in text
 
 
 def test_india_pdf_refusal_says_basic_hra_special_are_not_set_and_to_fix_them_on_the_employee():
@@ -147,3 +160,85 @@ def test_india_pdf_refusal_says_basic_hra_special_are_not_set_and_to_fix_them_on
     assert exc.value.short == "Basic, HRA and Special Allowance not set (all ₹0.00); gross is ₹80,000.00"
     with pytest.raises(IndiaPayslipMismatch, match=r"add up to ₹30,000.00, but the gross salary is ₹31,000.00\. Open Employees → Aarav Mehta → Edit"):
         _render(_spec_data(salary=31000, netPay=27800))
+
+
+def test_india_pdf_draws_an_uploaded_logo_in_any_format_and_never_fails_on_a_bad_one(tmp_path):
+    """Production 2026-12-31: every payslip of an organisation WITH a logo failed (an ImageReader was handed to platypus
+    Image). PNG / JPEG / WEBP logos are drawn; a missing or damaged upload falls back to the company name."""
+    from PIL import Image as PILImage
+
+    img = PILImage.new("RGBA", (400, 120), (30, 60, 140, 255))
+    paths = {}
+    for fmt, ext in (("PNG", "png"), ("JPEG", "jpg"), ("WEBP", "webp")):
+        paths[ext] = tmp_path / f"logo.{ext}"
+        (img.convert("RGB") if fmt == "JPEG" else img).save(paths[ext], format=fmt)
+    for ext, path in paths.items():
+        reader, text = _render(_spec_data(), logo_ref=str(path))
+        images = reader.pages[0]["/Resources"].get("/XObject") or {}
+        assert len(images) == 2, ext                      # the organisation's logo + the Powered-by logo in the footer
+        assert "Zoiko Industries Ltd" in text and "₹26,800.00" in text and "\nZI\n" not in f"\n{text}\n"
+    broken = tmp_path / "broken.png"
+    broken.write_bytes(b"not an image")
+    for ref in (str(broken), str(tmp_path / "missing.png"), str(tmp_path / "logo.svg"), None):
+        reader, text = _render(_spec_data(), logo_ref=ref)
+        images = reader.pages[0]["/Resources"].get("/XObject") or {}
+        assert len(images) == 1, ref                      # only the footer logo: the initials badge is drawn instead
+        assert text.splitlines()[0:2] == ["ZI", "Zoiko Industries Ltd"] or "ZI" in text.split(), ref
+        assert "₹26,800.00" in text
+
+
+def test_india_pdf_without_a_logo_shows_initials_and_the_name_on_one_line():
+    """No logo uploaded: a navy badge with the company's initials and the name on one line (shrunk, then cut with "…")."""
+    from reportlab.lib.units import mm
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    from app.modules.payroll import pdf_fonts
+    from app.modules.payroll.india_payslip_pdf import fit_line, initials
+    assert initials("Tester-India 2") == "TI" and initials("Zoiko Industries Ltd") == "ZI"
+    assert initials("2 Brothers Traders") == "BT" and initials("123") == "1" and initials("") == "?"
+    fonts = pdf_fonts.unicode_font()
+    bold = fonts[1] if fonts else "Helvetica-Bold"
+    long_name = "Southern Horizon Technologies and Infrastructure Services Private Limited"
+    text, size = fit_line(long_name, bold, 60 * mm, 14, 8.5)
+    assert size == 8.5 and text.endswith("…") and stringWidth(text, bold, size) <= 60 * mm
+    assert fit_line("Tester-India 2", bold, 60 * mm, 14, 8.5) == ("Tester-India 2", 14)
+    _reader, text = _render(_spec_data(), company_name=long_name, company_address="")
+    flat = " ".join(text.split())
+    assert "Registered address to be confirmed" in flat and long_name in flat      # full name in the employer block
+
+
+def test_india_payslip_download_works_for_an_organisation_with_a_logo(db, organization, monkeypatch, tmp_path):
+    """The real download path (generate_payslip_pdf_bytes) with Organization.logo_path set, as in production."""
+    from PIL import Image as PILImage
+
+    from app.modules.payroll import service
+    from tests.payslip_pdf_harness import _pdf_text, render_payslip
+
+    item, _pdf, _text = render_payslip(db, organization, monkeypatch, "IN")
+    logo = tmp_path / "org_logo.png"
+    PILImage.new("RGB", (300, 90), (200, 80, 20)).save(logo)
+    organization.logo_path = str(logo)
+    db.commit()
+    pdf = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    assert pdf[:5] == b"%PDF-" and "MONTHLY PAYSLIP" in _pdf_text(pdf)
+
+
+def test_every_payslip_reads_only_its_own_organisations_logo(db, organization):
+    """Shared identity (payslip_branding, 2027-01-01): the logo comes from the payslip's own organisation, so one customer's
+    logo can never be drawn on another customer's payslip; no organisation / no logo -> None (the initials badge)."""
+    from app.modules.organizations.models import Organization
+    from app.modules.payroll import india_payslip_pdf, payslip_branding
+
+    other = Organization(organization_name="Other Org", organization_code="OTHERORG", logo_path="logos/other.png")
+    db.add(other)
+    organization.logo_path = "logos/mine.png"
+    db.commit()
+    assert payslip_branding.organisation_logo_ref(db, organization.id) == "logos/mine.png"
+    assert payslip_branding.organisation_logo_ref(db, other.id) == "logos/other.png"
+    organization.logo_path = None
+    db.commit()
+    assert payslip_branding.organisation_logo_ref(db, organization.id) is None, "never falls back to another organisation's logo"
+    assert payslip_branding.organisation_logo_ref(db, None) is None
+    # India uses the shared helpers (one rule for every country).
+    assert india_payslip_pdf.initials is payslip_branding.initials and india_payslip_pdf.fit_line is payslip_branding.fit_line
+    assert india_payslip_pdf._logo_image is payslip_branding.logo_image

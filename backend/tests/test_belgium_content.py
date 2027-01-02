@@ -278,6 +278,19 @@ _STRUCTURAL_NUMBERS = {
         10: "ISO date string slice [:10]", 20: "malformed-number excerpt in a refusal",
         300: "reason / note column width (String(300))",
     },
+    # Belgium forms (2026-12-31): calendar arithmetic, a cent tolerance and the specimen pack's filing deadlines, used
+    # only when the Belgium filing calendar has no Active, sourced date (the form then says so). No rate or amount.
+    "belgium_statutory_forms.py": {
+        0: "zero amount / first list item", 1: "first day / month offset / one employee",
+        2: "February (Belcotax deadline month) / quarter arithmetic (3 * q - 2)",
+        3: "months per quarter / quarter arithmetic", 4: "quarters per year / April (annual holiday notice month)",
+        12: "December / months per year", 13: "range(1, 13): month numbers 1-12",
+        5: "filing deadline day: monthly ONSS provision by the 5th of the next month (specimen pack)",
+        15: "filing deadline day: form 274 by the 15th of the next month (specimen pack)",
+        30: "filing deadline day: annual holiday notice payable by 30 April (specimen pack)",
+        0.01: "one cent: amounts that differ by less are equal (display tolerance, not rounding)",
+        0.005: "half a cent: an outstanding balance below it is nil (display tolerance, not rounding)",
+    },
     "be_identifiers.py": {
         1: "regex group index; key versions start at 1", 2: "two hex characters per key byte",
         4: "base64 padding block", 12: "AES-GCM nonce length in bytes", 32: "AES-256 key length in bytes",

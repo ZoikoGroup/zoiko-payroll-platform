@@ -3,14 +3,17 @@ import { Fragment, memo, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { formatMinutes } from "../overtimeView";
 import EmployeeCalendar from "./EmployeeCalendar";
-import { CODES, cellTitle, codeOf, dayName, leaveDays, matchesFilter, presentDays, shortCounts, sumCells, toneOf, weeksOf } from "./summaryView";
+import { CODES, OFF_DAY_PAY_MARK, cellTitle, codeOf, dayName, leaveDays, matchesFilter, offDayPayOf, presentDays, shortCounts, sumCells, toneOf, weeksOf } from "./summaryView";
 
 const head = "sticky top-0 z-10 bg-surface-muted px-1 py-2 text-center text-[10px] font-bold text-foreground-muted whitespace-nowrap border-b border-border";
 const nameCell = "sticky left-0 z-10 bg-surface px-3 py-1.5 text-left min-w-[190px] max-w-[230px] border-r border-border";
 const num = "px-2 py-1.5 text-center text-[12px] text-foreground whitespace-nowrap";
-const TOTALS = [["P", presentDays, "Present days, half days included"], ["A", (t) => t.A, "Absent days"], ["L", leaveDays, "Leave days, paid and unpaid"],
-  ["H", (t) => t.H, "Holidays"], ["WO", (t) => t.WO, "Weekly off days"], ["NR", (t) => t.NR, "Not recorded"],
-  ["Hours", (t) => formatMinutes(t.workedMinutes), "Hours worked"], ["OT", (t) => formatMinutes(t.overtimeMinutes), "Overtime hours"]];
+// Full column names (the day cells keep their short codes, with the full name on hover).
+const TOTALS = [["Present", presentDays, "Present days, half days included"], ["Absent", (t) => t.A, "Absent days"],
+  ["Leave", leaveDays, "Leave days, paid and unpaid"], ["Holiday", (t) => t.H, "Holidays"], ["Weekly off", (t) => t.WO, "Weekly off days"],
+  ["Holiday work", (t) => t.HW || 0, "Days worked on a public holiday"], ["Weekly-off work", (t) => t.WW || 0, "Days worked on a weekly off"],
+  ["Not recorded", (t) => t.NR, "Working days with nothing saved"],
+  ["Hours worked", (t) => formatMinutes(t.workedMinutes), "Hours worked"], ["Overtime hours", (t) => formatMinutes(t.overtimeMinutes), "Overtime hours"]];
 const dayColumns = (days) => [{ key: "all", label: "", indexes: days.map((_, i) => i) }];
 
 // Arrow keys, Home and End move between days; Enter or Space opens the day (a normal button).
@@ -43,6 +46,7 @@ const Row = memo(function Row({ item, row, days, groups, subtotals, filter, onOp
                   className={`relative h-7 w-8 rounded-[6px] text-[11px] font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${toneOf(code)} ${matchesFilter(cell, filter) ? "" : "opacity-30"}`}>
                   {code}
                   {cell.overtimeMinutes > 0 && <span aria-hidden="true" className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-primary" />}
+                  {OFF_DAY_PAY_MARK[offDayPayOf(cell)] && <span aria-hidden="true" data-testid="cell-off-day-ot" className="absolute -bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-primary px-0.5 text-[7px] leading-[10px] text-white">{OFF_DAY_PAY_MARK[offDayPayOf(cell)]}</span>}
                 </button>
               </td>
             );
@@ -195,11 +199,10 @@ export function Legend({ totals, filter, onFilter }) {
       {CODES.map((c) => (
         <button key={c.code} type="button" aria-pressed={filter === c.code} onClick={() => onFilter(c.code)}
           className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] text-foreground-muted ${filter === c.code ? "border-primary bg-primary/10" : "border-border hover:border-primary"}`}>
-          <span className={`min-w-[22px] rounded-[5px] px-1 text-center font-bold ${c.tone}`}>{c.code}</span>
-          {c.label} <strong className="text-foreground">{totals[c.code]}</strong>
+          {c.label} <span className={`min-w-[22px] rounded-[5px] px-1 text-center font-bold ${c.tone}`}>{c.code}</span> <strong className="text-foreground">{totals[c.code]}</strong>
         </button>
       ))}
-      <span className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] text-foreground-muted"><span className="h-1.5 w-1.5 rounded-full bg-primary" />overtime that day</span>
+      <span className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] text-foreground-muted"><span className="h-1.5 w-1.5 rounded-full bg-primary" />overtime that day · OT 1 / OT ½ = holiday work paid as a full / half day</span>
     </div>
   );
 }

@@ -1,16 +1,24 @@
-// India payslip on screen (ZP-IN-PSL-001, 2026-12-31): the same zones, order and figures as the India PDF
-// (backend india_payslip_pdf.py) — masthead, pay context, employee details with the guardian and UAN, attendance,
-// earnings / deductions with the statutory lines at 0.00, net pay, employer contributions, issuance footer.
+// India payslip on screen (ZP-IN-PSL-001, 2026-12-31; exact reference layout 2026-12-31): the same zones, order, labels and
+// figures as the India PDF (backend india_payslip_pdf.py) — masthead (the organisation's logo, or an initials badge and the
+// name), employer and pay-date boxes, ten employee details, attendance, earnings / deductions with the fixed lines at 0.00,
+// net pay band, employer contributions, issuance footer with the Powered-by logo.
 // Nothing is calculated; when the stored lines do not add up to the stored totals a warning says so (never adjusted).
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, CalendarDays, Clock, ShieldCheck, User, Users, Wallet, X } from "lucide-react";
 import { formatMoneyForCountry } from "../../../utils/currency";
 import { payslipPaymentModeText } from "../Payroll_Employees/bankFieldsFor";
 import { useOptionalOrganization } from "../../../context/OrganizationContext";
 import {
-  amountInWords, deductionRows, earningRows, employerRows, guardianRow, overtimeHours, totalsFix, totalsProblems, workLocation,
+  amountInWords, deductionRows, earningRows, employerRows, guardianRow, overtimeHours, payPeriodText, totalsFix,
+  totalsProblems, workLocation,
 } from "./indiaPayslip";
+import { organisationLogo } from "./payslipBranding";
+import { OrgIdentity, PoweredBy } from "./PayslipIdentity";
+
+const NAVY = "#0B2545";
+const ORANGE = "#E8712B";
+const NOT_PROVIDED = "Not provided";
 
 const printStyles = `
 @media print {
@@ -22,34 +30,42 @@ const printStyles = `
 }`;
 
 const fmtDate = (value) => {
-  if (!value) return "-";
+  if (!value) return NOT_PROVIDED;
   const d = new Date(`${String(value).slice(0, 10)}T00:00:00`);
   return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 };
-const days = (v) => (v === null || v === undefined || v === "" ? "-" : String(Number(v)));
+const days = (v) => (v === null || v === undefined || v === "" ? "0" : String(Number(v)));
 const maskAccount = (acc) => {
   const s = String(acc || "").trim();
-  return !s ? "-" : s.length > 4 ? `Ending ${s.slice(-4)}` : s;
+  return !s ? NOT_PROVIDED : s.length > 4 ? `Ending ${s.slice(-4)}` : s;
 };
 
-function SectionBar({ children }) {
-  return <div className="bg-[#0B2A4A] px-3 py-1.5 text-[12px] font-bold uppercase tracking-wide text-white">{children}</div>;
+function HeaderBar({ icon: Icon, children, light = false }) {
+  return (
+    <div className={`flex items-center gap-2 rounded-t-[8px] px-3 py-2 text-[12px] font-bold uppercase tracking-wide ${
+      light ? "bg-[#EEF3FA] text-[#0B2545]" : "bg-[#0B2545] text-white"}`}>
+      <Icon size={15} strokeWidth={2} aria-hidden="true" />
+      <span>{children}</span>
+    </div>
+  );
 }
 
-function LinesTable({ title, rows, totalLabel, total, fmt }) {
+function LinesTable({ icon, title, rows, totalLabel, total, fmt }) {
   return (
-    <div className="min-w-0 flex-1">
-      <SectionBar>{title}</SectionBar>
+    <div className="min-w-0 flex-1 border border-[#D5DEEA]">
+      <div className="flex items-center gap-2 bg-[#0B2545] px-3 py-2 text-[12px] font-bold uppercase tracking-wide text-white">
+        {icon}<span>{title}</span>
+      </div>
       <table className="w-full text-[13px]">
         <tbody>
           {rows.map((r, i) => (
-            <tr key={`${r.label}-${i}`} className="border-b border-[#D6DEE8]">
+            <tr key={`${r.label}-${i}`} className="border-b border-[#D5DEEA]">
               <td className="px-3 py-1.5 text-slate-800">{r.label}</td>
               <td className="px-3 py-1.5 text-right tabular-nums text-slate-800">{fmt(r.amount)}</td>
             </tr>
           ))}
-          <tr className="border-t-2 border-[#0B2A4A] bg-[#EEF4FA] font-bold text-slate-900">
-            <td className="px-3 py-2">{totalLabel}</td>
+          <tr className="border-t-2 border-[#0B2545] bg-[#EEF3FA] font-bold text-[#0B2545]">
+            <td className="px-3 py-2 uppercase">{totalLabel}</td>
             <td className="px-3 py-2 text-right tabular-nums">{fmt(total)}</td>
           </tr>
         </tbody>
@@ -67,9 +83,9 @@ export default function IndiaPayslipView({ payslip, onClose, company = null }) {
   }, []);
 
   const fmt = (n) => formatMoneyForCountry(Number(n) || 0, "INR", "IN");
-  const companyName = company?.name?.trim() || org?.name || "Company name not set";
-  const companyAddress = company?.address?.trim() || "Address not set — add it in Compliance › Company Details";
-  const logo = org?.logo_data_uri || null;
+  const companyName = company?.name?.trim() || org?.name || "Employer";
+  const companyAddress = company?.address?.trim() || "Registered address to be confirmed";
+  const logo = organisationLogo(org);
   const state = workLocation(payslip, company);
   const earnings = earningRows(payslip);
   const deductions = deductionRows(payslip, state);
@@ -90,20 +106,24 @@ export default function IndiaPayslipView({ payslip, onClose, company = null }) {
     ? new Date(`${periodStart}T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" }).toUpperCase()
     : String(payslip.period || "").toUpperCase();
 
-  const guardian = guardianRow(payslip.complianceFields);
+  const guardian = guardianRow(payslip.complianceFields) || ["Parent / spouse", NOT_PROVIDED];
+  // Ten fields in two columns, row by row: left | right (the same pairs as the PDF).
   const details = [
     ["Name", payslip.employee], ["Employee ID", payslip.employeeCode || payslip.employeeId],
     ["Designation", payslip.designation], ["Department", payslip.department],
-    ["Date of joining", fmtDate(payslip.dateOfJoining)], ["Work location", state],
-    ...(guardian ? [guardian] : []),
-    ["UAN", payslip.uan || "Not provided"], ["PAN", payslip.pan],
-    ["Bank", payslip.bankName], ["Bank account", maskAccount(payslip.bankAccount)],
-    ["Payment method", payslipPaymentModeText("IN")],
+    ["Joined", fmtDate(payslip.dateOfJoining)], ["Work location", state],
+    guardian, ["UAN", payslip.uan],
+    ["Bank account", maskAccount(payslip.bankAccount)], ["Payment method", payslipPaymentModeText("IN")],
   ];
   const attendance = [
     joiner ? ["Working days", days(payslip.totalWorkingDays)] : ["Calendar days", days(calendarDays ?? payslip.totalWorkingDays)],
     ["Paid days", days(payslip.payableDays)], ["LOP days", days(payslip.unpaidLeaveDays || 0)],
     ["Overtime", `${overtimeHours(payslip.overtimeCalculation)} h`],
+  ];
+  const dateBoxes = [
+    ["Pay period", periodStart && periodEnd ? payPeriodText(periodStart, periodEnd) : payslip.period],
+    ["Issued", fmtDate(payslip.issuedOn || periodEnd)],
+    ["Paid", paid && payslip.payDate ? fmtDate(payslip.payDate) : "Pending"],
   ];
 
   return createPortal(
@@ -118,29 +138,31 @@ export default function IndiaPayslipView({ payslip, onClose, company = null }) {
             <X size={16} />
           </button>
           <div className="px-5 py-6 sm:px-8">
-            {/* A. masthead */}
-            <header className="flex flex-col gap-3 border-b-2 border-[#E8731A] pb-3 sm:flex-row sm:items-center sm:justify-between">
-              {logo
-                ? <img src={logo} alt={`${companyName} logo`} className="h-14 max-w-[220px] object-contain object-left" />
-                : <p className="text-xl font-bold text-[#0B2A4A]">{companyName}</p>}
-              <div className="sm:text-right">
-                <p className="text-2xl font-extrabold tracking-tight text-[#0B2A4A] sm:text-3xl">MONTHLY PAYSLIP</p>
+            {/* A. masthead: logo, or the initials badge + name | divider | title; orange rule */}
+            <header className="flex flex-col gap-3 border-b-[3px] pb-3 sm:flex-row sm:items-center" style={{ borderColor: ORANGE }}>
+              <div className="flex min-w-0 items-center gap-3 sm:w-[46%] sm:border-r sm:border-[#D5DEEA] sm:pr-4">
+                <OrgIdentity companyName={companyName} logo={logo} color={NAVY} />
+              </div>
+              <div className="sm:pl-2">
+                <p className="text-2xl font-extrabold tracking-tight sm:text-3xl" style={{ color: NAVY }}>MONTHLY PAYSLIP</p>
                 <p className="text-[12px] font-bold tracking-wide text-[#5B6B7F]">INDIA · {monthLabel}</p>
               </div>
             </header>
 
-            {/* B. employer + pay context */}
+            {/* B. employer (name + registered address) | PAY PERIOD, ISSUED, PAID */}
             <section className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
               <div className="sm:w-2/5">
-                {logo && <p className="text-[15px] font-bold text-[#0B2A4A]">{companyName}</p>}
+                <p className="text-[15px] font-bold" style={{ color: NAVY }}>{companyName}</p>
                 <p className="text-[12px] text-[#5B6B7F]">{companyAddress}</p>
               </div>
-              <div className="grid flex-1 grid-cols-3 divide-x divide-[#D6DEE8] bg-[#EEF4FA]">
-                {[["Pay period", periodStart && periodEnd ? `${fmtDate(periodStart).slice(0, 2)}–${fmtDate(periodEnd)}` : payslip.period],
-                  ["Issued", fmtDate(payslip.issuedOn || periodEnd)], ["Paid", paid ? fmtDate(payslip.payDate) : "Pending"]].map(([label, value]) => (
-                  <div key={label} className="px-3 py-2">
-                    <p className="text-[10px] font-bold uppercase tracking-wide text-[#5B6B7F]">{label}</p>
-                    <p className="text-[13px] font-bold text-[#0B2A4A]">{value}</p>
+              <div className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-[1.3fr_1fr_1fr]">
+                {dateBoxes.map(([label, value]) => (
+                  <div key={label} className="flex items-center gap-2 rounded-[8px] border border-[#D5DEEA] bg-white px-3 py-2">
+                    <CalendarDays size={16} style={{ color: NAVY }} aria-hidden="true" />
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-[#5B6B7F]">{label}</p>
+                      <p className="text-[13px] font-bold" style={{ color: NAVY }}>{value}</p>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -159,68 +181,77 @@ export default function IndiaPayslipView({ payslip, onClose, company = null }) {
 
             {/* C. employee details */}
             <section className="mt-5">
-              <SectionBar>Employee details</SectionBar>
-              <dl className="grid grid-cols-1 border-l border-t border-[#D6DEE8] sm:grid-cols-2">
-                {details.map(([label, value]) => (
-                  <div key={label} className="grid grid-cols-[42%_58%] border-b border-r border-[#D6DEE8] text-[13px]">
-                    <dt className="bg-[#EEF4FA] px-3 py-1.5 font-semibold text-[#0B2A4A]">{label}</dt>
-                    <dd className="px-3 py-1.5 text-slate-800">{value || "-"}</dd>
+              <HeaderBar icon={User}>Employee details</HeaderBar>
+              <dl className="grid grid-cols-1 rounded-b-[8px] border border-t-0 border-[#D5DEEA] sm:grid-cols-2">
+                {details.map(([label, value], i) => (
+                  <div key={label} className={`grid grid-cols-[34%_66%] items-center border-b border-[#D5DEEA] text-[13px] ${
+                    i % 2 === 0 ? "sm:border-r" : ""} ${i >= details.length - 2 ? "sm:border-b-0" : ""}`}>
+                    <dt className="px-3 py-1.5 text-[11px] font-bold text-[#5B6B7F]">{label}</dt>
+                    <dd className="px-3 py-1.5 font-bold" style={{ color: NAVY }}>{value || NOT_PROVIDED}</dd>
                   </div>
                 ))}
               </dl>
             </section>
 
             {/* D. attendance */}
-            <section className="mt-4 grid grid-cols-2 divide-[#D6DEE8] bg-[#EEF4FA] sm:grid-cols-5 sm:divide-x">
-              <p className="col-span-2 px-3 py-2 text-[12px] font-bold uppercase text-[#0B2A4A] sm:col-span-1 sm:self-center">Attendance summary</p>
+            <section className="mt-4 grid grid-cols-2 overflow-hidden rounded-[8px] border border-[#D5DEEA] bg-[#EEF3FA] sm:grid-cols-[1.25fr_1fr_1fr_1fr_1fr] sm:divide-x sm:divide-[#D5DEEA]">
+              <p className="col-span-2 flex items-center gap-2 px-3 py-2 text-[12px] font-bold uppercase sm:col-span-1" style={{ color: NAVY }}>
+                <Clock size={15} aria-hidden="true" />Attendance summary
+              </p>
               {attendance.map(([label, value]) => (
                 <div key={label} className="px-3 py-2 text-center">
                   <p className="text-[10px] font-bold uppercase tracking-wide text-[#5B6B7F]">{label}</p>
-                  <p className="text-lg font-bold text-[#0B2A4A]">{value}</p>
+                  <p className="text-lg font-bold" style={{ color: NAVY }}>{value}</p>
                 </div>
               ))}
             </section>
-            {joiner && <p className="mt-1 text-[11px] text-[#5B6B7F]">Joined {fmtDate(payslip.dateOfJoining)}: pay is for the days worked from the joining date.</p>}
 
             {/* E + F. earnings | deductions */}
             <section className="mt-4 flex flex-col gap-4 md:flex-row">
-              <LinesTable title="Earnings" rows={earnings} totalLabel="Gross earnings" total={gross} fmt={fmt} />
-              <LinesTable title="Employee deductions" rows={deductions} totalLabel="Total deductions" total={totalDeductions} fmt={fmt} />
+              <LinesTable icon={<Wallet size={15} aria-hidden="true" />} title="Earnings" rows={earnings} totalLabel="Gross earnings"
+                total={gross} fmt={fmt} />
+              <LinesTable icon={<ShieldCheck size={15} aria-hidden="true" />} title="Employee deductions" rows={deductions}
+                totalLabel="Total deductions" total={totalDeductions} fmt={fmt} />
             </section>
 
             {/* G. net pay */}
-            <section className="mt-5 flex flex-col gap-1 bg-[#0B2A4A] px-5 py-4 text-white sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <p className="text-2xl font-extrabold">NET PAY</p>
-                <p className="text-[12px] opacity-85">Gross earnings − employee deductions</p>
+            <section className="mt-5 flex flex-col gap-2 rounded-[8px] px-5 py-4 text-white sm:flex-row sm:items-center" style={{ backgroundColor: NAVY }}>
+              <div className="flex items-center gap-3 sm:w-1/2 sm:border-r sm:border-[#3A5373]">
+                <Wallet size={28} aria-hidden="true" />
+                <div>
+                  <p className="text-2xl font-extrabold">NET PAY</p>
+                  <p className="text-[12px] text-[#C9D6E8]">Gross earnings − employee deductions</p>
+                </div>
               </div>
-              <p className="text-3xl font-extrabold tabular-nums text-[#E8731A]" aria-label={`Net pay ${fmt(net)}`}>{fmt(net)}</p>
+              <p className="text-3xl font-extrabold tabular-nums sm:w-1/2 sm:text-right" aria-label={`Net pay ${fmt(net)}`}>{fmt(net)}</p>
             </section>
-            <p className="mt-2 border-l-4 border-[#E8731A] bg-[#EEF4FA] px-3 py-2 text-[13px] font-bold text-[#0B2A4A]">
+            <p className="mt-2 border-l-4 bg-[#EEF3FA] px-3 py-2 text-[13px] font-bold" style={{ borderColor: ORANGE, color: NAVY }}>
               In words: {amountInWords(net)}
             </p>
 
             {/* H. employer contributions */}
             {employer.length > 0 && (
-              <section className="mt-5 border border-[#D6DEE8]">
-                <p className="bg-[#EEF4FA] px-3 py-2 text-[12px] font-bold uppercase text-[#0B2A4A]">Employer contributions — not deducted from net pay</p>
-                <table className="w-full text-[13px]">
-                  <tbody>
-                    {employer.map((r) => (
-                      <tr key={r.label} className="border-b border-[#D6DEE8]">
-                        <td className="px-3 py-1.5 font-semibold">{r.label}</td>
-                        <td className="px-3 py-1.5 text-right font-semibold tabular-nums">{fmt(r.amount)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                <p className="px-3 py-1.5 text-[11px] text-[#5B6B7F]">Employer costs are not employee earnings.</p>
+              <section className="mt-5">
+                <HeaderBar icon={Users} light>Employer contributions — not deducted from net pay</HeaderBar>
+                <div className="rounded-b-[8px] border border-t-0 border-[#D5DEEA]">
+                  <table className="w-full text-[13px]">
+                    <tbody>
+                      {employer.map((r) => (
+                        <tr key={r.label} className="border-b border-[#D5DEEA]">
+                          <td className="px-3 py-1.5 font-semibold">{r.label}</td>
+                          <td className="w-[28%] bg-[#FDEEE3] px-3 py-1.5 text-right font-semibold tabular-nums">{fmt(r.amount)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <p className="px-3 py-1.5 text-[11px] italic text-[#5B6B7F]">Employer costs are not employee earnings.</p>
+                </div>
               </section>
             )}
 
             {/* I. issuance */}
-            <footer className="mt-6 border-t border-[#E8731A] pt-2 text-center text-[11px] text-[#5B6B7F]">
-              <p>Issued by {companyName} · Powered by Zoiko Payroll</p>
+            <footer className="mt-6 border-t pt-2 text-center text-[11px] text-[#5B6B7F]" style={{ borderColor: ORANGE }}>
+              <PoweredBy text={`Issued by ${companyName} · Detailed statutory wage-slip data available in secure employee record`} />
               <p>Payslip {payslip.payslipNumber || `PS-${payslip.id}`}</p>
             </footer>
           </div>

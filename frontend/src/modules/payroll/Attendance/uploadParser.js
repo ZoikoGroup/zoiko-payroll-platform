@@ -659,6 +659,16 @@ export function parseAttendanceWorkbook(workbook, { employees, records, uploadMo
         if (otApproved === null) errors.push(problem("OT approved", `"${mapped.otApproved}" is not Y or N`));
         if (!rawStatus && !record.checkIn && !record.checkOut && !record.hours) notes.push("No status, times or hours: read as present");
         else if (rawStatus && !KNOWN_ATT_STATUS_VALUES.has(rawStatus)) notes.push(`"${String(mapped.status).trim()}" was read as present`);
+        // Bug 3 (2027-01-01): a worked row on a public holiday or weekly off is kept, saved as holiday / off-day work (never deducted).
+        if (record.status === "present" && record.date) {
+          const country = String(employeeLookup.find((e) => e.id === record.employeeId)?.country || "").trim().toUpperCase();
+          const onHoliday = typeof isHolidayFor === "function" && isHolidayFor(record.date, country);
+          const onWeeklyOff = !onHoliday && offDaysFor(country).includes(new Date(`${record.date}T00:00:00`).getDay());
+          if (onHoliday || onWeeklyOff) {
+            record.offDayWork = onHoliday ? "holiday" : "weekly_off";
+            notes.push(`${onHoliday ? "Public holiday" : "Weekly off"}: saved as ${onHoliday ? "holiday" : "off-day"} work (never deducted), paid as a normal working day. Set OT in Summary if this day should be paid extra.`);
+          }
+        }
         const empDateKey = `${record.employeeId || record.name}|${record.date}`;
         if (record.employeeId && record.date && seenEmpDatePairs.has(empDateKey)) {
           errors.push(problem("date", "Duplicate entry for this employee on this date"));

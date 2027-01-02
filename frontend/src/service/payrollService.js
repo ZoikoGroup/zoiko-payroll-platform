@@ -593,8 +593,10 @@ export const getRunStatusHistory = async (id) => api.get(`/api/payroll/runs/${id
 // A payslip next to the employee's previous payslip, line by line.
 export const getPayslipComparison = async (payslipId) => api.get(`/api/payroll/payslips/${payslipId}/comparison`);
 
-export const approveRun = async (id) => {
-  return await api.put(`/api/payroll/runs/${id}/approve`);
+// Moves a run one step on. expectedStatus (optional) = the status on screen: a run that has already moved on is
+// refused (409, errorCode RUN_STATUS_CHANGED) instead of being moved a second step by a double click or another tab.
+export const approveRun = async (id, expectedStatus) => {
+  return await api.put(`/api/payroll/runs/${id}/approve`, expectedStatus ? { expectedStatus } : undefined);
 };
 
 export const recalculateEmployeePayslip = async (runId, employeeId) => {
@@ -635,6 +637,16 @@ export const previewPayrollRun = async (employeeIds, country = "IN", periodStart
 // currently use, so all three agree on the same list.
 export const getPayrollHolidays = async (year, country) => {
   return await api.get("/api/payroll/holidays", { params: { ...(year ? { year } : {}), ...(country ? { country } : {}) } });
+};
+
+// Phase 5 (2027-01-01): per payroll country, holidays saved for the year and the official ones not in the list.
+export const getHolidayCoverage = async (year, country) => {
+  return await api.get("/api/payroll/holidays/coverage", { params: { year, ...(country ? { country } : {}) } });
+};
+
+// Adds only the official holidays with no row yet; existing holidays (and admin edits) never change.
+export const addOfficialHolidays = async (year, country) => {
+  return await api.post("/api/payroll/holidays/add-official", null, { params: { year, country } });
 };
 
 export const upsertPayrollHolidays = async (holidays, country) => {
@@ -961,10 +973,12 @@ export const getAttendanceBase = getEmployeeRoster;
 // Save attendance + compensation records for a pay period
 // `mode`: "overwrite" (default) replaces existing days; "fill_empty" keeps
 // days that already have a record. `reason` lands on the audit row.
-export const saveAttendanceRecords = async (records, { mode, reason, source } = {}) => {
+// `skipLocked`: days inside an Approved / Paid run are left out (listed in lockedSkipped) instead of refusing the whole save.
+export const saveAttendanceRecords = async (records, { mode, reason, source, skipLocked } = {}) => {
   return await api.post("/api/payroll/attendance/bulk", {
     records,
     ...(mode ? { mode } : {}),
+    ...(skipLocked ? { skip_locked: true } : {}),
     ...(reason ? { reason } : {}),
     ...(source ? { source } : {}),
   });
@@ -1044,14 +1058,14 @@ export const summariseAttendanceRecords = (records) => {
 // progress honestly.
 export const ATTENDANCE_SAVE_BATCH_SIZE = 500;
 
-export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTENDANCE_SAVE_BATCH_SIZE, onProgress, mode, reason, source } = {}) => {
+export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTENDANCE_SAVE_BATCH_SIZE, onProgress, mode, reason, source, skipLocked } = {}) => {
   const total = records.length;
-  const result = { saved: 0, skipped: 0, skippedDetails: [], records: [], overwritten: 0, skippedExisting: 0, recalculateRuns: [] };
+  const result = { saved: 0, skipped: 0, skippedDetails: [], records: [], overwritten: 0, skippedExisting: 0, recalculateRuns: [], lockedSkipped: [] };
   for (let i = 0; i < total; i += batchSize) {
     const batch = records.slice(i, i + batchSize);
     let res;
     try {
-      res = await saveAttendanceRecords(batch, { mode, reason, source });
+      res = await saveAttendanceRecords(batch, { mode, reason, source, skipLocked });
     } catch (err) {
       err.savedCount = result.saved;
       err.totalCount = total;
@@ -1065,6 +1079,14 @@ export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTE
       if (!result.recalculateRuns.some((r) => r.runId === run.runId)) result.recalculateRuns.push(run);
     }
     if (Array.isArray(res?.skippedDetails)) result.skippedDetails.push(...res.skippedDetails);
+    // One employee's locked days can span batches: add them up per employee and run.
+    for (const row of res?.lockedSkipped || []) {
+      const same = result.lockedSkipped.find((r) => r.employeeId === row.employeeId && r.runCode === row.runCode);
+      if (same) {
+        same.days += row.days;
+        same.message = row.message.replace(/: \d+ days? not saved\./, `: ${same.days} day${same.days === 1 ? "" : "s"} not saved.`);
+      } else result.lockedSkipped.push({ ...row });
+    }
     if (Array.isArray(res?.records)) result.records.push(...res.records);
     onProgress?.(Math.min(i + batch.length, total), total);
   }
@@ -1449,8 +1471,6 @@ export const EMPLOYEE_CATEGORY_LABELS = {
   part_time: "Part Time",
   intern: "Intern",
   contract: "Contract",
-  consultant: "Consultant",
-  freelancer: "Freelancer",
 };
 
 // ── Payroll Mail (SMTP send identity) ───────────────────────────────────
@@ -2353,6 +2373,42 @@ export const generateIeLiabilityPaymentRecord = async (payload) => {
   });
 };
 
+// NZ / IE / HK / AE forms P2 (2027-01-01): Ireland PSR, PRSI reconciliation and pension record per month; EDS per employee.
+const ieMonth = (path) => async (payload) =>
+  await api.post(`/api/payroll/ireland/reports/${path}`, {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateIePayrollSubmission = ieMonth("payroll-submission");
+export const generateIePrsiReconciliation = ieMonth("prsi-reconciliation");
+export const generateIePensionRecord = ieMonth("pension-record");
+export const generateIeEds = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/ireland/reports/eds", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
+// NZ / IE / HK / AE forms P3 (2027-01-01): New Zealand forms per month, ACC earnings per tax year, IR346K per employee.
+const nzMonth = (path) => async (payload) =>
+  await api.post(`/api/payroll/new-zealand/reports/${path}`, {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateNzEmploymentInformation = nzMonth("employment-information");
+export const generateNzIr348 = nzMonth("ir348");
+export const generateNzIr349 = nzMonth("ir349");
+export const generateNzKiwiSaverReconciliation = nzMonth("kiwisaver-reconciliation");
+export const generateNzAccEarnings = async (payload) =>
+  await api.post("/api/payroll/new-zealand/reports/acc-earnings", {
+    report_template_id: payload.reportTemplateId, year: payload.year,
+  });
+export const generateNzIr346k = async ({ reportTemplateId, employeeId }) =>
+  await api.post("/api/payroll/new-zealand/reports/ir346k", {
+    report_template_id: reportTemplateId, employee_id: employeeId,
+  });
+// NZ / IE / HK / AE forms P5 (2027-01-01): UAE pension contributions and health insurance register per month.
+const aeMonth = (path) => async (payload) =>
+  await api.post(`/api/payroll/uae/reports/${path}`, {
+    report_template_id: payload.reportTemplateId, year: payload.year, month: payload.month,
+  });
+export const generateAeGpssaPension = aeMonth("gpssa-pension");
+export const generateAeHealthRegister = aeMonth("health-register");
 export const generateIeRpnRecord = async (payload) => {
   return await api.post("/api/payroll/ireland/reports/rpn-record", {
     report_template_id: payload.reportTemplateId,
@@ -3244,6 +3300,13 @@ export const generateHkBir56a = (reportTemplateId, yearOfAssessment) =>
   api.post(`${HK}/reports/bir56a`, { report_template_id: reportTemplateId, year_of_assessment: yearOfAssessment });
 export const generateHkIr56b = (reportTemplateId, employeeId, yearOfAssessment) =>
   api.post(`${HK}/reports/ir56b`, { report_template_id: reportTemplateId, employee_id: employeeId, year_of_assessment: yearOfAssessment });
+// NZ / IE / HK / AE forms P4 (2027-01-01): IR56M per year of assessment; MPF enrolment and termination per month.
+export const generateHkIr56m = (reportTemplateId, yearOfAssessment) =>
+  api.post(`${HK}/reports/ir56m`, { report_template_id: reportTemplateId, year_of_assessment: yearOfAssessment });
+export const generateHkMpfEnrolment = ({ reportTemplateId, year, month }) =>
+  api.post(`${HK}/reports/mpf-enrolment`, { report_template_id: reportTemplateId, year, month });
+export const generateHkMpfTermination = ({ reportTemplateId, year, month }) =>
+  api.post(`${HK}/reports/mpf-termination`, { report_template_id: reportTemplateId, year, month });
 export const generateHkIr56Notification = (reportTemplateId, caseId) =>
   api.post(`${HK}/reports/ir56-notification`, { report_template_id: reportTemplateId, case_id: caseId });
 export const generateHkEmpfRemittance = (reportTemplateId, submissionId) =>
@@ -4336,6 +4399,29 @@ export const generateZaEmp501 = async (payload) => {
 };
 
 // IRP5 / IT3(a) for one employee and SARS tax year; the EMP601 / EMP701 register for a tax year.
+// Belgium statutory forms (Categories A and B, 2026 specimen pack; 2026-12-31).
+export const generateBeWhtRegister = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/wht-register", { report_template_id: reportTemplateId, year, month });
+export const generateBe274 = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/274", { report_template_id: reportTemplateId, year, month });
+export const generateBeOnssEmployee = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/onss-employee", { report_template_id: reportTemplateId, year, month });
+export const generateBeOnssEmployer = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/onss-employer", { report_template_id: reportTemplateId, year, month });
+export const generateBeSpecialContributions = async ({ reportTemplateId, year, month }) =>
+  await api.post("/api/payroll/belgium/forms/special-contributions", { report_template_id: reportTemplateId, year, month });
+export const generateBeDmfa = async ({ reportTemplateId, year, quarter }) =>
+  await api.post("/api/payroll/belgium/forms/dmfa", { report_template_id: reportTemplateId, year, quarter });
+export const generateBeOnssPayment = async ({ reportTemplateId, year, quarter }) =>
+  await api.post("/api/payroll/belgium/forms/onss-payment", { report_template_id: reportTemplateId, year, quarter });
+export const generateBe32510 = async ({ reportTemplateId, year }) =>
+  await api.post("/api/payroll/belgium/forms/325-10", { report_template_id: reportTemplateId, year });
+export const generateBeHolidayContribution = async ({ reportTemplateId, year }) =>
+  await api.post("/api/payroll/belgium/forms/holiday-contribution", { report_template_id: reportTemplateId, year });
+export const generateBe28110 = async ({ reportTemplateId, employeeId, taxYear }) =>
+  await api.post("/api/payroll/belgium/forms/281-10", {
+    report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,
+  });
 export const generateZaIrp5 = async ({ reportTemplateId, employeeId, taxYear }) =>
   await api.post("/api/payroll/south-africa/reports/irp5", {
     report_template_id: reportTemplateId, employee_id: employeeId, financial_year: taxYear,

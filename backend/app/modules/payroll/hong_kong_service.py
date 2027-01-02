@@ -4170,6 +4170,88 @@ def _hk_employer_values(db: Session, organization_id: int) -> tuple:
     }
 
 
+# NZ / IE / HK / AE forms P4 (2027-01-01): every HK form in the specimen layout - formDetails, formSections, the
+# checks as plain "Action needed" warnings (knownGaps retired) and the due date.
+def hk_bir56a_due_date(db: Session, ya: str) -> date:
+    """BIR56A / IR56B / IR56M: the pack's IRD reporting-timing rule (the return is issued in April after the year of
+    assessment and due one month later), as the seeded filing calendar. With no HK pack in force: 1 May."""
+    from app.modules.payroll.engine.jurisdictions.hong_kong import ird as hk_ird
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import year_of_assessment_bounds
+
+    end = year_of_assessment_bounds(ya)[1]
+    try:
+        return hk_ird.due_date("BIR56A", reporting_timing(db, end), ya=ya)
+    except Exception:                  # no pack / timing rows: the reports still generate (reports never block)
+        return date(end.year, 5, 1)
+
+
+def _hk_form(employer_values: dict, label: str, period: str, due, built: dict, id_keys=None) -> dict:
+    from app.modules.payroll import apac_me_reports as am
+
+    keys = id_keys or ("employer_ird_file_number", "employer_br_number")
+    channel = ("on the eMPF Platform" if "employer_empf_account" in keys
+               else "through IRD's Employer's Return e-Filing service (or on paper)")
+    return {"formDetails": service._apme_details(employer_values.get("employer_name"),
+                                                 am.hk_employer_ids(employer_values, keys), f"{label} - {period}",
+                                                 due or "Not recorded"),
+            "formSections": built["formSections"],
+            "validation": am.hk_employer_checks(employer_values, keys) + built["warnings"]
+                          + [am.hk_file_yourself(label, channel)],
+            "dueDate": _iso_date(due) if due else None}
+
+
+def _hk_employee_identity(employee) -> dict:
+    compliance = employee.compliance_fields or {}
+    raw = compliance.get("hkid") or compliance.get("passport_number")
+    return {"id": employee.id, "name": employee.name, "hkid": mask_identifier(raw) if raw else None,
+            "hkidOnFile": bool(raw)}
+
+
+def _hk_bir56a_form(db: Session, organization_id: int, employer_values: dict, employees: list, outcome: dict,
+                    ya: str) -> dict:
+    from app.modules.payroll import apac_me_reports as am
+
+    people = service._apme_people(db, organization_id, [e["employeeId"] for e in employees])
+    lines = [{**e, "employeeName": getattr(people.get(e["employeeId"]), "name", None) or f"Employee {e['employeeId']}",
+              "errors": [str(x.get("message") or x.get("code")) if isinstance(x, dict) else str(x)
+                         for x in e.get("validationErrors") or []]} for e in employees]
+    built = am.hk_bir56a_sections(employer_values, lines, float(_hk_dec(outcome.get("reportedTotal"))),
+                                  float(_hk_dec(outcome.get("committedPayrollGross"))), ya)
+    return _hk_form(employer_values, "BIR56A", ya, hk_bir56a_due_date(db, ya), built)
+
+
+def _hk_ir56b_built(employee, box_values: dict, reported: dict, mpf_employee, mpf_employer, relevant, ya: str) -> dict:
+    from app.modules.payroll import apac_me_reports as am
+
+    person = {**_hk_employee_identity(employee), "start": box_values.get("employment_start"),
+              "end": box_values.get("employment_end")}
+    return am.hk_ir56b_sections(person, {k: float(_hk_dec(v)) for k, v in reported.items()},
+                                {"employee": float(mpf_employee), "employer": float(mpf_employer),
+                                 "relevant": float(relevant)}, ya)
+
+
+def _hk_notice_built(employee, box_values: dict, case) -> dict:
+    from app.modules.payroll import apac_me_reports as am
+
+    return am.hk_notice_sections(case.form_type, _hk_employee_identity(employee), {
+        "eventDate": box_values.get("event_date"), "dueDate": box_values.get("due_date"), "status": case.status,
+        "reportedTotal": box_values.get("reported_total"), "periodStart": box_values.get("income_period_start"),
+        "periodEnd": box_values.get("income_period_end")}, {
+        "state": box_values.get("hold_state"), "amount": box_values.get("amount_withheld"),
+        "expiry": box_values.get("hold_statutory_expiry")}, date.today())
+
+
+def _hk_empf_form(db: Session, organization_id: int, employer_values: dict, members: list, submission) -> dict:
+    from app.modules.payroll import apac_me_reports as am, statutory_records
+
+    period = str(submission.contribution_period)
+    payments = statutory_records.active_records(db, organization_id, "HK_MPF_PAYMENT", period)
+    day = _iso_date(submission.contribution_day)
+    built = am.hk_empf_sections([dict(m) for m in members], payments, day, period)
+    return _hk_form(employer_values, "MPF remittance", period, submission.contribution_day, built,
+                    id_keys=("employer_empf_account",))
+
+
 def generate_hong_kong_bir56a(
     db: Session, organization_id: int, report_template_id: int, ya: str, actor_id: Optional[int] = None,
 ) -> GeneratedReport:
@@ -4224,11 +4306,7 @@ def generate_hong_kong_bir56a(
         "employees": employees,
         "totals": {"reportedTotal": outcome.get("reportedTotal"),
                    "committedPayrollGross": outcome.get("committedPayrollGross")},
-        "knownGaps": [
-            _HK_LAYOUT_DISCLOSURE,
-            "Per-employee IR56B details are reported on the per-employee HK_IR56B report, not on this "
-            "aggregate cover; this report carries the employee count and the reconciled total only.",
-        ],
+        **_hk_bir56a_form(db, organization_id, employer_values, employees, outcome, ya),
     }
     reconciliation = {
         **(outcome.get("reconciliation") or {}),
@@ -4348,14 +4426,8 @@ def generate_hong_kong_ir56b(
         "reportedIncome": reported,
         "caseId": case.id,
         "caseStatus": case.status,
-        "knownGaps": [
-            _HK_LAYOUT_DISCLOSURE,
-            "Reportable field labels are the pack's own IRD field keys; the certified field numbering and "
-            "the [G1] specialist sign-off over the earning-code catalogue mappings are still outstanding.",
-            "Identity is MASKED on this report (HK-022 / PCPD HR Code, the same rule the HK payslips apply): "
-            "the unmasked HKID is never written into a GeneratedReport, so the official IRD copy still has to "
-            "be produced from the employee record through the filing channel.",
-        ],
+        **_hk_form(employer_values, "IR56B", ya, hk_bir56a_due_date(db, ya), _hk_ir56b_built(
+            employee, box_values, reported, mpf_employee, mpf_employer, relevant_income, ya)),
     }
     report = _hk_write_report(db, organization_id, template, f"EMPLOYEE:{employee.id}:{ya}", rendered_data, ya, "ANNUAL",
                               actor_id, employee_id=employee.id)
@@ -4839,15 +4911,9 @@ def generate_hong_kong_ir56_notification(
         "caseId": case.id,
         "caseStatus": case.status,
         "eventDate": _iso_date(case.event_date),
+        **_hk_form(employer_values, case.form_type, case.year_of_assessment, case.due_date, _hk_notice_built(
+            employee, box_values, case)),
         "dueDate": _iso_date(case.due_date),
-        "knownGaps": [
-            _HK_LAYOUT_DISCLOSURE,
-            "The IR56G 'Additional' form flow (an employee who departs and later returns) is not modelled; "
-            "only the initial departure notification is produced.",
-            "Identity is MASKED on this report (HK-022 / PCPD HR Code): the unmasked HKID is never written "
-            "into a GeneratedReport, so the official IRD copy still has to be produced from the employee "
-            "record through the filing channel.",
-        ],
     }
     report = _hk_write_report(db, organization_id, template, f"CASE:{case.form_type}:{case.id}", rendered_data,
                               case.year_of_assessment, case.form_type, actor_id, employee_id=case.employee_id)
@@ -4914,14 +4980,7 @@ def generate_hong_kong_empf_remittance(
         "employees": members,
         "totals": totals,
         "validationErrors": submission.validation_errors or [],
-        "knownGaps": [
-            _HK_LAYOUT_DISCLOSURE,
-            "MPF voluntary contributions are NOT in the first release: only mandatory employer and "
-            "employee contributions are reported, and no voluntary-contribution subsystem exists. The "
-            "remittance statement keeps one line per contributing member, so voluntary amounts can be "
-            "added to that line later without changing the report's shape.",
-            "Identity is masked here; the unmasked value is never placed in a GeneratedReport.",
-        ],
+        **_hk_empf_form(db, organization_id, employer_values, members, submission),
     }
     report = _hk_write_report(db, organization_id, template,
                               f"SUBMISSION:{submission.contribution_period}:{submission.id}", rendered_data,
@@ -5126,6 +5185,119 @@ def generate_hong_kong_termination_statement(
                             employee_id=employee.id)
 
 
+
+
+# NZ / IE / HK / AE forms P4 (2027-01-01): IR56M, MPF enrolment and MPF termination (new Category A + B forms).
+def _hk_simple_report(db: Session, organization_id: int, template, employer_values: dict, box_values: dict,
+                      form: dict, scope_key: str, reporting_year: str, reporting_period: str, period: dict,
+                      actor_id) -> GeneratedReport:
+    component_snapshots, values = _hk_walk_report_components(db, template, {**employer_values, **box_values})
+    rendered = {"templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                                     "components": component_snapshots},
+                "employer": values, "period": period, **form}
+    return _hk_write_report(db, organization_id, template, scope_key, rendered, reporting_year, reporting_period,
+                            actor_id)
+
+
+def generate_hong_kong_ir56m(db: Session, organization_id: int, report_template_id: int, ya: str,
+                             actor_id: Optional[int] = None) -> GeneratedReport:
+    """IR56M (Category A): payments to persons other than employees for a year of assessment, from the payees
+    recorded under Statutory records (HK_IR56M_PAYEE)."""
+    from app.modules.payroll import apac_me_reports as am, statutory_records
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import year_of_assessment_bounds
+
+    template = _hk_active_template(db, report_template_id, "HK_IR56M")
+    _validate_hong_kong_ya(ya)
+    start, end = year_of_assessment_bounds(ya)
+    payees = statutory_records.active_records(db, organization_id, "HK_IR56M_PAYEE", ya.replace("/", "-"))
+    _company, employer_values = _hk_employer_values(db, organization_id)
+    built = am.hk_ir56m_sections(payees, ya)
+    form = _hk_form(employer_values, "IR56M", ya, hk_bir56a_due_date(db, ya), built)
+    return _hk_simple_report(
+        db, organization_id, template, employer_values,
+        {"employer_ya": ya, "payee_count": built["totals"]["payees"], "total_amount": built["totals"]["amount"]},
+        {**form, "yearOfAssessment": ya, "totals": built["totals"]}, f"PERIOD:{ya}:IR56M", ya, "ANNUAL",
+        {"reportingYear": ya, "periodStart": start.isoformat(), "periodEnd": end.isoformat()}, actor_id)
+
+
+def _hk_month(year: int, month: int) -> tuple:
+    if not 1 <= int(month) <= 12:
+        raise BadRequestException("Choose a month from 1 to 12.")
+    start = date(int(year), int(month), 1)
+    return start, add_months(start, 1) - timedelta(days=1), f"{int(year)}-{int(month):02d}"
+
+
+def _hk_people(db: Session, organization_id: int, on: date) -> list:
+    """Every Hong Kong employee with the statutory profile in force on `on` (None when none is recorded)."""
+    from app.core.authz.scopes import organization_scoped
+
+    employees = (organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.country_code == HK)
+                 .order_by(PayrollEmployee.name, PayrollEmployee.id).all())
+    return [(e, service.resolve_employee_statutory_profile(db, e.id, organization_id=organization_id, as_of=on))
+            for e in employees]
+
+
+def generate_hong_kong_mpf_enrolment(db: Session, organization_id: int, report_template_id: int, year: int,
+                                     month: int, actor_id: Optional[int] = None) -> GeneratedReport:
+    """MPF enrolment (Category B) for a month: every employee whose 60-day enrolment window is open in the month, with
+    the scheme recorded or the exemption held."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template = _hk_active_template(db, report_template_id, "HK_MPF_ENROLMENT")
+    start, end, key = _hk_month(year, month)
+    rows = []
+    for employee, profile in _hk_people(db, organization_id, end):
+        started = (getattr(profile, "hk_employment_continuity_start", None) or employee.date_of_joining)
+        if started is None:
+            continue
+        deadline = started + timedelta(days=59)          # the 60 days include the first day of employment
+        if started <= end and deadline >= start:
+            rows.append({"employeeId": employee.id, "employeeName": employee.name, "started": started.isoformat(),
+                         "deadline": deadline.isoformat(), "scheme": getattr(profile, "hk_mpf_scheme_ref", None),
+                         "exemption": getattr(profile, "hk_mpf_exemption_code", None)})
+    label = f"{start:%B %Y}"
+    built = am.hk_enrolment_sections(rows, label, end.isoformat())
+    _company, employer_values = _hk_employer_values(db, organization_id)
+    due = min((date.fromisoformat(r["deadline"]) for r in rows if r["scheme"] is None), default=end)
+    form = _hk_form(employer_values, "MPF enrolment", label, due, built, id_keys=("employer_empf_account",))
+    return _hk_simple_report(
+        db, organization_id, template, employer_values,
+        {"employee_count": built["totals"]["employees"], "overdue_count": built["totals"]["overdue"]},
+        {**form, "totals": built["totals"]}, f"PERIOD:{key}:MPF-ENROLMENT", str(year), key,
+        {"periodStart": start.isoformat(), "periodEnd": end.isoformat()}, actor_id)
+
+
+def generate_hong_kong_mpf_termination(db: Session, organization_id: int, report_template_id: int, year: int,
+                                       month: int, actor_id: Optional[int] = None) -> GeneratedReport:
+    """MPF termination of employment (Category B) for a month: each leaver's last day, reason and last contributions,
+    and the date to tell the trustee (the 10th of the next month)."""
+    from app.modules.payroll import apac_me_reports as am
+
+    template = _hk_active_template(db, report_template_id, "HK_MPF_TERMINATION")
+    start, end, key = _hk_month(year, month)
+    rows = []
+    for employee, profile in _hk_people(db, organization_id, end):
+        last_day = getattr(profile, "hk_termination_date", None) or employee.date_of_leaving
+        if last_day is None or not start <= last_day <= end:
+            continue
+        relevant = employer = own = Decimal("0")
+        for item, _run in _committed_hk_payslips(db, organization_id, start, end, employee_id=employee.id):
+            trace = item.hk_calculation_trace or {}
+            relevant += _hk_dec(((trace.get("mpf") or {}).get("currentPeriod") or {}).get("relevantIncome"))
+            employer += _hk_dec(item.employer_pension)
+            own += _hk_dec(item.employee_pension)
+        rows.append({"employeeId": employee.id, "employeeName": employee.name, "terminated": last_day.isoformat(),
+                     "reason": getattr(profile, "hk_termination_reason", None), "relevant": float(relevant),
+                     "employer": float(employer), "employee": float(own)})
+    notify_by = date(end.year + (end.month == 12), end.month % 12 + 1, 10)
+    label = f"{start:%B %Y}"
+    built = am.hk_mpf_termination_sections(rows, label, notify_by.isoformat())
+    _company, employer_values = _hk_employer_values(db, organization_id)
+    form = _hk_form(employer_values, "MPF termination", label, notify_by, built, id_keys=("employer_empf_account",))
+    return _hk_simple_report(
+        db, organization_id, template, employer_values, {"leaver_count": built["totals"]["leavers"]},
+        {**form, "totals": built["totals"]}, f"PERIOD:{key}:MPF-TERMINATION", str(year), key,
+        {"periodStart": start.isoformat(), "periodEnd": end.isoformat()}, actor_id)
 
 
 def _hk_pack_holidays(db: Session, year: int) -> List[dict]:

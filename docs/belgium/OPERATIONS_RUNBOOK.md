@@ -6,17 +6,23 @@ Kinds: **BLOCK** the calculation is refused · **EXCEPTION** the payslip is calc
 
 Logs: every block / refusal / filing state / reveal step is one `zoiko.belgium` log line `be.event {...}` with the code and internal ids only (`app/modules/payroll/belgium_observability.py`).
 
-102 codes. Owners: Authority / mandate holder (2); Engineering (not built — no workaround) (11); Org admin — employee statutory data (18); Org admin — organisation setup (11); Payroll operator (35); Super Admin content (Belgian specialist signs) (25).
+127 codes. Owners: Authority / mandate holder (2); Engineering (not built — no workaround) (11); Org admin — employee statutory data (20); Org admin — organisation setup (14); Payroll operator (53); Super Admin content (Belgian specialist signs) (27).
 
 | Code | Kind | Meaning | Likely cause | Owner | How to fix |
 |------|------|---------|--------------|-------|------------|
+| `BE_274_NOT_FILED` | WARNING | No form 274 of the year is prepared, so 325.10 cannot compare months. | Finprof filings not built. | Payroll operator | Filings & settlement: prepare the monthly 274s. |
+| `BE_274_QUARTERLY` | WARNING | The employer declares withholding tax quarterly. | Quarterly frequency. | Payroll operator | Check the month against the quarter's form 274. |
+| `BE_325_274_DIFFERENCE` | WARNING | A month's form 274 differs from the withholding payroll kept back. | A 274 built before a correction, or edited. | Payroll operator | Filings & settlement: correct that month's 274. |
 | `BE_ABSENCE_DIFFERENT_CAUSE` | EXCEPTION | Overlapping absence episodes with different causes. | Episodes recorded inconsistently. | Org admin — employee statutory data | Correct the absence episodes. |
 | `BE_ABSENCE_PAY_SHORT` | EXCEPTION | Guaranteed salary paid is short. | Input too low. | Payroll operator | Correct the absence pay. |
 | `BE_ABSENCE_PAY_UNVERIFIED` | EXCEPTION | Absence pay rule not verified. | Content unsigned. | Super Admin content (Belgian specialist signs) | Specialist signs; acknowledge meanwhile. |
 | `BE_ADVANCE_EXISTS` | REFUSAL | The month's ONSS advance is already recorded. | Duplicate notice. | Payroll operator | Correct the existing advance instead. |
 | `BE_AGREEMENT_INVALID` | BLOCK | The referenced collective agreement is invalid for the organisation. | Agreement of another organisation or withdrawn. | Org admin — organisation setup | Pick a valid agreement on the classification. |
 | `BE_BAND_NOT_FOUND` | BLOCK | No band covers the amount. | Gap in a band table. | Super Admin content (Belgian specialist signs) | Add the missing band; re-sign. |
+| `BE_BELCOTAX_NOT_BUILT` | WARNING | No 281.10 fiches are prepared for the income year. | Belcotax not built yet. | Payroll operator | After 31 December: Filings & settlement -> Belcotax. |
 | `BE_BENEFIT_IN_KIND_UNSUPPORTED` | BLOCK | Benefit in kind (company car …) valuation is not built (G-27). | Employee has a benefit in kind. | Engineering (not built — no workaround) | Escalate. |
+| `BE_BOX_CODES_PENDING` | WARNING | The 281.10 box codes are not loaded yet. | Verified Belcotax content pending. | Super Admin content (Belgian specialist signs) | Check the amounts against Belcotax-on-web before filing. |
+| `BE_BSSC_NOT_CALCULATED` | WARNING | The BSZB / CSSS is not calculated by payroll. | Settled on the tax assessment. | Payroll operator | Nothing to do on the form. |
 | `BE_BSSC_PENDING` | EXCEPTION | The special social security contribution is not computed (decision D7). | Every Belgian payslip carries it until the specialist decides. | Payroll operator | Acknowledge with a reason; settle the contribution outside the engine. |
 | `BE_CLASSIFICATION_MISSING` | BLOCK | No employment classification is in force. | Classification not recorded for the line. | Org admin — employee statutory data | Record the employment classification (joint committee, class); approve. |
 | `BE_CLASSIFICATION_NOT_ACTIVE` | BLOCK | The employment classification is not approved. | Classification left in Draft. | Org admin — employee statutory data | A second person approves it. |
@@ -25,6 +31,7 @@ Logs: every block / refusal / filing state / reveal step is one `zoiko.belgium` 
 | `BE_COMPONENT_UNMAPPED` | BLOCK | Platform pay has no ACTIVE Belgian component mapping (G-28). | New allowance added without mapping. | Org admin — organisation setup | Component mapping: map the platform component; approve. |
 | `BE_CONTENT_PENDING` | BLOCK | A content row the calculation needs is not signed (gate G1). | The Draft pack row is empty, unsourced or unsigned. | Super Admin content (Belgian specialist signs) | Console → Belgium → the row's tab: enter value + source, a second person signs. |
 | `BE_CONTRACT_UNSUPPORTED` | BLOCK | The contract type is not supported. | Contract outside the built scope. | Engineering (not built — no workaround) | Keep the employee out of Belgian payroll; escalate. |
+| `BE_CORRECTIONS_INCLUDED` | WARNING | Corrections paid in the month are in the employer total. | A correction payslip. | Payroll operator | See the original month's form for the lines. |
 | `BE_DECLARATION_INVALID` | BLOCK | A withholding declaration is invalid for the pay date. | Declaration withdrawn / overlapping. | Org admin — employee statutory data | Employee → declarations: correct and approve. |
 | `BE_DEMO_DIMONA_SIMULATED` | PREFLIGHT | Demo organisation: Dimona is simulated (never transmitted). | Staging demo only. | Payroll operator | Informational (demo). |
 | `BE_DEMO_FILING` | REFUSAL | A demo filing is never submitted or transmitted. | Demo organisation. | Payroll operator | Informational (demo). |
@@ -34,21 +41,31 @@ Logs: every block / refusal / filing state / reveal step is one `zoiko.belgium` 
 | `BE_DIMONA_NOT_SENT` | REFUSAL | Only a transmitted Dimona IN can be cancelled. | Cancel on a Draft. | Payroll operator | Rebuild the Draft instead. |
 | `BE_DIMONA_NO_LINE` | REFUSAL | The employee has no ACTIVE employment line to declare. | Classification missing. | Org admin — employee statutory data | Record and approve the classification. |
 | `BE_DIMONA_START_MISSING` | REFUSAL | The employment line has no contract start date. | Classification lacks the start date. | Org admin — employee statutory data | Record the contract start. |
+| `BE_DMFA_CODES_PENDING` | WARNING | The DmfA worker / remuneration codes are not loaded yet. | Verified ONSS content pending. | Super Admin content (Belgian specialist signs) | Check the codes in the ONSS portal before filing. |
 | `BE_EARNING_CLASS_CONFLICT` | BLOCK | An exceptional earning is also in the regular base (BE-011). | Conflicting earning treatments. | Super Admin content (Belgian specialist signs) | Correct the treatments; re-sign. |
 | `BE_EARNING_CLASS_MISSING` | BLOCK | No signed earning treatment for a paid component. | Earning classification row unsigned. | Super Admin content (Belgian specialist signs) | Console → Earning classification: decide and sign. |
 | `BE_EARNING_CLASS_REVIEW` | BLOCK | The earning treatment is REVIEW (never calculates, BE-006). | Specialist has not decided the treatment. | Super Admin content (Belgian specialist signs) | Decide the treatment and sign. |
+| `BE_EMPLOYER_CATEGORY_MISSING` | WARNING | The ONSS employer category is not recorded. | Registration incomplete. | Org admin — organisation setup | Belgium Compliance Centre -> Employer registration. |
 | `BE_EMPLOYER_CATEGORY_UNSUPPORTED` | BLOCK | The ONSS employer category is not supported. | A category outside the built scope. | Engineering (not built — no workaround) | Keep the employer out of Belgian payroll; escalate. |
+| `BE_EMPLOYER_ENTERPRISE_NUMBER_MISSING` | WARNING | The KBO / BCE enterprise number is not recorded. | Registration incomplete. | Org admin — organisation setup | Belgium Compliance Centre -> Employer registration. |
 | `BE_EMPLOYER_NOT_REGISTERED` | REFUSAL | No ACTIVE employer registration for the filing period. | Registration missing / not approved. | Org admin — organisation setup | Approve the registration. |
+| `BE_EMPLOYER_ONSS_NUMBER_MISSING` | WARNING | The ONSS employer number is not recorded. | Registration incomplete. | Org admin — organisation setup | Belgium Compliance Centre -> Employer registration. |
 | `BE_ENGINE_NOT_BUILT` | BLOCK | A Belgian calculation path that is not built was reached. | A feature outside the built scope. | Engineering (not built — no workaround) | Escalate; do not pay manually. |
 | `BE_FACT_MISSING` | BLOCK | A fact the resolver needs is not recorded. | A required profile / classification field is empty. | Org admin — employee statutory data | Complete the named field on the employee's Belgian record. |
 | `BE_FEATURE_BLOCKED` | BLOCK | The pack decides the feature is NOT_SUPPORTED. | An owner decision in the pack marks the case unsupported. | Super Admin content (Belgian specialist signs) | Review the decision (Owner decisions tab); keep the employee out of Belgian payroll. |
 | `BE_FILING_ALREADY_ANSWERED` | REFUSAL | The authority's response is recorded and immutable. | Second response entered. | Payroll operator | File a correction instead. |
 | `BE_FILING_ALREADY_SUBMITTED` | REFUSAL | Already submitted under another reference. | Duplicate submission. | Payroll operator | Use the recorded reference. |
+| `BE_FILING_NOT_BUILT` | WARNING | The filing behind a form (274, DmfA, 281.10) is not prepared yet. | Not built under Filings & settlement. | Payroll operator | Filings & settlement: prepare, approve and send it. |
 | `BE_FILING_NOT_SENT` | REFUSAL | Only a transmitted fiche is cancelled. | Cancel on a Draft. | Payroll operator | Rebuild the Draft instead. |
+| `BE_FILING_RECEIPT_MISSING` | WARNING | The filing is marked accepted without an authority receipt. | Receipt reference not recorded. | Payroll operator | Filings & settlement: record the authority's receipt reference. |
+| `BE_FILING_REJECTED` | WARNING | The authority rejected the filing. | Authority validation error. | Payroll operator | Correct and send it again (a correction, never an overwrite). |
 | `BE_FORMULA_INVALID` | BLOCK | A signed formula does not parse in the restricted grammar. | Content formula error. | Super Admin content (Belgian specialist signs) | Correct the formula row; re-sign. |
+| `BE_FORM_FILING_NOT_SENT` | WARNING | The filing is prepared but not sent. | Not approved / transmitted. | Payroll operator | Filings & settlement: approve (second person) and send it. |
+| `BE_FORM_INCOME_YEAR_OPEN` | WARNING | The income year is not over: the amounts so far. | Generated during the year. | Payroll operator | Generate again after 31 December. |
 | `BE_FREQUENCY_UNSUPPORTED` | BLOCK | The pay frequency is not supported (monthly only, G-11). | Employee set to weekly / bi-weekly pay. | Org admin — employee statutory data | Set the employee to Monthly pay. |
 | `BE_HOLIDAY_CATEGORY_TRANSITION` | EXCEPTION | The employee changed manual / white-collar this year. | Category change in the profile history. | Payroll operator | Review holiday pay split; acknowledge. |
 | `BE_HOLIDAY_FUND_MISMATCH` | EXCEPTION | Holiday fund amounts do not match. | Certificate vs ledger difference. | Payroll operator | Check the holiday certificate. |
+| `BE_HOLIDAY_NOTICE_NOT_RECORDED` | WARNING | ONSS's annual holiday notice is not recorded. | Notice not received or not entered. | Payroll operator | Filings & settlement: record the notice when it arrives. |
 | `BE_HOLIDAY_PAID_BY_FUND` | EXCEPTION | Manual worker holiday pay is paid by the holiday fund. | Holiday pay entered for a manual worker. | Payroll operator | Remove the holiday pay; the fund pays. |
 | `BE_HOLIDAY_PAY_SHORT` | EXCEPTION | Holiday pay is short of the computed due. | Input too low. | Payroll operator | Correct the holiday pay input. |
 | `BE_INCOME_YEAR_OPEN` | REFUSAL | Belcotax fiches are built after the income year closes. | Built too early. | Payroll operator | Build after 31 December. |
@@ -58,9 +75,14 @@ Logs: every block / refusal / filing state / reveal step is one `zoiko.belgium` 
 | `BE_MINIMUM_WAGE_BREACH` | EXCEPTION | Pay is below the applicable minimum — never auto-paid. | Salary under the sector / national minimum. | Org admin — employee statutory data | Correct the salary; acknowledge only with legal sign-off. |
 | `BE_MULTI_LINE_UNSUPPORTED` | BLOCK | Pay split across several employment lines is not modelled. | Employee has two active lines. | Engineering (not built — no workaround) | Keep one line; escalate. |
 | `BE_NEGATIVE_NET` | EXCEPTION | Net pay would be negative. | Deductions exceed pay this month. | Payroll operator | Review the inputs; acknowledge only with a recovery plan. |
+| `BE_NISS_MISSING` | WARNING | An employee on the form has no NISS / BIS. | Identifier not entered. | Org admin — employee statutory data | Employee -> Belgium statutory profile: add the NISS / BIS. |
 | `BE_NON_RESIDENT_UNSUPPORTED` | BLOCK | Non-resident withholding is not built. | Profile residency NON_RESIDENT. | Engineering (not built — no workaround) | Keep the employee out of Belgian payroll; escalate. |
+| `BE_NO_APPROVED_PAYROLL` | WARNING | No approved Belgium payroll was paid in the form's period. | Run still in Draft / Review, or nobody paid. | Payroll operator | Approve the run, then generate the form again. |
+| `BE_NO_BLUE_COLLAR` | WARNING | No blue-collar worker was paid in the year: no holiday contribution. | White-collar staff only. | Payroll operator | Nothing to do. |
 | `BE_NO_COMMITTED_PAYROLL` | REFUSAL | No committed Belgian payroll in the period. | Runs not approved yet. | Payroll operator | Approve the period's runs first. |
+| `BE_OBLIGATION_DIFFERS` | WARNING | The recorded obligation differs from the form's amount. | Advances deducted or a later correction. | Payroll operator | Check the obligation's components. |
 | `BE_OBLIGATION_NOT_PAID` | REFUSAL | Only a PAID obligation is reconciled. | Reconcile too early. | Payroll operator | Record the payment first. |
+| `BE_OBLIGATION_NOT_RECORDED` | WARNING | No obligation is recorded for the period. | Filing not prepared. | Payroll operator | Filings & settlement: prepare the filing; record the payment. |
 | `BE_OBLIGATION_RECONCILED` | REFUSAL | The obligation is reconciled. | Payment after reconciliation. | Payroll operator | Record a variance instead. |
 | `BE_ONSS_FACT_MISSING` | BLOCK | An employer fact selecting the ContributionType (closure-fund sector, workforce class, wage moderation) is missing or UNKNOWN. | Registration recorded without the fact. | Org admin — organisation setup | Employer registration: record the fact (an evidence reference is optional). |
 | `BE_ONSS_RATE_FILE_UNATTESTED` | BLOCK | The quarter's ONSS rate file is not attested as the genuine publication. | Registered but not yet attested. | Super Admin content (Belgian specialist signs) | A Super Admin other than the registrar attests the archived file. |
@@ -76,7 +98,9 @@ Logs: every block / refusal / filing state / reveal step is one `zoiko.belgium` 
 | `BE_OVERTIME_PREMIUM_SHORT` | EXCEPTION | The overtime premium paid is short. | Premium input too low. | Payroll operator | Correct the premium. |
 | `BE_OVERTIME_PREMIUM_UNVERIFIED` | EXCEPTION | The overtime premium rule is not verified. | Content unsigned. | Super Admin content (Belgian specialist signs) | Specialist signs; acknowledge meanwhile. |
 | `BE_PACK_MISSING` | BLOCK | No Active Belgian pack is in force on the pay date. | Pack still Draft, or the pay date is outside its window. | Super Admin content (Belgian specialist signs) | Complete G1-G7 and activate (runbook); check the run's pay date. |
+| `BE_PAYMENT_NOT_RECORDED` | WARNING | No payment is recorded for an amount due. | Payment not entered. | Payroll operator | Filings & settlement: record the payment with its bank reference. |
 | `BE_PAYMENT_REFERENCE_REUSED` | REFUSAL | A bank reference is reused with another amount. | Data entry error. | Payroll operator | Check the bank statement; use the right reference. |
+| `BE_PAYMENT_SHORT` | WARNING | Part of the amount due is still outstanding. | Part payment. | Payroll operator | Pay the balance and record it. |
 | `BE_PAYSLIP_BLOCKED` | PREFLIGHT | The employee's calculation is blocked in this run. | See the block on the payslip remarks. | Payroll operator | Fix the named block; regenerate. |
 | `BE_PAYSLIP_NO_SNAPSHOT` | REFUSAL | A Belgian payslip without its frozen calculation — no PDF. | Payslip from a failed / legacy generation. | Payroll operator | Recalculate the run. |
 | `BE_PAY_BASIS_UNSUPPORTED` | BLOCK | The pay basis is not supported. | Profile pay basis outside the scope. | Org admin — employee statutory data | Correct the worker profile's pay basis. |
@@ -108,6 +132,7 @@ Logs: every block / refusal / filing state / reveal step is one `zoiko.belgium` 
 | `BE_WAGE_NORM_WARNING` | WARNING | Pay increase may exceed the wage norm. | Large raise. | Payroll operator | Informational; HR confirms. |
 | `BE_WHT_FREQUENCY_UNKNOWN` | REFUSAL | The employer's withholding frequency is not recorded (BE-013). | Registration without the frequency. | Org admin — organisation setup | Employer registration: record MONTHLY / QUARTERLY. |
 | `BE_WHT_PERIOD_MISMATCH` | REFUSAL | The FinProf period does not match the employer frequency. | Monthly vs quarterly period. | Payroll operator | Build the matching period. |
+| `BE_WORKER_CATEGORY_MISSING` | WARNING | An employee has no worker class (blue- / white-collar). | Worker profile not recorded. | Org admin — employee statutory data | Employee -> Belgium statutory profile: record the worker category. |
 | `BE_WORKER_CATEGORY_UNSUPPORTED` | BLOCK | The worker category is not supported. | A category outside white-collar / manual. | Engineering (not built — no workaround) | Keep the employee out of Belgian payroll; escalate. |
 | `BE_WORKER_CODE_UNSUPPORTED` | BLOCK | The ONSS worker code is not supported. | Code outside the content list. | Super Admin content (Belgian specialist signs) | Correct the profile, or the specialist adds the code to the content. |
 | `BE_WORKING_TIME_LIMIT` | EXCEPTION | A working-time limit is exceeded. | Hours above the limit. | Payroll operator | Review the attendance; acknowledge with a reason. |

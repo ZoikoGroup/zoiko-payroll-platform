@@ -14,9 +14,9 @@ Saudi Arabia). Same shape as Mexico X4 (mexico_parallel_service).
     names an identifier, or a cell shaped like one (ID number, tax reference,
     passport, bank account), is refused and the value is never echoed back.
     Only the mapping, the file's SHA-256 and counts are kept, never the file.
-  * Every non-zero delta starts UNEXPLAINED; EXPLAINED needs a reason; ACCEPTED
-    needs someone other than the explainer. An import is accepted only by
-    someone other than its importer.
+  * Every non-zero delta starts UNEXPLAINED; EXPLAINED needs a reason; then it
+    can be ACCEPTED. Since 2026-12-31 (owner decision) one person may explain and
+    accept, and may accept their own import; who did each step stays recorded.
   * Whether a cycle is clean depends on the owner's materiality threshold
     (decision D-4, content row za_parallel_materiality_amount). While that row is
     empty no cycle is ever clean - Zoiko does not pick a tolerance.
@@ -239,7 +239,7 @@ def _clean(db: Session, imp, diffs) -> tuple:
                        "missing from the file")
     material = [d for d in diffs if d.status in OPEN_DIFFS and abs(Decimal(str(d.delta))) > threshold]
     if material:
-        return False, f"{len(material)} difference(s) above R{threshold} are not yet accepted by a second person"
+        return False, f"{len(material)} difference(s) above R{threshold} are not yet accepted"
     return True, None
 
 
@@ -294,8 +294,8 @@ def accept_za_parallel_difference(db: Session, org_id: int, diff_id: int, actor_
     row = _difference(db, org_id, diff_id)
     if row.status != "EXPLAINED":
         raise BadRequestException("Only an explained difference can be accepted.")
-    if actor_id is None or actor_id == row.explained_by_id:
-        raise BadRequestException("The explanation must be accepted by someone other than its author (four-eyes).")
+    if actor_id is None:
+        raise BadRequestException("A signed-in user is needed to accept a difference.")
     row.status, row.accepted_by_id, row.accepted_at = "ACCEPTED", actor_id, _now()
     db.flush()
     return za_parallel_summary(db, org_id, row.import_id)
@@ -305,8 +305,8 @@ def accept_za_parallel_import(db: Session, org_id: int, import_id: int, actor_id
     imp = _import(db, org_id, import_id)
     if imp.status != "OPEN":
         raise BadRequestException(f"The import is {imp.status}, not OPEN.")
-    if actor_id is None or actor_id == imp.created_by_id:
-        raise BadRequestException("A parallel cycle must be accepted by someone other than its importer (four-eyes).")
+    if actor_id is None:
+        raise BadRequestException("A signed-in user is needed to accept a parallel cycle.")
     summary = za_parallel_summary(db, org_id, import_id)
     if not summary["clean"]:
         raise BadRequestException(f"The cycle is not clean: {summary['reason']}.")

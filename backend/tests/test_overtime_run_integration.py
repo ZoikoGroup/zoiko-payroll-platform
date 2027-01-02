@@ -645,47 +645,164 @@ def _minimum(db, org, category="full_time", hours=4, required=None):
     db.info.pop("_short_day_policy", None)
 
 
-def test_short_day_choice_sets_what_the_day_costs(db, organization):
-    """A 3 h day on a 4 h minimum is a short day: no choice = paid in full with a warning; half = 0.5 day unpaid; unpaid = 1 day;
-    full = nothing. Raising the hours to the minimum ends the short day and its choice no longer counts."""
+def test_hours_worked_decide_the_day_and_an_admin_override_wins(db, organization):
+    """Half-day rule (2026-12-31), Full Time 8 h / minimum 4 h / 10 min grace: 8 h = full day, 6 h = half a day unpaid, 3 h (under the
+    minimum) = a whole day unpaid, all automatic. An admin override wins (full / half / unpaid); clearing it brings the rule back;
+    raising the hours to a full day ends the deduction."""
     import pytest
     from app.core.exceptions import BadRequestException
     from app.modules.payroll import short_days as S
     from app.modules.payroll.models import PayrollAttendanceRecord
     _minimum(db, organization)
-    e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 3), (date(2026, 1, 6), 8)])
+    e = _employee(db, organization)
+    _attend(db, organization, e, [(date(2026, 1, 5), 3), (date(2026, 1, 6), 8), (date(2026, 1, 7), 6)])
     listed = S.list_short_days(db, organization.id, PS, PE)
-    assert [(i["date"], i["workedMinutes"], i["minimumMinutes"], i["choice"]) for i in listed["items"]] == [("2026-01-05", 180, 240, None)]
-    assert listed["pending"] == 1 and listed["choiceRequired"] is False
+    assert [(i["date"], i["workedMinutes"], i["result"], i["unpaidDays"], i["choice"]) for i in listed["items"]] == [
+        ("2026-01-05", 180, "below_minimum", 1.0, None), ("2026-01-07", 360, "half", 0.5, None)]
+    assert listed["pending"] == 0 and listed["choiceRequired"] is False
+    assert listed["items"][0]["rule"] == "Full day: 8 h or more (10 min grace) · Half day: 4 h to under 8 h · Under 4 h: absent"
     row = _preview(db, organization, e)
-    assert row["unpaidLeaveDays"] == 0 and "1 short day" in row["shortDaysNote"]
-    for choice, unpaid in (("half", 0.5), ("unpaid", 1), ("full", 0)):
+    assert row["unpaidLeaveDays"] == D("1.5")
+    assert row["shortDaysNote"] == "Deducted from hours worked: 1 half day and 1 day below the half-day hours."
+    for choice, unpaid in (("full", D("0.5")), ("half", 1), ("unpaid", D("1.5")), (None, D("1.5"))):
         S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": choice}], "left early")
-        row = _preview(db, organization, e)
-        assert row["unpaidLeaveDays"] == unpaid and row["shortDaysNote"] is None, choice
-    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": "unpaid"}])
-    db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 5)).one().hours = "4"; db.commit()
-    assert _preview(db, organization, e)["unpaidLeaveDays"] == 0 and S.list_short_days(db, organization.id, PS, PE)["items"] == []
+        assert _preview(db, organization, e)["unpaidLeaveDays"] == unpaid, choice
+    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": "full"}])
+    assert "1 changed by an admin" in _preview(db, organization, e)["shortDaysNote"]
+    db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 5)).one().hours = "8"; db.commit()
+    assert _preview(db, organization, e)["unpaidLeaveDays"] == D("0.5")
+    assert [i["date"] for i in S.list_short_days(db, organization.id, PS, PE)["items"]] == ["2026-01-07"]
     with pytest.raises(BadRequestException):
         S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": "quarter"}])
 
 
-def test_short_day_choices_lock_with_the_run_and_can_be_required_before_approval(db, organization):
+def test_missing_clock_time_is_incomplete_until_decided(db, organization):
+    """Bug 2 (2027-01-01): a present day with only a check-in (or only a check-out) and no hours is Incomplete: not paid or deducted by
+    itself, listed in Day overrides as waiting for a decision, and deducted as the admin decides (or by the rule once the time is
+    entered). Both times, hours typed in, or plain "present" are never incomplete; today's open clock-in is not incomplete yet."""
+    from app.modules.payroll import attendance_calc as calc
+    from app.modules.payroll import short_days as S
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    e = _employee(db, organization)
+    for d, cin, cout in ((date(2026, 1, 7), "09:00", None), (date(2026, 1, 8), None, "18:00"), (date(2026, 1, 9), None, None)):
+        db.add(PayrollAttendanceRecord(organization_id=organization.id, employee_id=e.id, date=d, status="present", check_in=cin, check_out=cout))
+    db.commit()
+    listed = S.list_short_days(db, organization.id, PS, PE)
+    assert [(i["date"], i["result"], i["missingClock"], i["unpaidDays"]) for i in listed["items"]] == [
+        ("2026-01-07", "incomplete", "check_out", 0.0), ("2026-01-08", "incomplete", "check_in", 0.0)]
+    assert listed["incomplete"] == 2 and listed["choiceRequired"] is True
+    row = _preview(db, organization, e)
+    assert row["unpaidLeaveDays"] == 0
+    assert row["shortDaysNote"] == "2 days with a missing clock time not deducted: decide them in Attendance > Day overrides."
+    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-07", "choice": "half"},
+                                                    {"employeeId": e.id, "date": "2026-01-08", "choice": "unpaid"}], "no check-out")
+    assert _preview(db, organization, e)["unpaidLeaveDays"] == D("1.5")
+    assert S.list_short_days(db, organization.id, PS, PE)["incomplete"] == 0
+    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-07", "choice": None},
+                                                    {"employeeId": e.id, "date": "2026-01-08", "choice": None}])
+    db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 7)).one().hours = "5"; db.commit()
+    assert [(i["date"], i["result"]) for i in S.list_short_days(db, organization.id, PS, PE)["items"]] == [
+        ("2026-01-07", "half"), ("2026-01-08", "incomplete")]
+    rec = lambda **kw: PayrollAttendanceRecord(status="present", **kw)
+    assert calc.missing_clock(rec(check_in="09:00", check_out="17:00")) is None
+    assert calc.missing_clock(rec(check_in="09:00", hours="8")) is None
+    assert calc.missing_clock(rec()) is None
+    assert calc.missing_clock(PayrollAttendanceRecord(status="absent", check_in="09:00")) is None
+    day = date(2026, 1, 7)
+    assert calc.day_cell(rec(check_in="09:00"), day, today=date(2026, 1, 20))["code"] == "IN"
+    assert calc.day_cell(rec(check_in="09:00"), day, today=day)["code"] == "P", "today's open clock-in is not incomplete yet"
+
+
+def test_half_day_tick_and_off_days_follow_the_rule(db, organization):
+    """The admin's Half day tick is half a day unpaid whatever the hours; a short day worked on a weekly off is never deducted."""
+    from app.modules.payroll import short_days as S
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    e = _employee(db, organization)
+    _attend(db, organization, e, [(date(2026, 1, 5), 9), (date(2026, 1, 10), 2)])          # Mon 9 h, Sat 2 h
+    db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 5)).one().is_half_day = True; db.commit()
+    # The Saturday is holiday / off-day work (Bug 3): never deducted, so not in Day overrides.
+    assert [(i["date"], i["result"]) for i in S.list_short_days(db, organization.id, PS, PE)["items"]] == [("2026-01-05", "half")]
+    assert _preview(db, organization, e)["unpaidLeaveDays"] == D("0.5")
+
+
+def _save_day(db, org, emp, day, hours, off_day_pay=None):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import BulkAttendanceRequest
+    rec = {"employeeId": emp.id, "date": day.isoformat(), "status": "present", "hours": str(hours)}
+    if off_day_pay is not None:
+        rec["offDayPay"] = off_day_pay
+    return service.bulk_save_attendance(db, BulkAttendanceRequest(records=[rec]), org.id)
+
+
+def test_holiday_work_marked_ot_is_paid_as_a_full_or_half_day(db, organization):
+    """Bug 3 refactor (2027-01-01): work on a weekly off (Sat 10 Jan) or public holiday is Normal by default (nothing extra, and its hours
+    are never hourly overtime, daily or weekly). Marked OT - Full day in bulk attendance it earns one day's salary (monthly gross / 30),
+    OT - Half day half of that, on its own payslip line; never hours x the hourly rate."""
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    e = _employee(db, organization)                                            # 600000 a year = 50000 a month, 1666.67 a day
+    _attend(db, organization, e, [(date(2026, 1, d), 8) for d in range(5, 10)])   # Mon-Fri 8 h = a full 40 h week
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE,
+            weeklyOvertimeEnabled=True)
+    _save_day(db, organization, e, date(2026, 1, 10), 10)                      # Sat 10 h, not marked
+    row = _preview(db, organization, e)
+    assert _ot(row) == 0 and row["unpaidLeaveDays"] == 0, "off-day hours are never hourly overtime"
+    assert "Holiday / weekly-off work: 1 day: 1 normal working day." in row["shortDaysNote"]
+
+    _save_day(db, organization, e, date(2026, 1, 10), 10, "ot_full")
+    assert db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 10)).one().off_day_pay == "ot_full"
+    row = _preview(db, organization, e)
+    assert _ot(row) == D("1666.67")
+    assert row["overtimeCalculation"]["offDayOt"]["days"] == "1"
+    assert "Holiday / weekly-off OT (1 day × 1666.67)" in row["overtimeLabel"]
+    assert "Holiday / weekly-off work: 1 day: 1 OT full day = 1,666.67." in row["shortDaysNote"]
+
+    _save_day(db, organization, e, date(2026, 1, 10), 10, "ot_half")
+    _save_day(db, organization, e, date(2026, 1, 11), 5, "ot_full")             # Sun 5 h, full day as chosen by the admin
+    row = _preview(db, organization, e)
+    assert _ot(row) == D("2500.00")                                            # 1.5 days x 50000 / 30
+    assert "2 days: 1 OT full day, 1 OT half day = 2,500.00" in row["shortDaysNote"]
+    earnings, _deductions = service.payslip_line_items_coded({"basicPay": 1, "hra": 0, "specialAllowance": 0, "overtime": 2500.0,
+                                                              "overtimeCalculation": row["overtimeCalculation"]}, "IN")
+    assert [(code, label, amount) for code, label, amount in earnings if "overtime" in code] == [
+        ("off_day_overtime", "Holiday / weekly-off OT (1.5 days × 1666.67)", 2500.0)]
+
+    _save_day(db, organization, e, date(2026, 1, 9), 8, "ot_full")             # a working day: saved as normal
+    assert db.query(PayrollAttendanceRecord).filter_by(employee_id=e.id, date=date(2026, 1, 9)).one().off_day_pay == "normal"
+
+
+def test_holiday_work_ot_needs_overtime_on_and_is_locked_out_where_law_sets_the_rate(db, organization):
+    """OT - Full / Half day is refused while overtime is off in the Policy, and for ZA / AE (legal holiday rate); with overtime off
+    nothing extra is paid even for a day saved earlier as OT. Full / Half / Unpaid overrides are refused for such a day."""
     import pytest
-    from fastapi import HTTPException
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import short_days as S
+    e = _employee(db, organization)
+    _policy(db, organization, enabled=False, overtimeHourlyRates=RATE)
+    with pytest.raises(BadRequestException, match="Turn on overtime in Policy"):
+        _save_day(db, organization, e, date(2026, 1, 10), 8, "ot_full")
+    _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _save_day(db, organization, e, date(2026, 1, 10), 8, "ot_full")
+    assert _ot(_preview(db, organization, e)) == D("1666.67"), "the admin's OT choice is the approval"
+    with pytest.raises(BadRequestException, match="never deducted"):
+        S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-10", "choice": "unpaid"}])
+    _policy(db, organization, enabled=False)
+    assert _ot(_preview(db, organization, e)) == 0
+    za = _employee(db, organization, code="Z1", country="ZA")
+    _policy(db, organization, enabled=True)
+    with pytest.raises(BadRequestException, match="legal holiday rate"):
+        _save_day(db, organization, za, date(2026, 1, 10), 8, "ot_half")
+
+
+def test_day_overrides_lock_with_the_run_and_never_hold_approval(db, organization):
+    import pytest
     from app.core.exceptions import BadRequestException
     from app.modules.payroll import short_days as S
     _minimum(db, organization, required=True)
     e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 2)])
     run = _locked_run(db, organization, e, "Review", (PS, PE), code="SD-1")
-    assert S.list_short_days(db, organization.id, PS, PE)["choiceRequired"] is True
-    assert S.pending_for_run(db, run) == [(e.name, 1)]
-    from app.modules.payroll import service
-    with pytest.raises(HTTPException) as err:
-        service.advance_payroll_run_status(db, run.id, None, organization.id)
-    assert err.value.status_code == 409 and "need a choice before approval" in err.value.detail
-    S.decide_short_days(db, organization.id, None, [{"employeeId": e.id, "date": "2026-01-05", "choice": "half"}])
-    assert S.pending_for_run(db, run) == []
+    assert S.list_short_days(db, organization.id, PS, PE)["choiceRequired"] is False
+    assert S.pending_for_run(db, run) == [], "every deducted day already has a result: nothing waits for a choice"
     locked = _locked_run(db, organization, e, "Approved", (date(2026, 2, 1), date(2026, 2, 28)), code="SD-2")
     _attend(db, organization, e, [(date(2026, 2, 2), 1)])
     items = S.list_short_days(db, organization.id, date(2026, 2, 1), date(2026, 2, 28))["items"]
@@ -709,39 +826,36 @@ def _part_time(db, org, expected=4, minimum=2):
     db.info.pop("_short_day_policy", None)
 
 
-def test_working_hours_switch_decides_short_days(db, organization):
-    """A Part Time employee (4 h day, 2 h minimum) works 3 h. On Standard working day (8 h, minimum half = 4 h) it is a short day; on
-    Employee categories it is not. The standard minimum is the organisation's to set."""
+def test_working_hours_switch_decides_the_day(db, organization):
+    """A Part Time employee (4 h day, 2 h minimum) works 3 h. On Standard working day (8 h, minimum 4 h) that is under the minimum (a
+    whole day unpaid); on Employee categories it is a half day; with a 2 h 30 min standard minimum it is a half day."""
     from app.modules.payroll import short_days as S
     from app.modules.payroll.policy.schemas import PayrollPolicyUpdate
     from app.modules.payroll.policy.service import get_active_policy, update_policy
     _part_time(db, organization)
     e = _employee(db, organization, employment_type="part_time"); _attend(db, organization, e, [(date(2026, 1, 5), 3)])
-    items = S.list_short_days(db, organization.id, PS, PE)["items"]
-    assert [(i["date"], i["minimumMinutes"]) for i in items] == [("2026-01-05", 240)]
+    result = lambda: [(i["date"], i["result"], i["minimumMinutes"]) for i in S.list_short_days(db, organization.id, PS, PE)["items"]]
+    assert result() == [("2026-01-05", "below_minimum", 240)] and _preview(db, organization, e)["unpaidLeaveDays"] == 1
     _policy(db, organization, thresholdSource="category_hours")
-    assert S.list_short_days(db, organization.id, PS, PE)["items"] == []
-    assert _preview(db, organization, e)["shortDaysNote"] is None
+    assert result() == [("2026-01-05", "half", 120)] and _preview(db, organization, e)["unpaidLeaveDays"] == D("0.5")
     _policy(db, organization, thresholdSource="standard_day")
     update_policy(db, get_active_policy(db, organization.id).id, PayrollPolicyUpdate(standardMinimumMinutes=150), organization.id)
-    assert S.list_short_days(db, organization.id, PS, PE)["items"] == [], "3 h is above a 2 h 30 min standard minimum"
+    assert result() == [("2026-01-05", "half", 150)], "3 h is above a 2 h 30 min standard minimum"
 
 
-def test_run_preview_shows_hours_short_of_expected_and_never_deducts(db, organization):
-    """7 h on an 8 h standard day (above the 4 h minimum, beyond the 10 min grace) is 1 h short: shown on the preview, nothing deducted.
-    On Employee categories a Part Time employee working their own 4 h is not short."""
+def test_run_preview_deducts_half_days_and_the_switch_picks_the_hours(db, organization):
+    """7 h and 7 h 30 on an 8 h standard day (above the 4 h minimum, beyond the 10 min grace) are half days: 1 day unpaid, and the old
+    "hours short, not deducted" note is gone. A Part Time employee working 4 h: a half day on the 8 h standard day, a full day on
+    Employee categories (their own 4 h)."""
     e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 7), (date(2026, 1, 6), "7.5"), (date(2026, 1, 7), 8)])
     before = _preview(db, organization, e)
-    assert before["hoursShortfall"]["days"] == 2 and before["hoursShortfall"]["minutes"] == 90
-    assert before["hoursShortfall"]["source"] == "standard" and "not deducted" in before["hoursShortfall"]["note"]
-    assert before["unpaidLeaveDays"] == 0 and not before.get("attendanceDeduction")
+    assert before["hoursShortfall"] is None and before["unpaidLeaveDays"] == 1
+    assert before["shortDaysNote"] == "Deducted from hours worked: 2 half days."
     _part_time(db, organization)
     p = _employee(db, organization, code="O2", employment_type="part_time"); _attend(db, organization, p, [(date(2026, 1, 5), 4)])
-    assert _preview(db, organization, p)["hoursShortfall"] is not None                 # 4 h against the 8 h standard day
+    assert _preview(db, organization, p)["unpaidLeaveDays"] == D("0.5")                 # 4 h against the 8 h standard day
     _policy(db, organization, thresholdSource="category_hours")
-    assert _preview(db, organization, p)["hoursShortfall"] is None
-    row = _preview(db, organization, e)
-    assert row["hoursShortfall"]["source"] == "categories" and row["monthlyNet"] == before["monthlyNet"], "the switch never changes pay"
+    assert _preview(db, organization, p)["unpaidLeaveDays"] == 0 and _preview(db, organization, p)["shortDaysNote"] is None
 
 
 def test_weekly_overtime_on_the_standard_day_ignores_category_weekly_hours():

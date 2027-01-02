@@ -12,6 +12,11 @@ import { beDeductionRows, beEmployerLines, beObligationLines } from "../PayRollR
 import { getPayslipById } from "../../../service/payrollService";
 import MexicoRecibo from "./MexicoRecibo";
 import IndiaPayslipView from "./IndiaPayslipView";
+import UKPayslipView from "./UKPayslipView";
+import USPayslipView from "./USPayslipView";
+import { organisationLogo } from "./payslipBranding";
+import { OrgIdentity, PoweredBy } from "./PayslipIdentity";
+import { useOptionalOrganization } from "../../../context/OrganizationContext";
 
 const printStyles = `
 @media print {
@@ -82,6 +87,7 @@ const ukDate = (iso) => {
 
 export default function PayslipStub({ payslip, onClose, currencyCode = "INR", company = null }) {
   const [traceOpen, setTraceOpen] = useState(false);
+  const org = useOptionalOrganization()?.organization || null;
   // UK: tax code/basis, NI category, tax period, employer refs and
   // year-to-date totals come from the single-payslip API (ukPayslip).
   const [ukDetails, setUkDetails] = useState(null);
@@ -113,6 +119,14 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
   // India (ZP-IN-PSL-001): its own payslip, the same zones and figures as the India PDF. A blocked payslip keeps the view below.
   if (String(payslip.country || payslip.countryCode || "").toUpperCase() === "IN" && payslip.status !== "Failed") {
     return <IndiaPayslipView payslip={payslip} onClose={onClose} company={company} />;
+  }
+  // United Kingdom (ZP-UK-PSL-001): its own payslip, the same zones and figures as the UK PDF. A blocked payslip keeps the view below.
+  if (isUk && payslip.status !== "Failed") {
+    return <UKPayslipView payslip={payslip} onClose={onClose} company={company} />;
+  }
+  // United States (ZP-US-PSL-001): its own earnings statement, the same zones and figures as the US PDF. A blocked payslip keeps the view below.
+  if (String(payslip.country || payslip.countryCode || "").toUpperCase() === "US" && payslip.status !== "Failed") {
+    return <USPayslipView payslip={payslip} onClose={onClose} company={company} />;
   }
 
   const companyName = company?.name?.trim() || "Company name not set";
@@ -305,6 +319,10 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
         <div className="ps-inner relative bg-surface rounded-[18px] shadow-[0_24px_48px_rgba(0,0,0,0.15)] w-full max-w-4xl max-h-[90vh] overflow-auto">
           {/* HEADER */}
           <div className="bg-brand-navy-deep px-8 py-5 text-white flex items-center justify-between rounded-t-[18px]">
+            {/* The organisation's own logo (or initials badge), the same as the PDF; Zoiko Payroll only as "Powered by". */}
+            <div className="flex min-w-0 items-center gap-4">
+              <OrgIdentity companyName={companyName} logo={organisationLogo(org)} color="#1e3a8a" onDark showName={false}
+                badgeClass="h-14 w-14 text-xl" logoClass="h-12 max-w-[160px]" />
             <div>
               <p className="text-2xl font-extrabold tracking-tight">{companyName}</p>
               <p className="text-[13px] opacity-80 mt-1">{companyAddress}</p>
@@ -313,6 +331,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
                   Employer PAYE ref: {ukDetails?.payeReference || "\u2014"} · Accounts Office ref: {ukDetails?.accountsOfficeReference || "\u2014"}
                 </p>
               )}
+            </div>
             </div>
             <div className="flex items-center gap-2">
               {chSnapshot?.trace && (
@@ -613,6 +632,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
                   Keep this payslip — you may need it as proof of income. Questions about your tax code: HMRC, gov.uk/tax-codes.
                 </p>
               )}
+              <div className="text-[11px] text-foreground-muted"><PoweredBy text={`Issued by ${companyName}`} /></div>
               <p className="text-[11px] text-foreground-muted">This is a computer-generated payslip and does not require a signature.</p>
             </div>
           </div>

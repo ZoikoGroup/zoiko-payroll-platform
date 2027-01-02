@@ -1,6 +1,6 @@
 {
-  "description": "Weekly pay is not certified in v1.",
-  "source": "ZP-ZA-ENG-001 v1.0 (22 Sep 2026) \u00a71 (monthly baseline).",
+  "description": "Weekly pay (owner decision 2026-12-31): R12,000 a week is R624,000 a year -> R125,599 + 36% x R93,800 = R159,367 - R17,820 = R141,547 / 52 = PAYE R2,722.06; UIF 1% of the weekly ceiling R4,087.38 (R17,712 x 12 / 52) = R40.87; SDL 1% = R120.00.",
+  "source": "ZP-ZA-ENG-001 v1.0 \u00a72-\u00a74 (annual tables / 52); owner decision 2026-12-31.",
   "context": {
     "country": "ZA",
     "pay_frequency": "Weekly",
@@ -442,6 +442,11 @@
       }
     ]
   },
-  "expected_blocked_key": "pay_frequency",
-  "expected": {}
+  "expected": {
+    "tds": "2722.06",
+    "employee_esi": "40.87",
+    "employer_esi": "40.87",
+    "employer_payroll_tax": "120.00",
+    "net_pay": "9237.07"
+  }
 }

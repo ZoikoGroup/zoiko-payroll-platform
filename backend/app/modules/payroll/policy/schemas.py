@@ -162,6 +162,14 @@ class PayrollPolicyResponse(BaseModel):
 
     employee_categories: List[EmployeeCategoryResponse] = Field(default_factory=list, alias="employeeCategories")
     leave_rules: List[LeaveRuleResponse] = Field(default_factory=list, alias="leaveRules")
+
+    @field_validator("employee_categories", mode="before")
+    @classmethod
+    def _drop_retired_categories(cls, value):
+        """Consultant and Freelancer (retired 2026-12-31) are never shown, even when an older policy still has their rows."""
+        from app.modules.payroll.policy.service import RETIRED_CATEGORIES
+        get = lambda c: c.get("category") if isinstance(c, dict) else getattr(c, "category", None)
+        return [c for c in (value or []) if get(c) not in RETIRED_CATEGORIES]
     overtime_rule: Optional[OvertimeRuleResponse] = Field(None, alias="overtimeRule")
     integrations: List[IntegrationResponse] = Field(default_factory=list)
     allowance_components: List[AllowanceComponentResponse] = Field(default_factory=list, alias="allowanceComponents")

@@ -121,3 +121,30 @@ export function mergeAttendanceMissing(prev, checkedIds, report) {
   if (report?.required) for (const row of report.missing || []) next[row.employeeId] = row;
   return next;
 }
+
+// Calculation status of one row while the batched preview runs (2026-12-31): Pending (waiting for its batch),
+// Calculating (its batch is with the server) or Failed (its batch / the whole preview failed), instead of "Not
+// calculated" for everyone while the server is still working. Returns (id) => { status, message } | null; null = the
+// row has its figures, or it was not part of this calculation (an unticked employee).
+//   progress: { ids, calculatingIds, failedIds } of the running preview; failedBatches: [{ ids, message }] of the
+//   preview so far / the finished one; previewFailed: the whole preview failed (message = its reason).
+export function calculationStatusOf({ loading, progress, failedBatches, previewFailed, failedMessage, selectedIds } = {}) {
+  const failed = new Map();
+  for (const batch of failedBatches || []) {
+    for (const id of batch.ids || []) failed.set(String(id), batch.message || null);
+  }
+  if (loading) {
+    for (const id of progress?.failedIds || []) if (!failed.has(String(id))) failed.set(String(id), null);
+  }
+  const calculating = new Set((loading ? progress?.calculatingIds || [] : []).map(String));
+  const waiting = new Set((loading ? progress?.ids || [] : []).map(String));
+  const selected = new Set((selectedIds || []).map(String));
+  return (id) => {
+    const key = String(id);
+    if (failed.has(key)) return { status: "failed", message: failed.get(key) };
+    if (calculating.has(key)) return { status: "calculating", message: null };
+    if (waiting.has(key)) return { status: "pending", message: null };
+    if (!loading && previewFailed && selected.has(key)) return { status: "failed", message: failedMessage || null };
+    return null;
+  };
+}

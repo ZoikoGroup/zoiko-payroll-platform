@@ -494,3 +494,339 @@ def test_the_new_schema_keys_are_catalogued_and_pending_by_default():
         assert c.SLAB_SPECS[key]["fields"] == ("name", "effectiveFrom")
     assert bf.RENDERERS == {}                                  # no official mapping is supplied (G-08)
     assert isinstance(bf.adapter_for("ONSS"), bf.UncertifiedAdapter)
+
+
+# ── Belgium statutory forms P1 (2026-12-31): the readers every Category A / B form uses ──────────────────────────
+def test_belgium_form_readers_show_the_committed_ledger_and_say_where_to_fix(world):
+    from app.modules.payroll import belgium_statutory_forms as bsf
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollBeAccumulatorEntry
+
+    w = world
+    run = _run(w)
+    assert service._be_form_rows(w.db, w.org, date(2026, 3, 1), date(2026, 3, 31)) == []   # nothing before approval
+    _approve(w, run)
+    rows = service._be_form_rows(w.db, w.org, date(2026, 3, 1), date(2026, 3, 31))
+    assert [r["employeeId"] for r in rows] == [w.employee.id]
+    row = rows[0]
+    ledger = {}
+    for e in w.db.query(PayrollBeAccumulatorEntry).filter_by(organization_id=w.org, employee_id=w.employee.id).all():
+        ledger[e.accumulator] = ledger.get(e.accumulator, 0.0) + float(e.amount)
+    for key in ("WITHHOLDING", "ONSS_EMPLOYEE", "ONSS_EMPLOYER_BASE"):
+        assert row["ledger"][key] == pytest.approx(ledger[key])          # the form reads the ledger, never recomputes
+    assert row["gross"] == pytest.approx(1000) and row["employerTotal"] > 0 and not row["manual"]
+    assert NISS not in str(row)                                           # masked only (none on file here)
+    assert bsf.employee_checks([row])[0]["code"] == "BE_NISS_MISSING"
+    assert service._be_form_rows(w.db, w.org, date(2026, 4, 1), date(2026, 4, 30)) == []
+
+    employer = service._be_form_employer(w.db, w.org, date(2026, 3, 31))
+    assert employer["registered"] and employer["enterpriseNumber"]
+    missing = bsf.employer_checks({"registered": True, "enterpriseNumber": None, "onssNumberMasked": "X"})
+    assert [m["fix"] for m in missing] == ["compliance"]
+    assert bsf.employer_checks({"registered": False})[0]["fix"] == "compliance"
+    who = bsf.employee_checks([{**row, "identifierMasked": None}])
+    assert who[0]["fix"] == "employee" and who[0]["employees"][0]["id"] == w.employee.id
+
+    status, receipt, warnings = bsf.filing_status(None, "form 274", "March 2026")
+    assert status == "Not filed" and receipt == bsf.NOT_RECORDED and warnings[0]["fix"] == "filings"
+    status, _r, warnings = bsf.filing_status({"status": "ACCEPTED", "receiptRef": None}, "DmfA", "Q1 2026")
+    assert "receipt not recorded" in status and warnings                 # never "filed" without a receipt
+    assert bsf.filing_status({"status": "ACCEPTED", "receiptRef": "R-1"}, "DmfA", "Q1 2026")[2] == []
+
+    assert bsf.rule_due("274", 2026, 12) == date(2027, 1, 15)
+    assert bsf.rule_due("DMFA", 2026, 4) == date(2027, 1, 31) and bsf.rule_due("DMFA", 2026, 1) == date(2026, 4, 30)
+    assert bsf.rule_due("325_10", 2027) == date(2028, 2, 29)
+    due, sourced = service._be_form_due(w.db, "FINPROF", "2026-03", bsf.rule_due("274", 2026, 3))
+    assert due == date(2026, 4, 15) and not sourced and bsf.due_note(sourced)[0]["code"] == "DUE_DATE_FROM_RULE"
+
+
+def test_belgium_due_dates_are_seeded_once_without_a_source(db):
+    from scripts import seed_statutory_report_templates as seed
+
+    rows = seed.be_filing_calendar_2026_2027()
+    assert len(rows) == 2 * (12 * 2 + 4 * 2 + 2)
+    assert ("BE_274", "2026-03", "March 2026", date(2026, 4, 15)) in rows
+    assert ("BE_DMFA", "2026Q4", "Q4 2026 (October - December)", date(2027, 1, 31)) in rows
+    from app.modules.payroll.models import StatutoryFilingCalendar
+
+    seed.seed_belgium(db)
+    first = db.query(StatutoryFilingCalendar).filter_by(jurisdiction_country="BE").count()
+    seed.seed_belgium(db)
+    assert db.query(StatutoryFilingCalendar).filter_by(jurisdiction_country="BE").count() == first == len(rows)
+    # No source document: the Belgium filing pipeline does not use a date until a Super Admin attaches its source.
+    assert {r.source_document_id for r in db.query(StatutoryFilingCalendar).filter_by(jurisdiction_country="BE")} == {None}
+    assert _bf().due_on(db, "FINPROF", "2026-03") == (None, _bf().UNSOURCED)
+
+
+def _active_be_form(db, report_type):
+    from app.modules.payroll import service
+    from scripts.seed_statutory_report_templates import BE_FORM_YEAR, _be_form_templates, _seed_template
+    from tests.test_report_templates import _make_user
+
+    (key, t), = [(k, v) for k, v in _be_form_templates().items() if v["report_type"] == report_type]
+    template = _seed_template(db, template_key=key, name=t["name"], report_type=report_type, country="BE",
+                              reporting_year=BE_FORM_YEAR, document_scope=t["scope"], components=t["components"])
+    creator = _make_user(db, f"creator_{report_type.lower()}@test.example.com")
+    approver = _make_user(db, f"approver_{report_type.lower()}@test.example.com")
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _form_section(report, key):
+    return next(s for s in report.rendered_data["formSections"] if s["key"] == key)
+
+
+def _ledger_total(w, *accumulators):
+    from app.modules.payroll.models import PayrollBeAccumulatorEntry
+
+    return sum(float(e.amount) for e in w.db.query(PayrollBeAccumulatorEntry).filter(
+        PayrollBeAccumulatorEntry.organization_id == w.org, PayrollBeAccumulatorEntry.accumulator.in_(accumulators)))
+
+
+# ── Belgium forms P2: withholding register and form 274 ──────────────────────
+def test_belgium_withholding_register_and_274_show_what_payroll_withheld(world):
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    withheld = _ledger_total(w, "WITHHOLDING", "WITHHOLDING_EXCEPTIONAL")
+    assert withheld > 0
+
+    register = service.generate_be_wht_register(w.db, w.org, _active_be_form(w.db, "BE_WHT_REGISTER").id, 2026, 3,
+                                                actor_id=w.a)
+    table = _form_section(register, "employees")["rows"]
+    assert [r["employeeName"] for r in table] == ["White Collar", "Total"]
+    assert table[0]["withheld"] == pytest.approx(withheld) and table[-1]["withheld"] == pytest.approx(withheld)
+    assert register.rendered_data["employerTotals"]["total_withholding"] == pytest.approx(withheld)
+    codes = {v["code"] for v in register.rendered_data["validation"]}
+    assert "BE_NISS_MISSING" in codes and "DUE_DATE_FROM_RULE" in codes
+    assert register.rendered_data["dueDate"] == "2026-04-15"
+
+    template = _active_be_form(w.db, "BE_274")
+    form = service.generate_be_274(w.db, w.org, template.id, 2026, 3, actor_id=w.a)
+    rows = {r["key"]: r["value"] for r in _form_section(form, "status")["rows"]}
+    assert rows["amountDue"] == pytest.approx(withheld) and rows["filing"] == "Not filed"
+    assert rows["paid"] == "Not recorded"
+    fixes = {v["code"]: v.get("fix") for v in form.rendered_data["validation"]}
+    assert fixes["BE_FILING_NOT_BUILT"] == "filings"
+    assert fixes["BE_WHT_FREQUENCY_UNKNOWN"] == "compliance"     # form incomplete until recorded
+    total = _form_section(form, "declaration")["rows"][-1]
+    assert total["total"] and total["withheld"] == pytest.approx(withheld)
+
+    _registration(w).withholding_declaration_frequency = "MONTHLY"
+    w.db.commit()
+    _bf().build_be_withholding(w.db, w.org, "2026-03", None, w.a)          # prepared under Filings & settlement
+    w.db.commit()
+    again = service.generate_be_274(w.db, w.org, template.id, 2026, 3, actor_id=w.a)
+    rows = {r["key"]: r["value"] for r in _form_section(again, "status")["rows"]}
+    assert rows["filing"].startswith("Prepared") and rows["receipt"] == "Not recorded"   # never "filed" without receipt
+    assert "BE_FORM_FILING_NOT_SENT" in {v["code"] for v in again.rendered_data["validation"]}
+    assert rows["paid"] == 0 and rows["outstanding"] == pytest.approx(withheld)
+    assert "BE_PAYMENT_NOT_RECORDED" in {v["code"] for v in again.rendered_data["validation"]}
+    w.db.refresh(form)
+    assert form.status == "Superseded"                                    # the same month generated again replaces it
+
+    empty = service.generate_be_274(w.db, w.org, template.id, 2026, 5, actor_id=w.a)
+    assert "BE_NO_APPROVED_PAYROLL" in {v["code"] for v in empty.rendered_data["validation"]}
+
+
+# ── Belgium forms P3: 281.10 per employee and 325.10 ─────────────────────────
+def test_belgium_281_10_and_325_10_follow_the_ledger_and_belcotax(world):
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    withheld = _ledger_total(w, "WITHHOLDING", "WITHHOLDING_EXCEPTIONAL")
+    onss = _ledger_total(w, "ONSS_EMPLOYEE")
+
+    template = _active_be_form(w.db, "BE_281_10")
+    fiche = service.generate_be_281_10(w.db, w.org, template.id, w.employee.id, "2026", actor_id=w.a)
+    rows = {r["key"]: r["value"] for s in fiche.rendered_data["formSections"] for r in s["rows"]
+            if s["kind"] == "rows"}
+    assert rows["withholding"] == pytest.approx(withheld) and rows["onssEmployee"] == pytest.approx(onss)
+    assert rows["gross"] == pytest.approx(1000) and rows["fiche"] == "Not filed" and rows["version"] == "-"
+    assert fiche.rendered_data["employees"][0]["values"]["withholding"] == pytest.approx(withheld)
+    assert fiche.rendered_data["dueDate"] == "2027-02-28"
+    codes = {v["code"] for v in fiche.rendered_data["validation"]}
+    assert {"BE_BOX_CODES_PENDING", "BE_FILING_NOT_BUILT"} <= codes
+
+    _bf().build_be_belcotax(w.db, w.org, 2026, None, w.a, today=date(2027, 1, 10))   # prepared after the year
+    w.db.commit()
+    fiche = service.generate_be_281_10(w.db, w.org, template.id, w.employee.id, "2026", actor_id=w.a)
+    rows = {r["key"]: r["value"] for s in fiche.rendered_data["formSections"] for r in s["rows"]
+            if s["kind"] == "rows"}
+    assert rows["fiche"].startswith("Prepared") and rows["version"] == "Version 1 (original)"
+
+    summary_template = _active_be_form(w.db, "BE_325_10")
+    summary = service.generate_be_325_10(w.db, w.org, summary_template.id, 2026, actor_id=w.a)
+    control = {r["key"]: r["value"] for r in _form_section(summary, "control")["rows"]}
+    assert control["fiches"] == 1 and control["withholding"] == pytest.approx(withheld)
+    assert control["belcotax"] == "1 prepared"
+    march = next(r for r in _form_section(summary, "months")["rows"] if r["month"] == "March 2026")
+    assert march["withheld"] == pytest.approx(withheld) and march["declared"] == "Not filed"
+    assert "BE_274_NOT_FILED" in {v["code"] for v in summary.rendered_data["validation"]}
+
+    _registration(w).withholding_declaration_frequency = "MONTHLY"
+    w.db.commit()
+    filing, _obligations = _bf().build_be_withholding(w.db, w.org, "2026-03", None, w.a)
+    filing.payload = {**filing.payload, "totalWithheld": "1.00"}            # a 274 that differs from payroll
+    w.db.commit()
+    summary = service.generate_be_325_10(w.db, w.org, summary_template.id, 2026, actor_id=w.a)
+    march = next(r for r in _form_section(summary, "months")["rows"] if r["month"] == "March 2026")
+    assert march["declared"] == "1.00"
+    diff = [v for v in summary.rendered_data["validation"] if v["code"] == "BE_325_274_DIFFERENCE"]
+    assert diff and diff[0]["fix"] == "filings"
+
+
+# ── Belgium forms P4: employee ONSS, employer ONSS, special contributions ───
+def test_belgium_onss_forms_show_the_declared_contributions(world):
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    employee_onss = _ledger_total(w, "ONSS_EMPLOYEE")
+    base = _ledger_total(w, "ONSS_EMPLOYEE_BASE")
+
+    emp = service.generate_be_onss_employee(w.db, w.org, _active_be_form(w.db, "BE_ONSS_EMPLOYEE").id, 2026, 3,
+                                            actor_id=w.a)
+    row = _form_section(emp, "employees")["rows"][0]
+    assert row["employeeOnss"] == pytest.approx(employee_onss) and row["base"] == pytest.approx(base)
+    assert row["basis"] == "Standard" and row["workerClass"] == "White-collar"
+    assert row["contribution"] == pytest.approx(employee_onss + row["socialWorkBonus"])
+    assert emp.rendered_data["dueDate"] == "2026-04-05"
+
+    er = service.generate_be_onss_employer(w.db, w.org, _active_be_form(w.db, "BE_ONSS_EMPLOYER").id, 2026, 3,
+                                           actor_id=w.a)
+    row = _form_section(er, "employees")["rows"][0]
+    from app.modules.payroll.models import PayslipItem
+    from app.modules.payroll import belgium_service as be
+
+    item = w.db.query(PayslipItem).filter_by(employee_id=w.employee.id).one()
+    snap = be.be_snapshot_facts(w.db, (PayslipItem.id == item.id,), total="be_employer_total",
+                                lines="be_onss_employer")[0]
+    assert row["employerTotal"] == pytest.approx(float(snap.total))
+    assert row["basic"] == pytest.approx(float(snap.lines["BASE"]))
+    assert row["holidayFund"] == 0                                         # white-collar: no 5.57% quarterly
+    codes = {v["code"]: v.get("fix") for v in er.rendered_data["validation"]}
+    assert codes.get("BE_JOINT_COMMITTEE_MISSING", "employee") == "employee"
+
+    special = service.generate_be_special_contributions(
+        w.db, w.org, _active_be_form(w.db, "BE_SPECIAL_CONTRIBUTIONS").id, 2026, 3, actor_id=w.a)
+    lines = {r["line"]: r["amount"] for r in _form_section(special, "contributions")["rows"]}
+    assert lines["Wage moderation (employer)"] == pytest.approx(float(snap.lines.get("WAGE_MODERATION") or 0))
+    assert _form_section(special, "bssc")["rows"][0]["value"] == "Not calculated by payroll"   # never 0
+    assert "BE_BSSC_NOT_CALCULATED" in {v["code"] for v in special.rendered_data["validation"]}
+
+
+def test_belgium_onss_employee_shows_the_increased_base_for_blue_collar():
+    from app.modules.payroll import belgium_statutory_forms as bsf
+
+    row = {"employeeId": 1, "employeeName": "Blue Collar", "identifierMasked": "XX.XX.XX-XXX.XX",
+           "workerCategory": "MANUAL", "manual": True, "gross": 3000,
+           "ledger": {"ONSS_EMPLOYEE_BASE": 3240, "ONSS_EMPLOYEE": 423.47, "WORK_BONUS_SOCIAL": 0}}
+    built = bsf.onss_employee_sections([row], "March 2026")
+    table = built["formSections"][0]["rows"]
+    assert table[0]["basis"] == "Blue-collar (increased base)" and table[0]["base"] == 3240   # as payroll declared it
+    assert table[0]["workerClass"] == "Blue-collar" and table[-1]["total"] and built["warnings"] == []
+
+
+# ── Belgium forms P5: DmfA, ONSS payment, holiday contribution ──────────────
+def test_belgium_dmfa_and_onss_payment_follow_the_quarter(world):
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    employee = _ledger_total(w, "ONSS_EMPLOYEE")
+
+    dmfa_template = _active_be_form(w.db, "BE_DMFA")
+    dmfa = service.generate_be_dmfa(w.db, w.org, dmfa_template.id, 2026, 1, actor_id=w.a)
+    status = {r["key"]: r["value"] for r in _form_section(dmfa, "status")["rows"]}
+    assert status["employee"] == pytest.approx(employee) and status["filing"] == "Not filed"
+    assert dmfa.reporting_period == "2026Q1" and dmfa.rendered_data["dueDate"] == "2026-04-30"
+    assert {v["code"] for v in dmfa.rendered_data["validation"]} >= {"BE_FILING_NOT_BUILT", "BE_DMFA_CODES_PENDING"}
+
+    filing, obligations = _bf().build_be_dmfa(w.db, w.org, "2026Q1", None, w.a)
+    w.db.commit()
+    assert float(filing.payload["totals"]["onssDue"]) == pytest.approx(status["due"])    # same figure as Compliances
+    pay_template = _active_be_form(w.db, "BE_ONSS_PAYMENT")
+    payment = service.generate_be_onss_payment(w.db, w.org, pay_template.id, 2026, 1, actor_id=w.a)
+    q1 = next(r for r in _form_section(payment, "quarters")["rows"] if r["selected"])
+    assert q1["liability"] == pytest.approx(status["due"]) and q1["paid"] == 0 and q1["status"] == "Due"
+    assert [r["status"] for r in _form_section(payment, "quarters")["rows"]][1:] == ["Nothing due"] * 3
+    assert "BE_PAYMENT_NOT_RECORDED" in {v["code"] for v in payment.rendered_data["validation"]}
+
+    _bf().record_be_obligation_payment(w.db, w.org, obligations[0].id,
+                                       {"amount": str(obligations[0].amount_due), "reference": "BANK-Q1",
+                                        "paidOn": "2026-04-20"}, w.a)
+    w.db.commit()
+    payment = service.generate_be_onss_payment(w.db, w.org, pay_template.id, 2026, 1, actor_id=w.a)
+    q1 = next(r for r in _form_section(payment, "quarters")["rows"] if r["selected"])
+    assert q1["status"] == "Paid" and q1["outstanding"] == 0
+    assert _form_section(payment, "payments")["rows"][0]["reference"] == "BANK-Q1"
+    assert not {"BE_PAYMENT_NOT_RECORDED", "BE_PAYMENT_SHORT"} & {v["code"] for v in payment.rendered_data["validation"]}
+
+
+def test_belgium_holiday_contribution_is_for_blue_collar_workers_only(world):
+    from app.modules.payroll import belgium_statutory_forms as bsf
+    from app.modules.payroll import service
+
+    w = world
+    _approve(w, _run(w))
+    report = service.generate_be_holiday_contribution(
+        w.db, w.org, _active_be_form(w.db, "BE_HOLIDAY_CONTRIBUTION").id, 2026, actor_id=w.a)
+    assert _form_section(report, "workers")["rows"] == []                 # the only worker is white-collar
+    assert "BE_NO_BLUE_COLLAR" in {v["code"] for v in report.rendered_data["validation"]}
+    assert report.rendered_data["dueDate"] == "2027-04-30"
+
+    blue = {"employeeId": 7, "employeeName": "Blue Collar", "identifierMasked": "XX", "manual": True,
+            "holidayFund": 180.45, "ledger": {"ONSS_MANUAL_108_BASE": 3240}}
+    built = bsf.holiday_contribution_sections([blue], 2026, None)
+    annual = {r["key"]: r["value"] for r in built["formSections"][1]["rows"]}
+    assert annual["annual"] == "Not recorded" and annual["quarterly"] == 180.45
+    assert built["warnings"][0]["fix"] == "filings"
+    assert bsf.holiday_contribution_sections([blue], 2026, 999.0)["warnings"] == []
+
+
+# ── Belgium forms P6: wiring, routes and form PDFs ───────────────────────────
+BE_FORM_TYPES = ("BE_WHT_REGISTER", "BE_274", "BE_281_10", "BE_325_10", "BE_ONSS_EMPLOYEE", "BE_ONSS_EMPLOYER",
+                 "BE_DMFA", "BE_ONSS_PAYMENT", "BE_HOLIDAY_CONTRIBUTION", "BE_SPECIAL_CONTRIBUTIONS")
+
+
+def test_every_belgium_form_is_wired_end_to_end():
+    from pathlib import Path
+
+    from app.main import app
+    from app.modules.payroll import service, uk_ca_form_pdf
+    from scripts.seed_statutory_report_templates import _be_form_templates
+
+    assert sorted(t["report_type"] for t in _be_form_templates().values()) == sorted(BE_FORM_TYPES)
+    frontend = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    renderer = (frontend / "modules/payroll/Reports/templateReportRenderer.js").read_text(encoding="utf-8")
+    panel = (frontend / "modules/payroll/Reports/StatutoryFormPanel.jsx").read_text(encoding="utf-8")
+    for t in BE_FORM_TYPES:
+        kind = service._catalog_generator("BE", t)
+        assert kind.startswith("be_"), t
+        assert t in service._REPORT_COMPONENTS_BY_TYPE and uk_ca_form_pdf.FORMS[t][0] == "BE", t
+        assert f'"{t}"' in renderer, t
+        assert f"{t}: [" in panel or kind == "be_employee_year", t
+    paths = {getattr(r, "path", "") for r in app.routes}
+    for slug in ("wht-register", "274", "281-10", "325-10", "onss-employee", "onss-employer", "special-contributions",
+                 "dmfa", "onss-payment", "holiday-contribution"):
+        assert f"/api/payroll/belgium/forms/{slug}" in paths, slug
+
+
+def test_belgium_form_pdfs_print_in_euro_and_say_incomplete(world):
+    from app.modules.payroll import caribbean_reports, service, uk_ca_form_pdf
+
+    w = world
+    _approve(w, _run(w))
+    form = service.generate_be_274(w.db, w.org, _active_be_form(w.db, "BE_274").id, 2026, 3, actor_id=w.a)
+    assert caribbean_reports.is_incomplete(form.rendered_data["validation"])     # withholding frequency missing
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(w.db, w.org, form)
+    assert pdf[:4] == b"%PDF" and len(pdf) > 2000 and uk_ca_form_pdf._SYMBOLS["BE"] == "€"
+    fiche = service.generate_be_281_10(w.db, w.org, _active_be_form(w.db, "BE_281_10").id, w.employee.id, "2026",
+                                       actor_id=w.a)
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(w.db, w.org, fiche)
+    assert pdf[:4] == b"%PDF" and NISS.encode() not in pdf

@@ -36,11 +36,27 @@ export function amountInWords(amount) {
   return `${num(amount) < 0 ? "Minus " : ""}Rupees ${indianWords(rupees)}${p ? ` and Paise ${indianWords(p)}` : ""} Only`;
 }
 
-/** ["Father's Name", "Rajesh Mehta"] from the employee's guardian fields, or null when either is missing. */
+/** ["Father's name", "Rajesh Mehta"] from the employee's guardian fields, or null when either is missing. */
 export function guardianRow(complianceFields) {
   const name = String(complianceFields?.guardian_name || "").trim();
   const relationship = String(complianceFields?.guardian_relationship || "").trim();
-  return name && relationship ? [`${relationship}'s Name`, name] : null;
+  return name && relationship ? [`${relationship}'s name`, name] : null;
+}
+
+// The badge letters when no logo is uploaded: shared by every country's payslip (payslipBranding.js).
+export { initials } from "./payslipBranding.js";
+
+/** "01–30 Nov 2026"; across months "15 Oct–14 Nov 2026"; across years "15 Dec 2026–14 Jan 2027" (the same as the PDF). */
+export function payPeriodText(start, end) {
+  const a = new Date(`${String(start).slice(0, 10)}T00:00:00`);
+  const b = new Date(`${String(end).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return "";
+  const dd = (d) => String(d.getDate()).padStart(2, "0");
+  const mon = (d) => d.toLocaleDateString("en-GB", { month: "short" });
+  const tail = `${dd(b)} ${mon(b)} ${b.getFullYear()}`;
+  if (a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth()) return `${dd(a)}–${tail}`;
+  if (a.getFullYear() === b.getFullYear()) return `${dd(a)} ${mon(a)}–${tail}`;
+  return `${dd(a)} ${mon(a)} ${a.getFullYear()}–${tail}`;
 }
 
 /** Work location: the employee's work state, else the organisation's registered state (the Professional Tax rule). */
@@ -51,28 +67,38 @@ export function workLocation(payslip, company) {
   return ["IN", "INDIA"].includes(orgCountry) ? String(company?.jurisdictionState || company?.jurisdiction_state || "").trim() : "";
 }
 
-/** Earnings: Basic, HRA, named allowances, Special, Overtime (always, 0.00 when none), additional pay when any. */
+const isDearness = (a) => ["da", "dearness", "dearness_allowance"].includes(String(a?.key || "").toLowerCase())
+  || String(a?.label || "").trim().toLowerCase().startsWith("dearness");
+
+/** Earnings: Basic pay, House rent allowance, Special allowance, Dearness allowance and Overtime pay always (0.00 when none),
+ *  then every other named allowance and additional pay (the same rows and order as the PDF). */
 export function earningRows(payslip) {
+  const items = payslip.allowanceItems || [];
+  const daIndex = items.findIndex(isDearness);
   return [
-    { label: "Basic Salary", amount: num(payslip.basicPay) },
-    { label: "House Rent Allowance (HRA)", amount: num(payslip.hra) },
-    ...(payslip.allowanceItems || []).map((a) => ({ label: a.label, amount: num(a.amount) })),
-    { label: "Special Allowance", amount: num(payslip.specialAllowance) },
-    { label: "Overtime", amount: num(payslip.overtime) },
+    { label: "Basic pay", amount: num(payslip.basicPay) },
+    { label: "House rent allowance", amount: num(payslip.hra) },
+    { label: "Special allowance", amount: num(payslip.specialAllowance) },
+    { label: "Dearness allowance", amount: daIndex >= 0 ? num(items[daIndex].amount) : 0 },
+    { label: "Overtime pay", amount: num(payslip.overtime) },
+    ...items.filter((_a, i) => i !== daIndex).map((a) => ({ label: a.label, amount: num(a.amount) })),
     ...(num(payslip.additionalCompensation) > 0 ? [{ label: "Additional Compensation", amount: num(payslip.additionalCompensation) }] : []),
   ];
 }
 
-/** Deductions: PF, Professional Tax (with its state), Income Tax (TDS), ESI always; then LOP and LWF when they apply; any
- *  part of the stored total no line explains is its own "Other deductions" line (QA F4, the same rule as the PDF). */
+/** Deductions: Provident fund (EPF), Professional tax (with its state), Income tax (TDS), Employee State Insurance and Other
+ *  deductions always (0.00 when none); then LOP and LWF when they apply. "Other deductions" carries any part of the stored
+ *  total no line explains (QA F4, the same rule as the PDF). */
 export function deductionRows(payslip, state) {
-  return reconcileDeductionRows([
-    { label: "Provident Fund (PF)", amount: num(payslip.pf) },
-    { label: state ? `Professional Tax — ${state}` : "Professional Tax", amount: num(payslip.professionalTax) },
-    { label: "Income Tax (TDS)", amount: num(payslip.tds) },
-    { label: "Employee State Insurance (ESI)", amount: num(payslip.esi) },
-    ...leaveAndWelfareRows(payslip, { employeeLwf: "Labour Welfare Fund (LWF)" }).filter((r) => r.amount > 0),
-  ], payslip.totalDeductions);
+  const named = [
+    { label: "Provident fund (EPF)", amount: num(payslip.pf) },
+    { label: state ? `Professional tax — ${state}` : "Professional tax", amount: num(payslip.professionalTax) },
+    { label: "Income tax (TDS)", amount: num(payslip.tds) },
+    { label: "Employee State Insurance", amount: num(payslip.esi) },
+  ];
+  const rest = leaveAndWelfareRows(payslip, { employeeLwf: "Labour Welfare Fund (LWF)" }).filter((r) => r.amount > 0);
+  const gap = reconcileDeductionRows([...named, ...rest], payslip.totalDeductions).find((r) => r.unitemised);
+  return [...named, { label: "Other deductions", amount: gap ? gap.amount : 0 }, ...rest];
 }
 
 /** Employer contributions that apply; EPS + PF residual are the split of employer PF, so never both with the total. */

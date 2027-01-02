@@ -103,7 +103,7 @@ def test_only_a_committed_run_is_compared(db, organization):
         _import(db, organization, r, f"{HEADER}\nZA-OPEN,{F1}\n")
 
 
-def test_explain_and_accept_are_four_eyes(db, organization, committed):
+def test_explain_then_accept_by_one_person(db, organization, committed):
     r, *_ = committed
     out = _import(db, organization, r, f"{HEADER}\nZA-P1,50000.00,11070.00,177.12,177.12,500.00,38752.88\n"
                                        f"ZA-P2,{F2}\n")
@@ -113,9 +113,7 @@ def test_explain_and_accept_are_four_eyes(db, organization, committed):
     with pytest.raises(BadRequestException, match="reason"):
         parallel.explain_za_parallel_difference(db, organization.id, diff, " ", PREPARER)
     parallel.explain_za_parallel_difference(db, organization.id, diff, "bureau rounds PAYE to the rand", PREPARER)
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        parallel.accept_za_parallel_difference(db, organization.id, diff, PREPARER)
-    out = parallel.accept_za_parallel_difference(db, organization.id, diff, APPROVER)
+    out = parallel.accept_za_parallel_difference(db, organization.id, diff, PREPARER)   # one person (2026-12-31)
     assert out["counts"]["ACCEPTED"] == 1
 
 
@@ -132,16 +130,14 @@ def test_the_real_content_row_is_empty_by_design():
     assert parallel.materiality() is None
 
 
-def test_a_clean_cycle_is_accepted_by_a_second_person_only(db, organization, committed, monkeypatch):
+def test_a_clean_cycle_may_be_accepted_by_its_importer(db, organization, committed, monkeypatch):
     r, *_ = committed
     _materiality(monkeypatch, "10")
     out = _import(db, organization, r, f"{HEADER}\nZA-P1,50000.00,11070.00,177.12,177.12,500.00,38752.88\n"
                                        f"ZA-P2,{F2}\n")
     assert out["clean"] is True                                     # |5.58| <= R10
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        parallel.accept_za_parallel_import(db, organization.id, out["id"], PREPARER)
-    out = parallel.accept_za_parallel_import(db, organization.id, out["id"], APPROVER)
-    assert out["status"] == "ACCEPTED" and out["acceptedById"] == APPROVER
+    out = parallel.accept_za_parallel_import(db, organization.id, out["id"], PREPARER)
+    assert out["status"] == "ACCEPTED" and out["acceptedById"] == PREPARER == out["createdById"]
     with pytest.raises(BadRequestException, match="OPEN"):
         parallel.withdraw_za_parallel_import(db, organization.id, out["id"])
 

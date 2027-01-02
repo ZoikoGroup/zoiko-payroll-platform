@@ -1252,11 +1252,15 @@ def update_run(
 def approve_run(
     run_id: int,
     background_tasks: BackgroundTasks,
+    payload: Optional[dict] = Body(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # Optional {"expectedStatus": "Draft"}: the status on the person's screen. A run that has already moved on is refused
+    # (409 RUN_STATUS_CHANGED) instead of being moved a second step by a double click or a second tab.
     return service.advance_payroll_run_status(
         db, run_id, current_user.id, current_user.organization_id, background_tasks=background_tasks,
+        expected_status=(payload or {}).get("expectedStatus"),
     )
 
 
@@ -2410,6 +2414,8 @@ def get_payslip(
     data, item, run = service.get_payslip_by_id(db, payslip_id, current_user.organization_id)
     if _normalize_payslip_country(data.get("country")) == "UK":
         data["ukPayslip"] = service.uk_payslip_details(db, item, run)
+    elif _normalize_payslip_country(data.get("country")) == "US":
+        data["usPayslip"] = service.us_payslip_details(db, item, run)
     _payslip_audit(db, current_user, "viewed", [item.id])
     return data
 
@@ -2893,6 +2899,33 @@ def list_holidays(
     current_user=Depends(get_current_user),
 ):
     return service.list_holidays(db, current_user.organization_id, year=year, country=country)
+
+
+@payroll_router.get(
+    "/holidays/coverage",
+    summary="Per payroll country: holidays saved for the year and official holidays not in the list (seeds a new year like the list)",
+)
+def holiday_coverage(
+    year: int = Query(..., ge=2000, le=2100),
+    country: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return {"items": service.holiday_coverage(db, current_user.organization_id, year, country)}
+
+
+@payroll_router.post(
+    "/holidays/add-official", response_model=List[HolidayResponse], response_model_by_alias=True,
+    summary="Add the official holidays for a country and year that are not in the list yet (existing rows never change)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def add_official_holidays(
+    year: int = Query(..., ge=2000, le=2100),
+    country: str = Query(..., min_length=2, max_length=3),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.add_official_holidays(db, current_user.organization_id, year, country)
 
 
 @payroll_router.post(
@@ -4022,6 +4055,190 @@ def generate_ie_rpn_record(
     )
 
 
+# NZ / IE / HK / AE forms P2 (2027-01-01): Ireland payroll submissions, PRSI reconciliation, pension record, EDS.
+# NZ / IE / HK / AE forms P5 (2027-01-01): UAE Category A + B forms.
+@payroll_router.post(
+    "/uae/reports/gpssa-pension", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UAE pension contributions (GPSSA / ADPF) for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ae_gpssa_pension(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ae_gpssa_pension(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/uae/reports/health-register", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UAE health insurance register at the end of a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ae_health_register(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ae_health_register(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+# NZ / IE / HK / AE forms P3 (2027-01-01): New Zealand Category A + B forms.
+@payroll_router.post(
+    "/new-zealand/reports/employment-information", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand Employment Information for the paydays in a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_employment_information(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_employment_information(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/ir348", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand IR348 employer monthly schedule and employer deductions",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_ir348(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_ir348(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/ir349", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand IR349 amended Employment Information for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_ir349(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_ir349(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/kiwisaver-reconciliation", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand KiwiSaver and ESCT reconciliation for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_kiwisaver_recon(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_kiwisaver_recon(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/acc-earnings", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand ACC liable earnings for a tax year (1 April to 31 March)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_acc_earnings(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_acc_earnings(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/new-zealand/reports/ir346k", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the New Zealand IR346K new employee details and KiwiSaver for one employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nz_ir346k(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nz_ir346k(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/payroll-submission", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland payroll submissions (PSR) for a month - every pay date's figures",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_payroll_submission(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_payroll_submission(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/prsi-reconciliation", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland PRSI contribution and class reconciliation for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_prsi_schedule(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_prsi_schedule(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/pension-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland workplace pension and auto-enrolment record for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_pension_record(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_pension_record(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/eds", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland Employment Detail Summary for one employee and tax year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_eds(
+    data: AUEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_eds(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.financial_year or "",
+        actor_id=current_user.id,
+    )
+
+
 @payroll_router.post(
     "/barbados/reports/annual-paye-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate the Barbados annual PAYE third-party return for a calendar year — one row per employee",
@@ -4839,6 +5056,52 @@ def generate_hong_kong_ir56b(
     return hong_kong_service.generate_hong_kong_ir56b(
         db, current_user.organization_id, data.report_template_id, data.employee_id, data.year_of_assessment,
         actor_id=current_user.id,
+    )
+
+
+# NZ / IE / HK / AE forms P4 (2027-01-01): IR56M per year of assessment, MPF enrolment and termination per month.
+@payroll_router.post(
+    "/hong-kong/reports/ir56m", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Hong Kong IR56M payments to persons other than employees for a year of assessment",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def generate_hong_kong_ir56m(
+    data: HongKongBir56aGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return hong_kong_service.generate_hong_kong_ir56m(
+        db, current_user.organization_id, data.report_template_id, data.year_of_assessment, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/hong-kong/reports/mpf-enrolment", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Hong Kong MPF enrolment report for a month (the 60-day enrolment window)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def generate_hong_kong_mpf_enrolment(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return hong_kong_service.generate_hong_kong_mpf_enrolment(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/hong-kong/reports/mpf-termination", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Hong Kong MPF termination of employment report for a month",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def generate_hong_kong_mpf_termination(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return hong_kong_service.generate_hong_kong_mpf_termination(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
     )
 
 

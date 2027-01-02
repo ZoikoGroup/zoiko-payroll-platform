@@ -14,8 +14,9 @@ import {
 
 // South Africa SARS filing (ZP-ZA-ENG-001 Phase 8; "ZA" — "SA" is Saudi Arabia).
 // Export-and-evidence only (ZA-002): nothing here talks to SARS. Declarations
-// are built from committed payroll; every artefact is versioned and approved by
-// a second person; SARS's answer is recorded, never invented (ZA-019/ZA-020).
+// are built from committed payroll; every artefact is versioned and approved
+// (one person may approve their own, 2026-12-31); SARS's answer is recorded,
+// never invented (ZA-019/ZA-020).
 // ETI is the employer's incentive — never an employee deduction (ZA-010).
 
 const labelCls = "flex flex-col gap-1 text-[11px] font-semibold text-foreground-muted";
@@ -84,7 +85,7 @@ function Emp201Section({ onRecorded }) {
         <label className={labelCls}>Month<input type="month" className={input} value={month} onChange={(e) => setMonth(e.target.value)} /></label>
         <button type="button" className={btn} disabled={state.busy} onClick={load}>Preview</button>
         <button type="button" className={btnPrimary} disabled={state.busy || !preview}
-          onClick={() => run(() => recordZaEmp201(month), "EMP201 recorded — a second person must approve it.")}>
+          onClick={() => run(() => recordZaEmp201(month), "EMP201 recorded. Approve it before you submit it.")}>
           Record declaration
         </button>
       </div>
@@ -231,7 +232,7 @@ function ReconciliationSection({ onRecorded }) {
   const [state, run] = useRun(refresh);
   return (
     <Section testId="za-reconciliation" title="EMP501 reconciliation"
-      hint="Payroll, EMP201, payments and certificates must agree for every month, or each difference needs an explained variance approved by a second person. EMP501 can be recorded only when everything balances.">
+      hint="Payroll, EMP201, payments and certificates must agree for every month, or each difference needs an explained, approved variance. EMP501 can be recorded only when everything balances.">
       <div className="flex flex-wrap items-end gap-3">
         <label className={labelCls}>Tax year (ending Feb)<input className={input} value={year} onChange={(e) => setYear(e.target.value)} /></label>
         <label className={labelCls}>Kind
@@ -241,7 +242,7 @@ function ReconciliationSection({ onRecorded }) {
         </label>
         <button type="button" className={btn} disabled={state.busy} onClick={() => run(refresh, null)}>Check balance</button>
         <button type="button" className={btnPrimary} disabled={state.busy || report?.status !== "READY"}
-          onClick={() => run(async () => { await recordZaReconciliation(period); onRecorded?.(); }, "EMP501 recorded — a second person must approve it.")}>
+          onClick={() => run(async () => { await recordZaReconciliation(period); onRecorded?.(); }, "EMP501 recorded. Approve it before you submit it.")}>
           Record EMP501
         </button>
       </div>
@@ -275,7 +276,7 @@ function ReconciliationSection({ onRecorded }) {
               onClick={() => run(() => approveZaVariance(v.id), "Variance approved.")}>Approve</button>) : null) },
         ]} />
       <form className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-5" aria-label="Propose a variance"
-        onSubmit={(e) => { e.preventDefault(); run(() => proposeZaVariance(period, variance), "Variance proposed — a second person must approve it."); }}>
+        onSubmit={(e) => { e.preventDefault(); run(() => proposeZaVariance(period, variance), "Variance proposed. Approve it to balance the reconciliation."); }}>
         <label className={labelCls}>Month (YYYY-MM or ALL)<input required className={input} value={variance.monthKey} onChange={(e) => setVariance((v) => ({ ...v, monthKey: e.target.value }))} /></label>
         <label className={labelCls}>Measure
           <select className={input} value={variance.measure} onChange={(e) => setVariance((v) => ({ ...v, measure: e.target.value }))}>

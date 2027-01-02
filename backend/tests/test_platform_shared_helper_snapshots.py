@@ -205,8 +205,18 @@ def test_hk_registry_transition_refusals(db, hk_draft):
         "unmet": _outcome(db, go("AVAILABLE"))})
 
 
-def test_hk_gate_states_readiness_golden_and_summary(db, hk_draft):
+def test_hk_gate_states_readiness_golden_and_summary(db, hk_draft, monkeypatch):
     from app.modules.payroll import hong_kong_service
+
+    # The summary's readiness is "as of today", and its template names carry that year. It is computed as of the day the snapshot was
+    # recorded (masked as <run-date> like today), so a new year on the clock does not change it (on 2027-01-01 it read "... 2027").
+    recorded = json.loads(FIXTURE.read_text(encoding="utf8")).get("__recorded_on_by_key__", {}).get("hk_statutory_summary")
+    if recorded:
+        readiness = hong_kong_service.activation_readiness
+        coverage = hong_kong_service.template_coverage
+        monkeypatch.setattr(hong_kong_service, "activation_readiness",
+                            lambda db, as_of=None: readiness(db, as_of or date.fromisoformat(recorded)))
+        monkeypatch.setattr(hong_kong_service, "template_coverage", lambda db, on=None: coverage(db, on or date.fromisoformat(recorded)))
 
     _art(db, "HK-GATE-G1", reviewer=B)
     _art(db, "HK-GATE-G2", reviewer=None)

@@ -1,5 +1,6 @@
 import { useState, useMemo } from "react";
-import { Plus, Trash2, CalendarDays, Flag } from "lucide-react";
+import { Plus, Trash2, CalendarDays, Flag, AlertTriangle } from "lucide-react";
+import { countryName } from "../Payroll_Employees/employeeImportTemplate";
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const MONTH_FULL = ["January","February","March","April","May","June","July","August","September","October","November","December"];
@@ -70,7 +71,6 @@ function MiniMonth({ year, month, holidayDates, today }) {
   );
 }
 
-const COUNTRY_NAMES = { IN: "India", US: "United States", UK: "United Kingdom", AU: "Australia", DE: "Germany", CA: "Canada" };
 
 const CATEGORY_FILTERS = [
   { value: "all", label: "All" },
@@ -78,7 +78,47 @@ const CATEGORY_FILTERS = [
   { value: "company", label: "Company" },
 ];
 
-export default function HolidaysTab({ holidays = [], onAdd, onDelete, year, jurisdictionCountry }) {
+// Phase 5 (2027-01-01): coverage = { country, year, saved, official, noHolidays, officialMissing: [{date, name}] } from the server.
+// No holidays saved -> a warning (never blocks). Official holidays not in the list -> listed, added only when the admin clicks.
+function HolidayCoverageNotice({ coverage, year, onAddOfficial }) {
+  const [busy, setBusy] = useState(false);
+  if (!coverage) return null;
+  const name = countryName(coverage.country);
+  const missing = coverage.officialMissing || [];
+  const add = async () => { setBusy(true); try { await onAddOfficial?.(); } finally { setBusy(false); } };
+  if (coverage.noHolidays && missing.length === 0) {
+    return (
+      <div role="status" data-testid="holidays-none-set" className="flex items-start gap-2 rounded-[14px] border border-warning/40 bg-warning/10 px-4 py-3 text-[12px] text-foreground">
+        <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" />
+        <span>
+          <strong>No public holidays are set for {name} for {year}.</strong> Every day except the weekly off is treated as a working day: leave over a
+          public holiday uses a leave day, and attendance is expected. Add the holidays with <strong>Add</strong>.
+        </span>
+      </div>
+    );
+  }
+  if (missing.length === 0) return null;
+  return (
+    <div role="status" data-testid="holidays-official-missing" className="space-y-2 rounded-[14px] border border-warning/40 bg-warning/10 px-4 py-3 text-[12px] text-foreground">
+      <div className="flex items-start gap-2">
+        <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" />
+        <span>
+          <strong>{coverage.noHolidays ? `No public holidays are set for ${name} for ${year}.` : `${missing.length} official ${name} holiday${missing.length === 1 ? " is" : "s are"} not in your ${year} list.`}</strong>{" "}
+          Adding them keeps every holiday you already have, including your own changes.
+        </span>
+      </div>
+      <ul className="ml-6 list-disc text-foreground-muted">
+        {missing.map((h) => <li key={h.date}>{formatDateLong(h.date)}: {h.name}</li>)}
+      </ul>
+      <button type="button" disabled={busy} onClick={add} data-testid="holidays-add-official"
+        className="ml-6 rounded-[10px] bg-primary px-3 py-1.5 text-[12px] font-bold text-white hover:bg-primary-hover disabled:opacity-50">
+        {busy ? "Adding…" : `Add ${missing.length === 1 ? "it" : `these ${missing.length}`}`}
+      </button>
+    </div>
+  );
+}
+
+export default function HolidaysTab({ holidays = [], onAdd, onDelete, year, jurisdictionCountry, coverage, onAddOfficial }) {
   const today = useMemo(() => new Date(), []);
   const [categoryFilter, setCategoryFilter] = useState("all");
 
@@ -107,6 +147,7 @@ export default function HolidaysTab({ holidays = [], onAdd, onDelete, year, juri
 
   return (
     <div className="space-y-4">
+      <HolidayCoverageNotice coverage={coverage} year={year} onAddOfficial={onAddOfficial} />
       <div className="flex flex-col lg:flex-row gap-4">
         {/* Left: Holiday list */}
         <div className="w-full lg:w-[40%] bg-surface border border-border rounded-[18px] shadow-[0_1px_3px_rgba(0,0,0,0.04)] overflow-hidden flex flex-col">
@@ -115,7 +156,7 @@ export default function HolidaysTab({ holidays = [], onAdd, onDelete, year, juri
               <h3 className="text-[15px] font-bold text-foreground">{year} Holidays</h3>
               <p className="text-[11px] text-foreground-muted">
                 {filteredHolidays.length} holiday{filteredHolidays.length !== 1 ? "s" : ""}
-                {jurisdictionCountry && ` · ${COUNTRY_NAMES[jurisdictionCountry] || jurisdictionCountry}`}
+                {jurisdictionCountry && ` · ${countryName(jurisdictionCountry)}`}
               </p>
             </div>
             <button

@@ -4,6 +4,9 @@ import { Copy, Download, History, Loader2, X } from "lucide-react";
 import {
   downloadMxPayHistory, downloadMxReciboDuplicate, downloadPayslip, getMxPayHistory, getMxRecibo,
 } from "../../../service/payrollService";
+import { useOptionalOrganization } from "../../../context/OrganizationContext";
+import { organisationLogo } from "./payslipBranding";
+import { OrgIdentity } from "./PayslipIdentity";
 
 // Recibo de nómina v2.0 (docs/mexico/MEXICO_RECIBO_REPORT.md): the on-screen
 // Mexican payslip. Every figure, state and (masked) identifier comes from the
@@ -121,6 +124,7 @@ function PayHistory({ employeeId, payDate }) {
 }
 
 export default function MexicoRecibo({ payslip, onClose }) {
+  const org = useOptionalOrganization()?.organization || null;
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -175,12 +179,13 @@ export default function MexicoRecibo({ payslip, onClose }) {
             {v && (
               <article aria-label={v.title}>
                 <MobileSummary s={data.summary} />
-                <p className="text-right text-[10px] font-bold uppercase tracking-[0.18em] text-category-teal">ZOIKO PAYROLL / GLOBAL DOCUMENT ENGINE / MX–24</p>
-                <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
-                  <p className="flex items-baseline gap-2">
-                    <span className="text-3xl font-bold text-brand-navy dark:text-foreground" style={serif}>zoiko</span>
-                    <span className="text-[13px] font-bold tracking-[0.2em] text-category-teal">PAYROLL</span>
-                  </p>
+                <p className="text-right text-[10px] font-bold uppercase tracking-[0.18em] text-category-teal">RECIBO DE NÓMINA / MX–24</p>
+                {/* The employer's own logo (or initials badge and name), the same as the PDF; Zoiko Payroll only as "Powered by". */}
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <OrgIdentity companyName={v.parties?.employer?.name || org?.name || "Employer"} logo={organisationLogo(org)}
+                      color="#14243F" badgeClass="h-11 w-11 text-base" nameClass="text-xl" logoClass="h-12 max-w-[220px]" />
+                  </div>
                   {v.duplicate && <span className="text-lg font-bold tracking-widest text-warning">DUPLICADO</span>}
                 </div>
                 <p className="mt-1 text-[11px] font-bold tracking-[0.15em] text-category-teal">COUNTRY PACK 24 / MÉXICO / MXN</p>
@@ -253,6 +258,7 @@ export default function MexicoRecibo({ payslip, onClose }) {
                 <footer className="mt-6 flex flex-wrap justify-between gap-2 border-t border-border pt-3 text-[11px] text-foreground-muted">
                   <span className="font-semibold tracking-wide">{v.footer.confidential} · {v.footer.documentState} · {v.footer.issueDate}</span>
                   <span>{v.documentCode} · {v.rendererVersion} · snapshot {v.footer.snapshotHash}</span>
+                  <span>Powered by Zoiko Payroll</span>
                 </footer>
               </article>
             )}

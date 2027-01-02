@@ -1468,6 +1468,15 @@ class AttendanceReadinessMissing(BaseModel):
     missingDates:  List[str] = Field(default_factory=list)
 
 
+class AttendanceReadinessClockDay(BaseModel):
+    employeeId:    int
+    employeeName:  Optional[str] = None
+    employeeCode:  Optional[str] = None
+    date:          str
+    missing:       str                      # "check_out" | "check_in"
+    text:          str
+
+
 class AttendanceReadinessResponse(BaseModel):
     """Per-employee attendance coverage for a pay period (see
     service.check_attendance_readiness)."""
@@ -1483,6 +1492,11 @@ class AttendanceReadinessResponse(BaseModel):
     incompleteEmployees: int = 0
     missing:             List[AttendanceReadinessMissing] = Field(default_factory=list)
     missingTruncated:    bool = False
+    # Bug 2 (2027-01-01): undecided days with only a check-in or only a check-out. They block payroll (with the same override).
+    clockIncompleteDays: int = 0
+    clockIncomplete:     List[AttendanceReadinessClockDay] = Field(default_factory=list)
+    # Phase 5 (2027-01-01): [{country, year}] with no public holidays saved. A note, never a block.
+    holidayGaps:         List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class AttendanceReadinessRequest(BaseModel):
@@ -1705,6 +1719,9 @@ class PayslipItemResponse(BaseModel):
     # category, tax period/year, employer PAYE/Accounts Office refs and
     # tax-year-to-date totals — see service.uk_payslip_details.
     ukPayslip: Optional[dict] = None
+    # US payslips only (ZP-US-PSL-001): work state, pay frequency, employer phone and calendar-year-to-date totals —
+    # see service.us_payslip_details. Never the SSN.
+    usPayslip: Optional[dict] = None
     netPay:             Decimal
     bankName:           Optional[str] = None
     bankAccount:        Optional[str] = None
@@ -2311,6 +2328,8 @@ class AttendanceRecordCreate(BaseModel):
     isHalfDay:          Optional[bool] = Field(False, validation_alias="isHalfDay")
     # Not sent = keep what is saved; null = automatic; 0 = no overtime that day; n = at most n minutes.
     overtimeMinutes:    Optional[int] = Field(None, validation_alias="overtimeMinutes", ge=0, le=1440)
+    # Work on a public holiday / weekly off (Bug 3): not sent = keep what is saved; normal / ot_full (+1 day's salary) / ot_half (+half).
+    offDayPay:          Optional[Literal["normal", "ot_full", "ot_half"]] = Field(None, validation_alias="offDayPay")
     hours:              Optional[str] = None
     rewards:            Optional[Decimal] = Decimal("0")
     bonus:              Optional[Decimal] = Decimal("0")
@@ -2328,6 +2347,10 @@ class BulkAttendanceRequest(BaseModel):
     # days are left exactly as they are. `reason` is written to the audit row of every overwritten day (default "bulk overwrite").
     mode:   str = "overwrite"
     reason: Optional[str] = Field(None, max_length=500)
+    # A day inside an Approved / Authorized / Paid / Closed run can never be changed. False (default): the whole save is refused when any row
+    # would change such a day. True ("Skip locked employees and save the rest"): those employee-days are left out and listed in the result's
+    # lockedSkipped; every other row is saved.
+    skip_locked: bool = False
     # Where the rows come from: "manual" (Bulk Generate, records grid, single-day add) or "csv_import" (Upload Sheet). Each is gated by its own
     # Payroll Policy -> Integrations -> Attendance switch.
     source: str = "manual"
@@ -2385,6 +2408,7 @@ class AttendanceRecordResponse(BaseModel):
     leaveType:          Optional[str] = Field(None, validation_alias="leave_type", serialization_alias="leaveType")
     isHalfDay:          bool = Field(False, validation_alias="is_half_day", serialization_alias="isHalfDay")
     overtimeMinutes:    Optional[int] = Field(None, validation_alias="overtime_minutes", serialization_alias="overtimeMinutes")
+    offDayPay:          str = Field("normal", validation_alias="off_day_pay", serialization_alias="offDayPay")
     leaveRequestId:     Optional[int] = Field(None, validation_alias="leave_request_id", serialization_alias="leaveRequestId")
     hours:              Optional[str] = None
     rewards:            Decimal = Decimal("0")

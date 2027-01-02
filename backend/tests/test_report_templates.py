@@ -881,7 +881,8 @@ def test_generate_uk_employee_report_p60_resolves_employee_and_ytd_fields(db, or
     assert values["nino"] == "Q****321C"                       # masked on screens / downloads (D3)
     assert values["ni_ytd"] == 200.0
     assert generated.rendered_data["employerReferences"]["paye_reference"] == "123/AB45678"
-    assert generated.rendered_data["validation"] == []
+    # Nothing is missing but the NI letter (none saved: payroll used category A, Bug 31 2027-01-01).
+    assert [w["code"] for w in generated.rendered_data["validation"]] == ["NI_LETTER_NOT_SET"]
 
 
 def test_generate_uk_employee_report_certificate_pdf_renders(db, organization):
@@ -1665,7 +1666,9 @@ def test_ca_td1_combined_form_federal_and_provincial_claims(db, organization):
     assert sections["provincial"]["title"].startswith("TD1ON 2026")
     assert sections["provincial"]["rows"][-1]["amount"] == 12747.0
     cert = {r["key"]: r["value"] for r in sections["certification"]["rows"]}
-    assert (cert["additionalTax"], cert["signed"]) == (50.0, "Not recorded") and data["validation"] == []
+    assert (cert["additionalTax"], cert["signed"]) == (50.0, "Not recorded")
+    # No CRA Business Number on the organization: "Action needed" -> Edit organization (2027-01-01).
+    assert [(w["code"], w.get("fix")) for w in data["validation"]] == [("BUSINESS_NUMBER_MISSING", "organization")]
 
     from app.modules.payroll.models import PayrollEmployee
 
@@ -1678,7 +1681,7 @@ def test_ca_td1_combined_form_federal_and_provincial_claims(db, organization):
     assert qc_sections["provincial"]["title"].startswith("TP-1015.3-V 2026")
     assert qc_sections["provincial"]["rows"][0]["value"] == 18952.0
     assert [(r["line"], r["amount"]) for r in qc_sections["federal"]["rows"]] == [("1", 16452.0), ("Total", 16452.0)]
-    assert [w["code"] for w in qc["validation"]] == ["TD1_NOT_ON_FILE"]
+    assert [w["code"] for w in qc["validation"]] == ["TD1_NOT_ON_FILE", "BUSINESS_NUMBER_MISSING"]
 
 
 def test_ca_td1_statement_not_on_file_states_default(db, organization):
@@ -1713,6 +1716,91 @@ def test_ca_td1x_and_cpt30_statements(db, organization):
     form = service.generate_ca_employee_form(db, organization.id, cpt30.id, employee.id).rendered_data["employees"][0]["form"]
     assert form["electionStatus"] == "STOPPED"
     assert form["effectiveDate"] == "2026-07-01"
+
+
+def test_ca_declarations_print_their_own_sections_bugs_34_35_39_41(db, organization):
+    """Bugs 34/35/39/41 (2027-01-01): TD1, provincial TD1, CPT30, additional tax and TD1X show what is on the
+    employee record as form details and sections (screen and form PDF), not only the template's employer fields."""
+    from app.modules.payroll.models import CompanyComplianceDetails
+    from app.modules.payroll.uk_ca_form_pdf import uk_ca_form_pdf_bytes
+
+    _c, employee, td1 = _ca_form_setup(db, organization, "d34", "CA_TD1", td1_claim_amount=Decimal("18500"),
+                                       provincial_td1_claim_amount=Decimal("12747"), td1_additional_tax=Decimal("75"),
+                                       cpp_qpp_election_status="STOPPED", cpp_election_effective_date=date(2026, 7, 1),
+                                       date_of_birth=date(1960, 3, 1),
+                                       td1x_estimated_annual_commission=Decimal("40000"),
+                                       td1x_estimated_annual_expenses=Decimal("5000"))
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization.id).first()
+    company.tax_identifiers = dict(CA_IDS["tax_identifiers"])
+    db.commit()
+    creator = _make_user(db, "creator_ca_d34b@test.example.com")
+    approver = _make_user(db, "approver_ca_d34b@test.example.com")
+    made = {t: _build_india_form_123_template(db, creator, approver, key=f"CA-D34-{t}", report_type=t, country="CA",
+                                              year="2026")
+            for t in ("CA_TD1_PROVINCIAL", "CA_CPT30", "CA_ADDITIONAL_TAX", "CA_TD1X")}
+
+    def build(template):
+        report = service.generate_ca_employee_form(db, organization.id, template.id, employee.id)
+        data = report.rendered_data
+        details = {d["key"]: d["value"] for d in data["formDetails"]}
+        rows = {r.get("key"): r.get("value", r.get("amount")) for s in data["formSections"] for r in s["rows"]}
+        return report, data, details, rows
+
+    report, data, details, rows = build(td1)
+    assert (details["employee"], details["province"], details["year"], details["onFile"]) == \
+        ("Employee CAd34", "ON", "2026", "Yes")
+    assert [s["key"] for s in data["formSections"]] == ["federal", "certification"]
+    assert data["validation"] == []                                    # BN on file: nothing to do
+    assert uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"
+
+    _r, data, _d, _rows = build(made["CA_TD1_PROVINCIAL"])
+    assert [s["key"] for s in data["formSections"]] == ["provincial", "certification"]
+    assert data["formSections"][0]["rows"][-1]["amount"] == 12747.0
+
+    _r, _data, _d, rows = build(made["CA_CPT30"])
+    assert (rows["status"], rows["effectiveDate"], rows["dateOfBirth"]) == \
+        ("Election to stop contributions", "2026-07-01", "1960-03-01")
+    assert rows["contributions"] == "Stopped from 2026-07-01"
+
+    _r, _data, _d, rows = build(made["CA_ADDITIONAL_TAX"])
+    assert (rows["perPay"], rows["frequency"]) == (75.0, "Monthly")
+
+    report, _data, _d, rows = build(made["CA_TD1X"])
+    assert (rows["commission"], rows["expenses"], rows["net"]) == (40000.0, 5000.0, 35000.0)
+    assert uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"
+
+
+def test_ca_t4_rl1_roe_pd7a_route_to_their_canada_generators_bugs_36_37():
+    """Bugs 36/37 (2027-01-01): T4 / RL-1 / ROE are one certificate per employee and PD7A one statement per month,
+    not the generic whole-run report that summed every employee into one."""
+    kinds = {t: service._catalog_generator("CA", t) for t in ("T4", "RL1", "ROE", "PD7A")}
+    assert kinds == {"T4": "ca_certificate", "RL1": "ca_certificate", "ROE": "ca_certificate", "PD7A": "ca_pd7a"}
+
+
+def test_action_needed_for_uk_ca_us_au_warnings():
+    """"Action needed" (2027-01-01): UK / Canada / US / Australia warnings that name the screen in their own words get
+    the same fix target the Caribbean forms set; other countries and INFO notes are left as they are."""
+    from app.modules.payroll.caribbean_reports import annotate_actions, is_incomplete
+
+    data = {"employees": [{"employeeId": 7, "employeeName": "Mia Chen"}],
+            "formSections": [{"key": "payees", "rows": [{"employeeId": 8, "payee": "Tom Ng"}]}],
+            "validation": [
+                {"level": "WARNING", "code": "TFN_MISSING",
+                 "message": "Tom Ng has no TFN. Add it under Employees → edit employee → TFN."},
+                {"level": "WARNING", "code": "EIN_MISSING",
+                 "message": "Your EIN isn't set. Add it under My Organization → Edit organization → Tax & registration → EIN."},
+                {"level": "WARNING", "code": "DEPOSITS_NOT_RECORDED",
+                 "message": "Record your deposits under Payroll → Reports → United States → Statutory records."},
+                {"level": "INFO", "code": "W4_SIGNED_DATE_MISSING",
+                 "message": "Add it under Edit employee → W-4 signed date."},
+                {"level": "WARNING", "code": "OTHER", "message": "Check the quarter's payslips."},
+            ]}
+    out = annotate_actions("AU", data)["validation"]
+    assert [w.get("fix") for w in out] == ["employee", "organization", "records", None, None]
+    assert out[0]["employees"] == [{"id": 8, "name": "Tom Ng"}]
+    assert is_incomplete(out)
+    assert annotate_actions("DO", data) is None and annotate_actions("IN", data) is None
+    assert annotate_actions("US", {"validation": [out[0]]}) is None      # fix already set: unchanged
 
 
 def test_ca_employee_form_refuses_non_canada_employee_and_wrong_template(db, organization):
@@ -1817,6 +1905,11 @@ def test_generate_ca_rl1_and_roe_reuse_same_widened_function(db, organization):
     db.commit()
 
     rl1_template = _build_ca_t4_template(db, creator, approver, key="CA-RL1-GEN-TEST", report_type="RL1")
+    # Bug 36 (2027-01-01): an RL-1 is for Québec employees only.
+    with pytest.raises(BadRequestException, match="only for employees whose province of employment is Québec"):
+        service.generate_uk_employee_report(db, organization.id, rl1_template.id, employee.id, date(2026, 12, 31))
+    employee.work_state = "QC"
+    db.commit()
     rl1 = service.generate_uk_employee_report(
         db, organization.id, rl1_template.id, employee.id, date(2026, 12, 31), actor_id=creator.id,
     )
@@ -1946,12 +2039,29 @@ def test_uk_ca_certificates_show_the_sample_sections_from_stored_payroll(db, org
                                                       "ptToUel": 3904.0, "contributions": 300.0}
     other = {r["key"]: r["value"] for r in sections["otherDetails"]["rows"]}
     assert other["finalTaxCode"] == "1257L" and other["studentLoan"] == 40.0 and other["employeePension"] == 100.0
+    # Bug 31 (2027-01-01): the plan by its HMRC name, never the stored code; the bands are year totals.
+    labels = {r["key"]: r["label"] for r in sections["otherDetails"]["rows"]}
+    assert labels["studentLoan"] == "Student loan deductions (Plan 2)"
+    assert "totals for the year" in sections["niContributions"]["note"] and "NI_LETTER_NOT_SET" not in str(report["validation"])
+
+    # No NI letter saved: payroll used category A, so the P60 shows A and asks for the letter; a Postgraduate Loan alone
+    # is deducted through the single loan field and belongs on the postgraduate line.
+    pg = _uk_employee(db, organization.id, "TVT-0099", "Grace Bello", tax_code="1257L", study_loan_plan="UK_POSTGRAD")
+    _uk_payslip(db, organization.id, pg, date(2026, 10, 27), tax_month=7, study_loan_deduction=35)
+    pg_report = service.generate_uk_employee_report(db, organization.id, p60.id, pg.id, date(2027, 4, 5)).rendered_data
+    pg_sections = {s["key"]: s for s in pg_report["formSections"]}
+    assert pg_sections["niContributions"]["rows"][0]["niLetter"] == "A"
+    pg_other = {r["key"]: (r["label"], r["value"]) for r in pg_sections["otherDetails"]["rows"]}
+    assert pg_other["studentLoan"] == ("Student loan deductions", 0.0)
+    assert pg_other["postgradLoan"] == ("Postgraduate loan deductions", 35.0)
+    letter = next(w for w in pg_report["validation"] if w["code"] == "NI_LETTER_NOT_SET")
+    assert letter["fix"] == "employee" and letter["employees"] == [{"id": pg.id, "name": "Grace Bello"}]
 
     p45 = _build_uk_p60_template(db, creator, approver, key="UK-P45-P2", report_type="P45")
     leaver = service.generate_uk_employee_report(db, organization.id, p45.id, uk.id, None).rendered_data
     tax = {r["key"]: r["value"] for r in {s["key"]: s for s in leaver["formSections"]}["taxDetails"]["rows"]}
     assert tax["lastPay"] == "2026-11-27 / Month 8" and tax["week1Month1"] == "No (cumulative)"
-    assert (tax["totalPay"], tax["totalTax"], tax["studentLoan"]) == (6000.0, 800.0, "Yes (PLAN_2)")
+    assert (tax["totalPay"], tax["totalTax"], tax["studentLoan"]) == (6000.0, 800.0, "Yes (Plan 2)")
     declaration = {s["key"]: s for s in leaver["formSections"]}["declaration"]["rows"][0]
     assert declaration["value"] == "M. Hargreaves, Payroll Manager"
 
@@ -2155,6 +2265,30 @@ def test_caribbean_statutory_records_are_monthly_checked_and_reversible(db, orga
     assert reversed_view["active"] == []
 
 
+def test_ie_hk_ae_payment_records_are_monthly_and_ir56m_payees_are_per_year_of_assessment(db, organization):
+    """NZ / IE / HK / AE forms P1 (2027-01-01): Revenue, MPF and GPSSA payments are kept per calendar month; an IR56M
+    payee is kept per Hong Kong year of assessment (2026-27), once per payee and kind of payment."""
+    from app.modules.payroll import statutory_records as records
+
+    for record_type in ("IE_REVENUE_PAYMENT", "HK_MPF_PAYMENT", "AE_GPSSA_PAYMENT"):
+        view = records.record(db, organization.id, record_type=record_type, period_key="2026-11",
+                              data={"amount": "7042.14", "paidDate": "2026-12-10", "reference": "R1"})
+        assert view["active"][0]["data"] == {"amount": 7042.14, "paidDate": "2026-12-10", "reference": "R1"}
+        assert record_type in records.PAYMENT_RECORD_TYPES and records.CARIBBEAN_PAYEES[record_type]
+    with pytest.raises(BadRequestException, match="written like 2026-27"):
+        records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-11",
+                       data={"payeeName": "Lee", "nature": "COMMISSION", "amount": 1})
+    with pytest.raises(BadRequestException, match="commission, fees, royalties or other"):
+        records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-27",
+                       data={"payeeName": "Lee", "nature": "SALARY", "amount": 1})
+    payee = {"payeeName": "Lee Siu Ming", "idNumber": "A123456(7)", "nature": "commission", "amount": "48000"}
+    view = records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-27", data=payee)
+    assert view["active"][0]["data"]["nature"] == "COMMISSION" and view["active"][0]["data"]["amount"] == 48000.0
+    assert "hkIr56mNatures" in view["options"]
+    with pytest.raises(BadRequestException, match="already has a payment of that kind"):
+        records.record(db, organization.id, record_type="HK_IR56M_PAYEE", period_key="2026-27", data=payee)
+
+
 def test_pr_tt_jm_gy_payment_records_are_monthly_and_the_irs_deposit_names_its_return(db, organization):
     """Caribbean reports 2 P1 (2026-12-28): Hacienda / IRS / BIR / NIBTT / TAJ / GRA / NIS payments are kept per
     calendar month; an IRS deposit says whether it pays Form 941 or Form 940."""
@@ -2200,6 +2334,10 @@ def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(d
     assert (months[0]["due"], months[0]["dueDate"]) == (850.0, "2026-05-22")
     assert months[7]["paye"] == 400.0 and months[1]["due"] == 0.0           # Draft ignored; empty months show nil
     assert months[-1]["taxMonth"] == "Total for the year" and months[-1]["due"] == 1700.0
+    # Bug 30 (2027-01-01): each month names the runs paid in it (by pay date), and says so.
+    assert (months[0]["runs"], months[7]["runs"], months[1]["runs"]) == (
+        "2026-04-27 (paid 27 Apr)", "2026-11-27 (paid 27 Nov)", None)
+    assert "tax month (6th to 5th) of its pay date" in {s["key"]: s for s in p32["formSections"]}["months"]["note"]
     assert p32["employer"]["employer_paye_reference"] == "123/AB45678" and p32["employerTotals"]["total_paye"] == 800.0
     with pytest.raises(BadRequestException, match="PAYE reference isn't set.*Payroll is not affected"):
         uk_reports.require_paye_reference("P32", {})
@@ -2208,6 +2346,9 @@ def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(d
     p11d_template = _seed_uk_template(db, "UK_P11D", creator, approver)
     empty = service.generate_uk_p11d(db, organization.id, p11d_template.id, "2026-27").rendered_data
     assert [w["code"] for w in empty["validation"]] == ["NO_BENEFITS"] and empty["employerTotals"]["class_1a_nic"] == 0
+    # Bug 29 (2027-01-01): nothing recorded is "Action needed" with the button to Statutory records, and the form says so.
+    assert empty["validation"][0]["fix"] == "records"
+    assert {d["key"]: d["value"] for d in empty["formDetails"]}["benefitsRecorded"] == "None recorded for 2026-27"
     for section, amount in (("F", 1680), ("I", 1350)):
         records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
                        data={"section": section, "description": "Benefit", "cashEquivalent": amount})
@@ -2333,6 +2474,8 @@ def test_uk_ca_form_pdfs_read_the_stored_report_and_print_the_full_ni_number_or_
     for expected in ("P60", "End of year certificate", "Tax year 2026-27", "QQ123456C", "£3,000.00", "Declaration",
                      "Internal working copy - not the HMRC filing"):
         assert expected in text, expected
+    # Bugs 29-32 (2027-01-01): the template's own sections are not printed again under the form's.
+    assert "Year-to-Date" not in text and "Employee Information" not in text
 
     p32_template = _seed_uk_template(db, "UK_P32", creator, approver)
     first = service.generate_uk_p32(db, organization.id, p32_template.id, "2026-27")
@@ -2341,6 +2484,7 @@ def test_uk_ca_form_pdfs_read_the_stored_report_and_print_the_full_ni_number_or_
     text = text_of(first)
     assert first.status == "Superseded" and "SUPERSEDED" in text
     assert "Employer payment record" in text and "£850.00" in text and "123/AB45678" in text
+    assert "Payments Due for the Tax Year" not in text and "Payroll runs included" in text
 
     ca = PayrollEmployee(organization_id=organization.id, employee_code="CAP6", name="Aiden Campbell", country_code="CA",
                          compliance_fields={"province": "ON", "sin": "046454286"})
@@ -3558,6 +3702,15 @@ def test_uk_statutory_pay_records_list_the_tax_years_claims(db, organization):
     assert records[1]["note"] == "insufficient pay history"
     assert report.rendered_data["totalsByPayType"] == {"SMP": 4200.5, "SPBP": 0.0}
     assert report.rendered_data["employerTotals"]["total_records"] == 2
+    # Bug 33 (2027-01-01): the records and the totals by pay type are on the form (and its PDF), "Not calculated" not None.
+    sections = {s["key"]: s for s in report.rendered_data["formSections"]}
+    assert [(r["payType"], r["totalAmount"]) for r in sections["records"]["rows"]] == [
+        ("SMP – Statutory Maternity Pay", 4200.5), ("SPBP – Statutory Parental Bereavement Pay", "Not calculated")]
+    assert sections["byPayType"]["rows"][-1] == {"payType": "Total", "records": 2, "total": 4200.5}
+    assert [w["code"] for w in report.rendered_data["validation"]] == ["NOT_CALCULATED"]
+    assert "notes" not in report.rendered_data
+    from app.modules.payroll import uk_ca_form_pdf
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report).startswith(b"%PDF")
 
 
 def test_uk_filing_calendar_2026_27_has_the_catalogue_due_dates():
@@ -4564,6 +4717,8 @@ def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
         text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(
             uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report))).pages)
         assert "Oliver Smith" in text and "Internal working copy" in text
+        # The employer's PAYE reference moves into the identification; the template's sections are not repeated.
+        assert "123/AB45678" in text and "Employer Information" not in text and "Run Totals" not in text
 
 
 def test_uk_specimen_eps_page_declarations_cis_levy_and_due_date(db, organization):
@@ -4720,6 +4875,12 @@ def test_ca_rq_return_and_rl1_summary_from_quebec_pay_and_recorded_payments(db, 
     assert "RQ-77" in {d["key"]: d["value"] for d in paid["formDetails"]}["paidDetail"]
     nil = service.generate_ca_rq_return(db, organization.id, rq.id, 2026, 10).rendered_data
     assert [w["code"] for w in nil["validation"]] == ["NO_QC_PAY"] and nil["employer"]["total_due"] == 0
+    # Bug 40 (2027-01-01): the return names the runs it covers; a nil month names the run paid in another month.
+    runs = {d["key"]: d["value"] for d in report["formDetails"]}["runsIncluded"]
+    assert runs == "2026-11-13 (paid 13 Nov 2026), 2026-11-27 (paid 27 Nov 2026)"
+    assert {d["key"]: d["value"] for d in nil["formDetails"]}["runsIncluded"] == "None"
+    assert "2026-11-13 was paid on 13 November 2026, so its amounts are on the November 2026 return" in \
+        nil["validation"][0]["message"]
 
     rl1s = _active_ca_report_template(db, creator, approver, "CA-RL1S-P2", "CA_RL1_SUMMARY",
                                       ("total_slips", "qc_income_tax", "balance_due"))
@@ -4971,3 +5132,201 @@ def test_employer_level_report_without_employee_rows_reconciles_on_totals_only()
     off_by_a_penny = _compute_report_reconciliation(
         run, {"employees": [], "totals": {**totals, "net_pay": 43710.99}}, None)
     assert off_by_a_penny["status"] == "MISMATCH"
+
+
+def _aroha_payslip(db, organization_id, employee, pay_date, **acc):
+    """The NZ specimen's worked example: Aroha, NZ$6,500 a month, tax code M SL, KiwiSaver 3% / 3%, ESCT 30%."""
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status="Approved")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization_id,
+                       employee_name=employee.name, country_code="NZ", gross_pay=6500, tds=1415.46, net_pay=4318.32,
+                       total_deductions=2181.68, nz_calculation_snapshot={
+                           "taxCode": "M SL", "bases": {"PAYE": 6500, "KIWISAVER": 6500},
+                           "accumulatorDeltas": {"PAYE_GROSS": 6500, "ACC_LEVY": 113.75},
+                           "obligations": {"paye": 1301.71, "accLevy": 113.75, "payeTotal": 1415.46,
+                                           "studentLoan": 538.72, "ksEmployee": 195.0, "ksEmployerGross": 227.5,
+                                           "esct": 68.25, "ksEmployerNet": 159.25, "childSupport": 0},
+                           "kiwisaver": {"status": "CONTRIBUTING", "employeeRate": "3", "employerRate": "3.5",
+                                         "esctRate": "30"},
+                           "acc": {"liable": 6500, "cap": 156641, **acc}}))
+    db.commit()
+    return run
+
+
+def test_nz_specimen_forms_ei_ir348_kiwisaver_acc_ir349_and_ir346k(db, organization):
+    """NZ / IE / HK / AE forms P3: Aroha's November pay through each New Zealand form, from the frozen snapshot."""
+    from app.modules.payroll import new_zealand_service as nzs, service
+    from app.modules.payroll.models import PayrollEmployee
+
+    creator = _make_user(db, "creator_nzp3@test.example.com")
+    approver = _make_user(db, "approver_nzp3@test.example.com")
+    _make_company(db, organization.id, country="NZ")
+    aroha = PayrollEmployee(organization_id=organization.id, employee_code="NZ1", name="Aroha Ngata",
+                            country_code="NZ", date_of_joining=date(2026, 11, 2))
+    db.add(aroha)
+    db.commit()
+    run = _aroha_payslip(db, organization.id, aroha, date(2026, 11, 27))
+
+    def active(report_type, scope="AGGREGATE"):
+        from scripts.seed_statutory_report_templates import _seed_template
+
+        template = _seed_template(db, template_key=report_type.replace("_", "-"), name=report_type,
+                                  report_type=report_type, country="NZ", reporting_year="2027", document_scope=scope,
+                                  components=[("employer_info", "Employer Information", [
+                                      ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None)])])
+        service.set_report_template_approver(db, template.id, actor_id=approver.id)
+        service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+        service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+        return template.id
+
+    ei = service.generate_nz_employment_information(db, organization.id, active("NZ_EMPLOYMENT_INFORMATION"), 2026, 11,
+                                                    actor_id=creator.id).rendered_data
+    (section,) = ei["formSections"]
+    row = section["rows"][0]
+    assert section["title"] == "Employment Information - payday 2026-11-27"
+    assert (row["grossEarnings"], row["payeIncludingAcc"], row["studentLoan"], row["ksEmployee"], row["esct"]) == (
+        6500.0, 1415.46, 538.72, 195.0, 68.25)
+    assert ei["dueDate"] == "2026-12-01"                         # 2 working days after Friday 27 November
+    codes = {w["code"]: w for w in ei["validation"]}
+    assert codes["NZ_EMPLOYER_PROFILE_MISSING"]["fix"] == "compliance"
+    assert codes["NZ_IRD_MISSING"]["fix"] == "compliance" and "NZ_EI_NOT_FILED" in codes
+
+    ir348 = service.generate_nz_ir348(db, organization.id, active("NZ_IR348"), 2026, 11,
+                                      actor_id=creator.id).rendered_data
+    deductions = {r["key"]: r["value"] for r in ir348["formSections"][1]["rows"]}
+    assert deductions["total"] == ir348["amountDue"] == 2376.68     # 1,415.46 + 538.72 + 195 + 159.25 + 68.25
+    assert ir348["dueDate"] == "2026-12-21"                          # the 20th is a Sunday
+    assert service.nz_ir348_due_date(2026, 12) == date(2027, 1, 15)
+
+    ks = service.generate_nz_kiwisaver_recon(db, organization.id, active("NZ_KIWISAVER_RECON"), 2026, 11,
+                                             actor_id=creator.id).rendered_data
+    line = ks["formSections"][0]["rows"][0]
+    assert (line["ksEmployerGross"], line["ksEmployerNet"], line["esct"]) == (227.5, 159.25, 68.25)
+    assert not any(w["code"] == "NZ_KS_GROSS_MISMATCH" for w in ks["validation"])
+
+    acc = service.generate_nz_acc_earnings(db, organization.id, active("NZ_ACC_EARNINGS"), 2027,
+                                           actor_id=creator.id).rendered_data
+    employer = {r["key"]: r["value"] for r in acc["formSections"][0]["rows"]}
+    assert employer["cap"] == 156641.0 and employer["liable"] == 6500.0
+    assert acc["formSections"][1]["rows"][0]["levy"] == 113.75
+
+    # An amendment of the payday filing: IR349 shows each corrected figure against the filing it replaces.
+    F = nzs._nz_models().PayrollNzFiling
+    payload = {"employees": [{"employeeId": aroha.id, "grossEarnings": "6500.00", "payeIncludingAcc": "1415.46"}]}
+    original = F(organization_id=organization.id, pay_date=date(2026, 11, 27), filing_type="EMPLOYMENT_INFORMATION",
+                 kind="ORIGINAL", version=1, run_ids=[run.id], payload=payload, payload_hash="a" * 64,
+                 channel="PAYDAY_GATEWAY", status="ACCEPTED")
+    db.add(original)
+    db.commit()
+    amended = {"employees": [{"employeeId": aroha.id, "grossEarnings": "6800.00", "payeIncludingAcc": "1415.46"}]}
+    db.add(F(organization_id=organization.id, pay_date=date(2026, 11, 27), filing_type="EMPLOYMENT_INFORMATION",
+             kind="AMENDMENT", version=2, run_ids=[run.id], payload=amended, payload_hash="b" * 64,
+             channel="PAYDAY_GATEWAY", status="SUBMITTED", amends_id=original.id))
+    db.commit()
+    ir349 = service.generate_nz_ir349(db, organization.id, active("NZ_IR349"), 2026, 11,
+                                      actor_id=creator.id).rendered_data
+    (change,) = ir349["formSections"][0]["rows"]
+    assert (change["field"], change["before"], change["after"], change["change"]) == (
+        "Gross earnings", 6500.0, 6800.0, 300.0)
+
+    ir346k = service.generate_nz_ir346k(db, organization.id, active("NZ_IR346K", "PER_EMPLOYEE"), aroha.id,
+                                        actor_id=creator.id).rendered_data
+    details = {r["key"]: r["value"] for r in ir346k["formSections"][0]["rows"]}
+    assert details["started"] == "2026-11-02"
+    assert {"NZ_TAX_PROFILE_MISSING", "NZ_KIWISAVER_MISSING"} <= {w["code"] for w in ir346k["validation"]}
+
+    # P6: the form-style PDF, in NZ$ and marked INCOMPLETE while the employer profile is missing.
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    report = db.query(GeneratedReport).filter(GeneratedReport.report_type == "NZ_IR348",
+                                              GeneratedReport.status == "Generated").one()
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
+    assert pdf[:4] == b"%PDF" and len(pdf) > 2000 and uk_ca_form_pdf._SYMBOLS["NZ"] == "NZ$"
+
+
+def test_ae_specimen_gpssa_pension_and_health_register(db, organization):
+    """NZ / IE / HK / AE forms P5: Mariam (Decree-Law 57/2023, AED 18,000) and Khalid (Law 7/1999, AED 30,000) through the
+    pension contribution report, an expatriate not covered, and the health insurance register per emirate."""
+    from app.modules.payroll import service, statutory_records
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    creator = _make_user(db, "creator_aep5@test.example.com")
+    approver = _make_user(db, "approver_aep5@test.example.com")
+    _make_company(db, organization.id, country="AE")
+    health = {"work_emirate": "DUBAI", "health_insurer": "Daman", "health_policy_number": "POL-1",
+              "health_member_number": "M-1", "health_effective_date": "2026-01-01",
+              "health_expiry_date": "2026-12-31", "health_annual_premium": "4800", "health_dependants": "2"}
+
+    def person(code, name, nationality, joined=date(2024, 1, 1), **cf):
+        e = PayrollEmployee(organization_id=organization.id, employee_code=code, name=name, country_code="AE",
+                            date_of_joining=joined, compliance_fields={"nationality_category": nationality, **cf})
+        db.add(e)
+        db.commit()
+        return e
+
+    mariam = person("AE1", "Mariam Al Nuaimi", "UAE_NATIONAL", gpssa_member_number="G-100", **health)
+    khalid = person("AE2", "Khalid Al Mansoori", "UAE_NATIONAL", joined=date(2026, 11, 3), work_emirate="ABU_DHABI")
+    ravi = person("AE3", "Ravi Kumar", "EXPATRIATE", **{**health, "health_expiry_date": "2026-10-31"})
+    run = PayrollRun(organization_id=organization.id, period_label="Nov 2026", period_start=date(2026, 11, 1),
+                     period_end=date(2026, 11, 30), pay_date=date(2026, 11, 27), status="Approved")
+    db.add(run)
+    db.commit()
+    pensions = {mariam: ("GPSSA_LAW_57_2023", 18000, 1980, 2700, 450, 2250),
+                khalid: ("GPSSA_LAW_7_1999", 30000, 1500, 4500, 750, 3750), ravi: ("NONE", 0, 0, 0, 0, 0)}
+    for e, (scheme, salary, ee, er, state, cash) in pensions.items():
+        db.add(PayslipItem(payroll_run_id=run.id, employee_id=e.id, organization_id=organization.id,
+                           employee_name=e.name, country_code="AE", gross_pay=salary or 12000, net_pay=salary - ee,
+                           employee_pension=ee, employer_pension=cash, ae_calculation_snapshot={"pension": {
+                               "scheme": scheme, "salary_used": str(salary), "employee": str(ee),
+                               "employer_gross": str(er), "government_support": str(state), "employer_cash": str(cash)}}))
+    db.commit()
+
+    def active(report_type):
+        from scripts.seed_statutory_report_templates import _seed_template
+
+        t = _seed_template(db, template_key=report_type.replace("_", "-"), name=report_type, report_type=report_type,
+                           country="AE", reporting_year="2026", document_scope="AGGREGATE",
+                           components=[("employer_info", "Employer Information", [
+                               ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None)])])
+        service.set_report_template_approver(db, t.id, actor_id=approver.id)
+        service.set_report_template_status(db, t.id, "Published", actor_id=creator.id)
+        service.set_report_template_status(db, t.id, "Active", actor_id=creator.id)
+        return t.id
+
+    statutory_records.record(db, organization.id, record_type="AE_GPSSA_PAYMENT", period_key="2026-11",
+                             data={"amount": 9480, "paidDate": "2026-12-10", "reference": "GPSSA-11"})
+    pension = service.generate_ae_gpssa_pension(db, organization.id, active("AE_GPSSA_PENSION"), 2026, 11,
+                                                actor_id=creator.id).rendered_data
+    rows = {r["employee"]: r for r in pension["formSections"][0]["rows"]}
+    assert "Ravi Kumar" not in rows                                  # expatriates are not covered
+    m, k = rows["Mariam Al Nuaimi"], rows["Khalid Al Mansoori"]
+    assert (m["employee_share"], m["employer_cash"], m["state"], m["remit"]) == (1980.0, 2250.0, 450.0, 4230.0)
+    assert (k["employee_share"], k["employer_cash"], k["scheme"]) == (1500.0, 3750.0, "GPSSA - Law 7/1999")
+    assert pension["amountDue"] == 9480.0 and pension["dueDate"] == "2026-12-15"
+    assert {r["key"]: r["value"] for r in pension["formSections"][2]["rows"]}["result"] == "Paid in full"
+    (change,) = pension["formSections"][1]["rows"]
+    assert (change["employee"], change["change"]) == ("Khalid Al Mansoori", "Joined")
+    codes = {w["code"]: w for w in pension["validation"]}
+    assert codes["AE_GPSSA_MEMBER_MISSING"]["employees"] == [{"id": khalid.id, "name": khalid.name}]
+    assert "AE_GPSSA_REGISTER" in codes
+
+    register = service.generate_ae_health_register(db, organization.id, active("AE_HEALTH_REGISTER"), 2026, 11,
+                                                   actor_id=creator.id).rendered_data
+    titles = [s["title"] for s in register["formSections"]]
+    assert titles == ["Health insurance - Abu Dhabi", "Health insurance - Dubai"]
+    dubai = {r["employee"]: r for r in register["formSections"][1]["rows"]}
+    assert dubai["Mariam Al Nuaimi"]["status"] == "Covered" and dubai["Ravi Kumar"]["status"] == "Expired"
+    codes = {w["code"] for w in register["validation"]}
+    assert {"AE_HEALTH_MISSING", "AE_HEALTH_EXPIRED"} <= codes
+
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    report = db.query(GeneratedReport).filter(GeneratedReport.report_type == "AE_GPSSA_PENSION",
+                                              GeneratedReport.status == "Generated").one()
+    assert uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)[:4] == b"%PDF"

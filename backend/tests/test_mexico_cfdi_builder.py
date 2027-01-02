@@ -347,7 +347,10 @@ def test_a_committed_payslip_becomes_a_valid_receipt(db, monkeypatch, tmp_path):
     assert D(_node(root, "Nomina").get("TotalPercepciones")) == D(result["gross"])
     assert D(_node(root, "Nomina").get("TotalDeducciones")) == D(result["isr_withheld"]) + D(result["employee_total"])
     assert _node(root, "nomina12:Receptor").get("ClaveEntFed") == "CMX"               # CDMX -> c_Estado by name
-    assert _node(root, "Comprobante").get("Fecha").startswith(w.run.pay_date.isoformat()[:4])
+    # Fecha is when the receipt is issued (now, in the issuer's local time), not the pay date: around New Year the two years differ.
+    from datetime import date as _date, datetime as _datetime
+    issued = _datetime.fromisoformat(_node(root, "Comprobante").get("Fecha"))
+    assert abs((issued.date() - _date.today()).days) <= 1
 
 
 def test_unmapped_amounts_and_missing_sources_refuse_by_name(db, monkeypatch, tmp_path):

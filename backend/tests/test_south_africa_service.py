@@ -166,6 +166,29 @@ def test_calc_inputs_resolve_profile_registration_directive_and_variables(db, or
     assert inputs["za_eti_qualifying_month_no"] == 7
 
 
+def test_calc_inputs_carry_the_attendance_bonus_and_rewards_not_other_compensation(db, organization):
+    from app.modules.payroll.models import PayrollAttendanceRecord
+
+    employee = _employee(db, organization)
+    for day, bonus, rewards, other in ((date(2026, 9, 10), "3000", "500", "700"), (date(2026, 9, 20), "1000", "0", "0"),
+                                       (date(2026, 10, 1), "9999", "0", "0")):          # outside the period
+        db.add(PayrollAttendanceRecord(organization_id=organization.id, employee_id=employee.id, date=day,
+                                       status="present", bonus=Decimal(bonus), rewards=Decimal(rewards),
+                                       other_compensation=Decimal(other)))
+    db.flush()
+    inputs = svc.resolve_za_calc_inputs(db, organization.id, employee, as_of=date(2026, 9, 30))
+    assert inputs["za_attendance_bonus"] == "4500.00"            # bonus + rewards; other compensation is ordinary pay
+
+
+def test_weekly_and_fortnightly_runs_accept_south_africa_employees():
+    from app.modules.payroll import service
+
+    service._check_run_schedule_countries("Weekly", ["ZA"])          # no refusal
+    service._check_run_schedule_countries("Fortnightly", ["ZA"])
+    with pytest.raises(Exception, match="Semi-Monthly"):
+        service._check_run_schedule_countries("SemiMonthly", ["ZA"])
+
+
 def test_calc_inputs_ignore_a_profile_for_another_country(db, organization):
     employee = _employee(db, organization)
     _profile(db, organization, employee, country_code="KE")

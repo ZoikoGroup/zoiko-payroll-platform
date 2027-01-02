@@ -4,6 +4,7 @@ import ConfirmDialog from "../../../../components/ConfirmDialog";
 import { approveRun, getRunStatusHistory, returnRunToDraft } from "../../../../service/payrollService";
 import { useToast } from "../../ToastContext";
 import { btnGhost, btnPrimary, cardCls, EmptyRow, SectionHeader } from "../PayslipsUi";
+import DeductionCheckDialog from "../DeductionCheckDialog";
 import PayslipTable from "./PayslipTable";
 import RunHistoryList from "./RunHistoryList";
 
@@ -38,6 +39,17 @@ function RequestsPointer({ openRequests, onOpenRequests }) {
   );
 }
 
+// Check deductions (moved here from the Payslips dashboard's Quick actions, 2027-01-01): the read-only Total Deductions check.
+function CheckDeductionsButton() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className={btnGhost} onClick={() => setOpen(true)} data-testid="check-deductions"><ClipboardCheck size={13} /> Check deductions</button>
+      {open && <DeductionCheckDialog onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
 export default function ReviewApprovalPanel({ runs, data, onView, onHistory, openRequests = 0, onOpenRequests }) {
   const { addToast } = useToast();
   const candidates = runs.filter((r) => NEXT_STEP[r.status]);
@@ -63,7 +75,9 @@ export default function ReviewApprovalPanel({ runs, data, onView, onHistory, ope
     return (
       <div className={`${cardCls} p-5`}>
         <SectionHeader icon={ClipboardCheck} title="Review & approval"
-          description="Payslips are approved with their payroll run. Runs appear here once they are submitted for review (Payroll Runs › Submit for review)." />
+          description="Payslips are approved with their payroll run. Runs appear here once they are submitted for review (Payroll Runs › Submit for review).">
+          <CheckDeductionsButton />
+        </SectionHeader>
         <EmptyRow icon={ListChecks} title="Nothing waiting for review or approval" />
         <RequestsPointer openRequests={openRequests} onOpenRequests={onOpenRequests} />
       </div>
@@ -76,7 +90,7 @@ export default function ReviewApprovalPanel({ runs, data, onView, onHistory, ope
   async function advance() {
     setBusy(true);
     try {
-      await approveRun(run.id);
+      await approveRun(run.id, run.status);
       addToast?.(`${run.period}: ${step.label.toLowerCase()} done.`, "success");
     } catch (err) {
       addToast?.(err.message || "The run could not be advanced.", "error");
@@ -104,7 +118,9 @@ export default function ReviewApprovalPanel({ runs, data, onView, onHistory, ope
     <div className="space-y-4">
       <div className={`${cardCls} p-5 space-y-4`}>
         <SectionHeader icon={ClipboardCheck} title="Review & approval"
-          description="Payslips are approved with their payroll run: Review → Approved → Authorized → Paid (published). Check the payslips below — “View history” compares each with the employee's previous payslip — then advance the run, or return it to Draft with a reason." />
+          description="Payslips are approved with their payroll run: Review → Approved → Authorized → Paid (published). Check the payslips below — “View history” compares each with the employee's previous payslip — then advance the run, or return it to Draft with a reason.">
+          <CheckDeductionsButton />
+        </SectionHeader>
         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Payroll run">
           {candidates.map((r) => (
             <button key={r.id} type="button" role="radio" aria-checked={r.id === run.id} onClick={() => setSelectedId(r.id)}

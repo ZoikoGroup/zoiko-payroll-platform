@@ -193,15 +193,17 @@ def _pdf_text(db, org, country, compliance_fields):
     return "".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf)).pages)
 
 
-def test_us_payslip_pdf_prints_only_the_last_four_ssn_digits(db, organization):
-    """California Labor Code §226(a)(7): "only the last four digits of their
-    social security number"."""
+def test_us_payslip_pdf_prints_the_employee_id_and_never_the_ssn(db, organization):
+    """California Labor Code §226(a)(7) allows "only the last four digits of their social security number or an employee
+    identification number other than a social security number". The US layout (ZP-US-PSL-001, 2027-01-01) prints the
+    employee ID and no part of the SSN."""
     text = _pdf_text(db, organization, "US", {"ssn": "123-45-6789", "w4_filing_status": "SINGLE"})
-    assert "XXX-XX-6789" in text and "123-45-6789" not in text
+    assert "Employee ID:" in text
+    assert "123-45-6789" not in text and "XXX-XX-6789" not in text and "SSN" not in text
 
 
-def test_unverified_identifiers_are_unchanged_on_the_pdf(db, organization):
-    """UK NINO (and AU/CA/DE/IN identifiers): no authoritative payslip-content
-    source could be verified in Phase 4A, so the output is deliberately unchanged."""
+def test_uk_ni_number_is_masked_on_the_pdf(db, organization):
+    """UK layout (ZP-UK-PSL-001 wireframe, 2027-01-01): the NI number is masked on the payslip, only its last pair of
+    digits printed; the tax code is shown as stored."""
     text = _pdf_text(db, organization, "UK", {"nino": "AB123456C", "paye_tax_code": "1257L", "sort_code": "40-12-34"})
-    assert "AB123456C" in text
+    assert "AB123456C" not in text and "*** ** ** 56 *" in text and "1257L" in text

@@ -340,7 +340,8 @@ def test_existing_countries_are_unaffected_by_the_new_rule_type():
     for country in ("IN", "US", "UK", "AU", "CA", "DE"):
         for entry in _DEFAULT_HOLIDAYS_BY_COUNTRY[country]:
             assert _resolve_holiday_date(entry, 2026) is not None
-    assert len(_DEFAULT_HOLIDAYS_BY_COUNTRY) == 7
+    # Phase 5b (2027-01-01): the table also holds the other live countries' lists (and backups for the pack countries).
+    assert {"IN", "US", "UK", "AU", "CA", "DE", "IE"} <= set(_DEFAULT_HOLIDAYS_BY_COUNTRY) and len(_DEFAULT_HOLIDAYS_BY_COUNTRY) == 22
 
 
 # ── 3. Rollout switch: the assessment is off until G5 ────────────────────

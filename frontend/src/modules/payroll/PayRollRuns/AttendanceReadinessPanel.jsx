@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, CalendarCheck } from "lucide-react";
+import { countryName } from "../Payroll_Employees/employeeImportTemplate";
 
 const WEEKDAY_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const ROWS_COLLAPSED = 8;
@@ -49,8 +50,21 @@ export default function AttendanceReadinessPanel({
     ? `Required for: ${readiness.employmentTypes.join(", ")} employees.`
     : "Required for all employees.";
 
-  if (readiness.incompleteEmployees === 0) {
+  const clock = readiness.clockIncomplete || [];
+  const clockDays = readiness.clockIncompleteDays || 0;
+  // Phase 5 (2027-01-01): a country with no public holidays saved for the year. A note, never a block.
+  const gaps = readiness.holidayGaps || [];
+  const gapNote = gaps.length > 0 && (
+    <p role="status" data-testid="readiness-holiday-gaps" className="rounded-[14px] border border-info/30 bg-info/10 px-4 py-2 text-[12px] text-foreground">
+      <strong>No public holidays set:</strong> {gaps.map((g) => `${countryName(g.country)} for ${g.year}`).join(", ")}. Every day except the weekly off
+      is treated as a working day there. Add them in Leaves › Holidays.
+    </p>
+  );
+
+  if (readiness.incompleteEmployees === 0 && clockDays === 0) {
     return (
+      <div className="space-y-2">
+      {gapNote}
       <div className="rounded-[14px] border border-primary/20 bg-primary/5 px-4 py-3 flex items-start gap-2">
         <CheckCircle2 size={16} className="text-primary mt-0.5 flex-shrink-0" />
         <p className="text-[13px] text-foreground">
@@ -60,28 +74,43 @@ export default function AttendanceReadinessPanel({
           <span className="text-foreground-muted"> Weekly off: {offDays}; company holidays excluded.</span>
         </p>
       </div>
+      </div>
     );
   }
 
-  const blocking = readiness.required;
+  // Missing days block only when the policy requires attendance; a missing clock time (Bug 2, 2027-01-01) always blocks.
+  const missingBlocks = readiness.required && readiness.incompleteEmployees > 0;
+  const blocking = missingBlocks || clockDays > 0;
   const rows = showAll ? readiness.missing : readiness.missing.slice(0, ROWS_COLLAPSED);
   const reasonTooShort = overrideEnabled && overrideReason.trim().length < ATTENDANCE_OVERRIDE_MIN_REASON;
 
   return (
+    <div className="space-y-2">
+    {gapNote}
     <div className={`rounded-[14px] border px-4 py-3 space-y-3 ${blocking ? "border-error/30 bg-error/5" : "border-warning/30 bg-warning/10"}`}>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex items-start gap-2 min-w-0">
           <AlertTriangle size={16} className={`mt-0.5 flex-shrink-0 ${blocking ? "text-error" : "text-warning"}`} />
           <div className="min-w-0">
             <p className={`text-[13px] font-bold ${blocking ? "text-error" : "text-warning"}`}>
-              {blocking
+              {missingBlocks
                 ? "Attendance sheet incomplete — payroll can't run"
-                : "Attendance incomplete (not required by your payroll policy)"}
+                : clockDays > 0
+                  ? "Missing clock times — payroll can't run"
+                  : "Attendance incomplete (not required by your payroll policy)"}
             </p>
-            <p className="text-[12px] text-foreground-muted mt-0.5">
-              {readiness.incompleteEmployees} of {inScope} employee(s) are missing attendance for working days in this period.
-              Days with no attendance would otherwise be paid as present. Weekly off: {offDays}; company holidays excluded. {scopeNote}
-            </p>
+            {readiness.incompleteEmployees > 0 && (
+              <p className="text-[12px] text-foreground-muted mt-0.5">
+                {readiness.incompleteEmployees} of {inScope} employee(s) are missing attendance for working days in this period.
+                Days with no attendance would otherwise be paid as present. Weekly off: {offDays}; company holidays excluded. {scopeNote}
+              </p>
+            )}
+            {clockDays > 0 && (
+              <p className="text-[12px] text-foreground-muted mt-0.5" data-testid="readiness-clock-summary">
+                {clockDays} day{clockDays === 1 ? " has" : "s have"} only a check-in or only a check-out. Enter the missing time in Attendance, or decide
+                the day in Attendance › Summary › Day overrides (full day, half day or unpaid).
+              </p>
+            )}
           </div>
         </div>
         <div className="flex gap-2 flex-shrink-0">
@@ -96,6 +125,31 @@ export default function AttendanceReadinessPanel({
         </div>
       </div>
 
+      {clock.length > 0 && (
+        <div className="overflow-x-auto rounded-[12px] border border-warning/40 bg-surface" data-testid="readiness-clock-table">
+          <table className="w-full text-left text-[12px]">
+            <thead className="bg-surface-muted text-[10px] font-bold uppercase tracking-widest text-foreground-muted">
+              <tr><th className="px-3 py-2">Employee</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Missing clock time</th></tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {clock.slice(0, showAll ? clock.length : ROWS_COLLAPSED).map((c) => (
+                <tr key={`${c.employeeId}-${c.date}`}>
+                  <td className="px-3 py-2 text-foreground"><span className="font-semibold">{c.employeeName}</span>{c.employeeCode && <span className="text-foreground-muted"> · {c.employeeCode}</span>}</td>
+                  <td className="px-3 py-2 whitespace-nowrap text-foreground-muted">{c.date}</td>
+                  <td className="px-3 py-2 text-warning">{c.text}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {clock.length > ROWS_COLLAPSED && (
+            <button type="button" onClick={() => setShowAll((v) => !v)} className="px-3 py-2 text-[12px] font-semibold text-info">
+              {showAll ? "Show fewer" : `Show all ${clock.length}`}
+            </button>
+          )}
+        </div>
+      )}
+
+      {readiness.incompleteEmployees > 0 && (
       <div className="overflow-x-auto rounded-[12px] border border-border bg-surface">
         <table className="w-full text-left text-[12px]">
           <thead className="bg-surface-muted text-[10px] font-bold uppercase tracking-widest text-foreground-muted">
@@ -122,6 +176,7 @@ export default function AttendanceReadinessPanel({
           </tbody>
         </table>
       </div>
+      )}
       {(readiness.missing.length > ROWS_COLLAPSED || readiness.missingTruncated) && (
         <div className="flex items-center gap-3 text-[12px]">
           {readiness.missing.length > ROWS_COLLAPSED && (
@@ -140,7 +195,8 @@ export default function AttendanceReadinessPanel({
           <label className="flex items-start gap-2 text-[12px] text-foreground cursor-pointer">
             <input type="checkbox" checked={overrideEnabled} onChange={(e) => setOverrideEnabled(e.target.checked)} className="mt-0.5" />
             <span>
-              <strong>Admin override:</strong> run payroll anyway. Employees above will be paid as present for every day without attendance.
+              <strong>Admin override:</strong> run payroll anyway. Employees above will be paid as present for every day without attendance
+              {clockDays > 0 ? ", and days with a missing clock time are paid in full" : ""}.
               Your name and reason are recorded on the run and in the activity log.
             </span>
           </label>
@@ -161,6 +217,7 @@ export default function AttendanceReadinessPanel({
           )}
         </div>
       )}
+    </div>
     </div>
   );
 }

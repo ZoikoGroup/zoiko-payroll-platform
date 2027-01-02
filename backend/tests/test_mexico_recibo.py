@@ -237,6 +237,27 @@ def test_no_fake_qr_or_seal(db, monkeypatch, tmp_path):
     assert "Anexo 20 I.D" in _text(pdf)                          # points at the printed CFDI instead
 
 
+def test_recibo_shows_the_organisations_own_logo_and_zoiko_only_as_powered_by(db, monkeypatch, tmp_path):
+    """payslip_branding (2027-01-01): the employer's identity heads the recibo (its initials badge and name, or its uploaded
+    logo, the only image allowed); Zoiko Payroll is written only as "Powered by Zoiko Payroll" in the footer."""
+    w, item, _doc = _stamped(db, monkeypatch, tmp_path, "MXRB15")
+    from pypdf import PdfReader
+    from PIL import Image as PILImage
+
+    from app.modules.organizations.models import Organization
+
+    text = _text(_pdf(db, w, item))
+    assert "Powered by Zoiko Payroll" in text and "ZOIKO PAYROLL / GLOBAL DOCUMENT ENGINE" not in text
+    org = db.query(Organization).filter(Organization.id == item.organization_id).one()
+    logo = tmp_path / "org_logo.jpg"
+    PILImage.new("RGB", (300, 90), (20, 90, 160)).save(logo, format="JPEG")
+    org.logo_path = str(logo)
+    db.commit()
+    reader = PdfReader(io.BytesIO(_pdf(db, w, item)))
+    assert len(reader.pages[0].images) == 1                      # the organisation's logo only
+    assert all(not p.images for p in reader.pages[1:])
+
+
 # ── no writes, duplicate, history, summary, watermark ────────────────────────
 
 def test_rendering_never_writes_or_reissues(db, monkeypatch, tmp_path):

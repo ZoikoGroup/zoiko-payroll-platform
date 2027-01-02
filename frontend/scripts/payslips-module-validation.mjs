@@ -80,7 +80,7 @@ check("View history opens the history drawer", table.includes("onClick={() => on
 
 // ── Review & approval (phase 3): the run workflow, never a second layer ──
 const review = read(`${DIR}tabs/ReviewApprovalPanel.jsx`);
-check("advancing uses the existing run endpoint", review.includes("await approveRun(run.id)"));
+check("advancing uses the existing run endpoint, with the status on screen", review.includes("await approveRun(run.id, run.status)"));
 check("return needs a reason of >= 10 characters", review.includes("const MIN_REASON = 10")
   && review.includes("reason.trim().length < MIN_REASON") && review.includes("returnRunToDraft(run.id, reason.trim())"));
 check("return offered only for a run in Review", review.includes('run.status === "Review" && ('));
@@ -114,14 +114,14 @@ check("dashboard counts come from the server summary", dash.includes("getPayslip
   && dash.includes("s?.byStatus?.[status]") && !/value=\{\s*\d+\s*\}/.test(dash));
 check("employee viewed / acknowledged come from the server", dash.includes("s?.viewed ?? 0") && dash.includes("s?.acknowledged ?? 0")
   && dash.includes("not proof of payment"));
-check("emailed count comes from the server", dash.includes("s?.distributed ?? 0") && dash.includes("s.deliveryFailed"));
-check("retry failed emails opens the failed history", dash.includes('goTo("distribution", "email-history", { status: "failed" })'));
+check("emailed count comes from the server", dash.includes("s?.distributed ?? 0") && dash.includes("s?.deliveryFailed"));
 check("money charts only within one currency", dash.includes("moneyCurrency ?") && dash.includes("never added together")
   && dash.includes("m.byCountry?.[moneyCountry]"));
 check("dashboard filters", ["Financial year", "Payroll month", "Department", "Employee", "Jurisdiction"]
   .every((l) => dash.includes(`label="${l}"`)));
-check("quick actions", ["Generate payslips", "Review pending payslips", "Publish payslips", "Retry failed emails", "Download reports"]
-  .every((l) => dash.includes(l)));
+// Quick actions removed (2027-01-01): every action lives on its own tab; Check deductions moved to Review & approval.
+check("no quick actions on the dashboard", !dash.includes("Quick actions") && !dash.includes("DeductionCheckDialog"));
+check("check deductions is on Review & approval", review.includes("<CheckDeductionsButton />") && review.includes("<DeductionCheckDialog"));
 
 // ── Other tabs reuse what exists ──────────────────────────────────────────
 check("organisation payslip templates are removed (standard layout per country only)",

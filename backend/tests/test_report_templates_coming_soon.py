@@ -123,7 +123,7 @@ def test_every_employer_component_holds_only_employer_amounts():
 
 def test_template_shapes_per_country():
     expected = {
-        "BE": {"BE-PAYROLL-REGISTER", "BE-DMFA-274-SUMMARY"},
+        "BE": {"BE-PAYROLL-REGISTER", "BE-DMFA-274-SUMMARY"},          # defined, no longer seeded (below)
         "FR": {"FR-PAYROLL-REGISTER", "FR-DSN-SUMMARY", "FR-NET-IMPOSABLE-YTD"},
         "IT": {"IT-PAYROLL-REGISTER", "IT-F24-SUMMARY", "IT-CU-PREVIEW"},
         "JP": {"JP-PAYROLL-REGISTER", "JP-WHT-SI-SUMMARY", "JP-GENSEN-PREVIEW"},
@@ -165,13 +165,20 @@ def test_seeds_land_draft_and_rerun_writes_nothing(db, capsys):
         fn(db)
     rows = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country.in_(NEW)).all()
     keys = {r.template_key for r in rows}
-    for templates in _definitions().values():
-        assert set(templates) <= keys
+    for country, templates in _definitions().items():
+        if country not in ("BE", "NZ"):
+            assert set(templates) <= keys
+    # Belgium forms P6 (2026-12-31): Belgium seeds its ten Category A + B forms instead of the register / run summary.
+    assert set(seed._be_form_templates()) <= keys
+    # NZ / IE / HK / AE forms P6 (2027-01-01): New Zealand likewise seeds its six forms, not the register / EI summary.
+    assert set(seed._nz_form_templates()) <= keys
+    assert not {"NZ-PAYROLL-REGISTER", "NZ-EI-SUMMARY"} & keys
     assert {r.status for r in rows} == {"Draft"}
     from app.modules.payroll import belgium_reports
 
     be_document_keys = {spec[0] for spec in belgium_reports.TEMPLATES.values()}
-    assert be_document_keys <= keys                                    # be_seed_report_templates ran
+    assert not be_document_keys & keys          # retired from the seed (Belgium forms P6); the 281.10 replaces them
+    assert not {"BE-PAYROLL-REGISTER", "BE-DMFA-274-SUMMARY"} & keys
 
     field_count = db.query(ReportTemplateComponentField).count()
     capsys.readouterr()

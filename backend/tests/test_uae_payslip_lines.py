@@ -78,3 +78,26 @@ def test_blocked_ae_payslip_prints_the_employee_code_and_no_full_iban(db, ae, mo
     text = _text(db, service, item, ae.org.id)
     assert "BLOCKED" in text and "HAMAD" in text
     assert FULL_IBAN not in text.replace(" ", "")
+
+
+def test_uae_payslip_shows_the_organisations_own_logo_and_powered_by(db, ae, monkeypatch, tmp_path):
+    """payslip_branding (2027-01-01): the UAE masthead shows the organisation's logo (or its initials badge); the footer reads
+    "Issued by <organisation> · Powered by" with the Zoiko Payroll logo."""
+    import io
+
+    from PIL import Image as PILImage
+    from pypdf import PdfReader
+
+    service, items = _generate(db, ae, ["Omar Al Mansoori"], monkeypatch)
+    item = items["Omar Al Mansoori"]
+    pdf = service.generate_payslip_pdf_bytes(db, item.id, ae.org.id)
+    text = " ".join(_text(db, service, item, ae.org.id).split())
+    assert "Issued by " in text and "· Powered by" in text and "Author" not in text
+    assert len(PdfReader(io.BytesIO(pdf)).pages[0]["/Resources"].get("/XObject") or {}) == 1       # the footer logo only
+    logo = tmp_path / "logo.jpg"
+    PILImage.new("RGB", (400, 120), (30, 60, 140)).save(logo, format="JPEG")
+    ae.org.logo_path = str(logo)
+    db.commit()
+    pdf = service.generate_payslip_pdf_bytes(db, item.id, ae.org.id)
+    assert len(PdfReader(io.BytesIO(pdf)).pages[0]["/Resources"].get("/XObject") or {}) == 2       # + the organisation's logo
+

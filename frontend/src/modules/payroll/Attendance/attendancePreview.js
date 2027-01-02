@@ -37,16 +37,18 @@ export function previewBatches(records, size = PREVIEW_BATCH_SIZE) {
 
 // Joins the answers of several requests back into one, with the caller's own row positions.
 export function mergePreviews(batches, answers) {
-  const out = { rows: [], employees: [], totals: {}, errors: [] };
+  const out = { rows: [], employees: [], totals: {}, errors: [], warnings: [] };
   answers.forEach((answer, b) => {
     const at = (i) => batches[b][i];
     out.rows.push(...answer.rows.map((r) => ({ ...r, row: at(r.row) })));
     out.errors.push(...answer.errors.map((e) => ({ ...e, row: at(e.row) })));
+    out.warnings.push(...(answer.warnings || []).map((w) => ({ ...w, row: at(w.row) })));
     out.employees.push(...answer.employees);
     for (const [key, n] of Object.entries(answer.totals)) out.totals[key] = (out.totals[key] || 0) + n;
   });
   out.rows.sort((a, b) => a.row - b.row);
   out.errors.sort((a, b) => a.row - b.row);
+  out.warnings.sort((a, b) => a.row - b.row);
   out.employees.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
   return out;
 }
@@ -112,6 +114,22 @@ export function overtimeRateText(o) {
   return `${getCurrencySymbol(o.currency)}${Number(o.hourlyRate).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })} per hour`;
 }
 
+// The half-day rule, the same as attendance_calc.classify_day: from the expected hours (less the grace time) = full day; from the
+// half-day hours to under that = half day (half a day unpaid); under the half-day hours = absent (the whole day unpaid).
+export const DAY_RESULT_LABELS = { full: "Full day", half: "Half day", below_minimum: "Absent (under the half-day hours)", incomplete: "Incomplete (clock time missing)" };
+export function classifyDay(workedMinutes, { expectedMinutes = 0, minimumMinutes = 0, graceMinutes = 0 } = {}) {
+  if (workedMinutes == null || !(expectedMinutes > 0)) return "full";
+  if (workedMinutes >= expectedMinutes - (graceMinutes || 0)) return "full";
+  return workedMinutes >= (minimumMinutes || 0) ? "half" : "below_minimum";
+}
+const hrs = (m) => { const h = Math.floor(m / 60), r = m % 60; return r ? (h ? `${h} h ${r} min` : `${r} min`) : `${h} h`; };
+export function dayRuleText({ expectedMinutes = 0, minimumMinutes = 0, graceMinutes = 0 } = {}) {
+  if (!(expectedMinutes > 0)) return "";
+  const full = `Full day: ${hrs(expectedMinutes)} or more${graceMinutes ? ` (${graceMinutes} min grace)` : ""}`;
+  if (!(minimumMinutes > 0)) return `${full} · Under ${hrs(expectedMinutes)}: half day`;
+  return `${full} · Half day: ${hrs(minimumMinutes)} to under ${hrs(expectedMinutes)} · Under ${hrs(minimumMinutes)}: absent`;
+}
+
 // What the card shows. groups: [{ country, overtime }] from the preview's rules, one per country and employee category.
 // workedMinutes: worked time of one day (null until both clock times are entered). minutes: the admin's own figure, null = suggested.
 export function overtimeCardView({ groups, workedMinutes, minutes }) {
@@ -126,14 +144,14 @@ export function overtimeCardView({ groups, workedMinutes, minutes }) {
   const suggested = on.length ? Math.max(...on.map(extra)) : 0;
   const counted = minutes === null ? suggested : Math.min(minutes, suggested);
   const belowMinimum = counted > 0 && on.every((g) => g.overtime.basis === "daily" && counted < g.overtime.minimumMinutes);
-  // Short days (attendance phase 3): worked time below a category's minimum hours is decided later in Review short days.
-  const shortCategories = workedMinutes == null ? [] : groups
-    .filter((g) => g.minimumMinutes > 0 && workedMinutes > 0 && workedMinutes < g.minimumMinutes)
-    .map((g) => ({ category: g.category, minimumMinutes: g.minimumMinutes }))
+  // Half-day rule (2026-12-31): what one day of these hours counts as, per employee category (full day / half day / absent).
+  const dayResults = workedMinutes == null || workedMinutes <= 0 ? [] : groups
+    .filter((g) => g.expectedMinutes > 0)
+    .map((g) => ({ category: g.category, result: classifyDay(workedMinutes, g), rule: dayRuleText(g) }))
     .filter((c, i, all) => all.findIndex((x) => x.category === c.category) === i);
   const startsAfter = on.length ? thresholdText(on[0].overtime) : "the standard day";
   return {
-    state, managed, suggested, counted, belowMinimum, shortCategories, startsAfter, workedMinutes,
+    state, managed, suggested, counted, belowMinimum, dayResults, startsAfter, workedMinutes,
     missing: missing.map((g) => ({ country: g.country, reason: g.overtime.reason })).filter((m, i, all) => all.findIndex((x) => x.country === m.country) === i),
     rules: on.filter((g, i) => on.findIndex((x) => ruleText(x.overtime) === ruleText(g.overtime)) === i)
       .map((g) => ({ ...g.overtime, countries: countries(on.filter((x) => ruleText(x.overtime) === ruleText(g.overtime))) })),
