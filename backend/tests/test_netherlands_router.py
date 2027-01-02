@@ -63,7 +63,7 @@ def test_statutory_pack_content_is_read_only(db, nlx):
         mw = c.get(f"{BASE}/minimum-wage", params={"on": "2026-07-31"}).json()
         assert mw["editable"] is False and mw["packId"] == nlx.pack.id
         assert {r["key"] for r in mw["rows"]} >= {"AGE_21_PLUS"}
-        assert c.get(f"{BASE}/wkr-bands").json()["rows"]
+        assert c.get(f"{BASE}/wkr-bands", params={"on": "2026-07-31"}).json()["rows"]
         assert c.post(f"{BASE}/minimum-wage", json={}).status_code == 405       # no direct edit
         assert c.post(f"{BASE}/wkr-bands", json={}).status_code == 405
 
